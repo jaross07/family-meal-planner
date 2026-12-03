@@ -1,0 +1,17 @@
+.DS_Store
+node_modules
+dist
+coverage
+.build/
+.vscode/
+.vscode:*
+v2/
+.env
+.env.*
+!.env.example
+docs/release-readiness-audit.md
+private-notes/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*

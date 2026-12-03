@@ -1,0 +1,16 @@
+services:
+  complete-series-v2:
+    build:
+      context: .
+      args:
+        VITE_GOOGLE_BOOKS_API_KEY: ${VITE_GOOGLE_BOOKS_API_KEY:-}
+    image: complete-series-v2:local
+    container_name: complete-series-v2
+    restart: unless-stopped
+    networks:
+      - family_network
+
+networks:
+  family_network:
+    name: family-meal-planner_default
+    external: true
