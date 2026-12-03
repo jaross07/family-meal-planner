@@ -74,6 +74,12 @@ services:
       timeout: 5s
       retries: 5
 
+  landing:
+    image: nginx:alpine
+    container_name: landing
+    restart: unless-stopped
+    volumes:
+      - ./landing:/usr/share/nginx/html:ro
 
   cloudflared:
     image: cloudflare/cloudflared:latest
@@ -84,4 +90,3 @@ volumes:
   mealie-data:
   mealie-pgdata:
   planner-pgdata:
-

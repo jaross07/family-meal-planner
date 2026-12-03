@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nobleshrew Family Hub</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-hover: #26354d;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-green: #34d399;
+      --accent-purple: #a78bfa;
+      --accent-amber: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 24px 16px 48px;
+    }
+    .container { max-width: 980px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 28px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    header h1 { margin: 0; font-size: 1.6rem; letter-spacing: -0.02em; }
+    header p { margin: 4px 0 0; color: var(--muted); font-size: 0.92rem; }
+    .badge {
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    h2 {
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 28px 0 12px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+      gap: 14px;
+    }
+    .tile {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      text-decoration: none;
+      color: inherit;
+      transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+    }
+    .tile:hover {
+      background: var(--surface-hover);
+      border-color: var(--accent);
+      transform: translateY(-2px);
+    }
+    .tile-top { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+    .icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      font-size: 1.25rem;
+      flex-shrink: 0;
+    }
+    .icon.oracle { background: rgba(52, 211, 153, 0.16); color: var(--accent-green); }
+    .icon.seedbox { background: rgba(167, 139, 250, 0.16); color: var(--accent-purple); }
+    .tile-title { font-weight: 600; font-size: 1.05rem; }
+    .tile-host { font-size: 0.78rem; color: var(--muted); font-family: ui-monospace, monospace; }
+    .tile-desc { font-size: 0.88rem; color: var(--muted); margin: 0; }
+
+    .conn-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+      gap: 14px;
+    }
+    .conn-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .conn-card h3 { margin: 0 0 6px; font-size: 1rem; display: flex; align-items: center; gap: 8px; }
+    .conn-card p { margin: 0 0 10px; font-size: 0.85rem; color: var(--muted); }
+    .url-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #0b1120;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.84rem;
+      color: var(--accent);
+      word-break: break-all;
+    }
+    button.copy-btn {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    button.copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .tips {
+      margin: 10px 0 0;
+      padding-left: 18px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .tips li { margin-bottom: 4px; }
+    @media (max-width: 480px) {
+      .conn-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Nobleshrew Family Hub</h1>
+        <p>Quick links &amp; app connection details for household services</p>
+      </div>
+      <span class="badge">nobleshrew.com</span>
+    </header>
+
+    <h2>Oracle Cloud Services</h2>
+    <div class="grid">
+      <a class="tile" href="https://planner.nobleshrew.com" target="_blank" rel="noopener">
+        <div>
+          <div class="tile-top">
+            <div class="icon oracle">📅</div>
+            <div>
+              <div class="tile-title">Family Meal Planner</div>
+              <div class="tile-host">planner.nobleshrew.com</div>
+            </div>
+          </div>
+          <p class="tile-desc">Weekly dinner schedule, attendance badges, and smart meal recommendations.</p>
+        </div>
+      </a>
+
+      <a class="tile" href="https://meals.nobleshrew.com" target="_blank" rel="noopener">
+        <div>
+          <div class="tile-top">
+            <div class="icon oracle">🍲</div>
+            <div>
+              <div class="tile-title">Mealie Recipes</div>
+              <div class="tile-host">meals.nobleshrew.com</div>
+            </div>
+          </div>
+          <p class="tile-desc">Household recipe book, grocery lists, and meal plan calendar.</p>
+        </div>
+      </a>
+
+      <a class="tile" href="https://books.nobleshrew.com" target="_blank" rel="noopener">
+        <div>
+          <div class="tile-top">
+            <div class="icon oracle">📚</div>
+            <div>
+              <div class="tile-title">CompleteSeries</div>
+              <div class="tile-host">books.nobleshrew.com</div>
+            </div>
+          </div>
+          <p class="tile-desc">Audiobook series tracker &amp; missing release watcher.</p>
+        </div>
+      </a>
+    </div>
+
+    <h2>Seedbox Media Services</h2>
+    <div class="grid">
+      <a class="tile" href="https://jellyfin.nobleshrew.box.ca" target="_blank" rel="noopener">
+        <div>
+          <div class="tile-top">
+            <div class="icon seedbox">🎬</div>
+            <div>
+              <div class="tile-title">Jellyfin</div>
+              <div class="tile-host">jellyfin.nobleshrew.box.ca</div>
+            </div>
+          </div>
+          <p class="tile-desc">Stream movies and TV shows on web, TV, or mobile.</p>
+        </div>
+      </a>
+
+      <a class="tile" href="https://audiobookshelf.nobleshrew.box.ca" target="_blank" rel="noopener">
+        <div>
+          <div class="tile-top">
+            <div class="icon seedbox">🎧</div>
+            <div>
+              <div class="tile-title">Audiobookshelf</div>
+              <div class="tile-host">audiobookshelf.nobleshrew.box.ca</div>
+            </div>
+          </div>
+          <p class="tile-desc">Stream and download audiobooks with synced progress.</p>
+        </div>
+      </a>
+
+      <a class="tile" href="https://seerr.nobleshrew.box.ca" target="_blank" rel="noopener">
+        <div>
+          <div class="tile-top">
+            <div class="icon seedbox">🍿</div>
+            <div>
+              <div class="tile-title">Seerr Requests</div>
+              <div class="tile-host">seerr.nobleshrew.box.ca</div>
+            </div>
+          </div>
+          <p class="tile-desc">Request new movies and TV series to be added to Jellyfin.</p>
+        </div>
+      </a>
+    </div>
+
+    <h2>Mobile &amp; TV App Connection Info</h2>
+    <div class="conn-grid">
+      <div class="conn-card">
+        <h3>🎬 Jellyfin App Setup</h3>
+        <p>Use this server address in the Jellyfin mobile/TV app or Swiftfin:</p>
+        <div class="url-box">
+          <span id="jf-url">https://jellyfin.nobleshrew.box.ca</span>
+          <button class="copy-btn" onclick="copyUrl('jf-url', this)">Copy</button>
+        </div>
+        <ul class="tips">
+          <li><strong>Port:</strong> Leave blank / default HTTPS (443) — do not enter a custom port.</li>
+          <li><strong>Sign in:</strong> Use your personal Jellyfin username &amp; password.</li>
+        </ul>
+      </div>
+
+      <div class="conn-card">
+        <h3>🎧 Audiobookshelf App Setup</h3>
+        <p>Use this server address in Audiobookshelf (iOS/Android), Plappa, or ShelfPlayer:</p>
+        <div class="url-box">
+          <span id="abs-url">https://audiobookshelf.nobleshrew.box.ca</span>
+          <button class="copy-btn" onclick="copyUrl('abs-url', this)">Copy</button>
+        </div>
+        <ul class="tips">
+          <li><strong>Port:</strong> Leave blank / default HTTPS (443) — subdomain handles routing automatically.</li>
+          <li><strong>Sign in:</strong> Use your personal Audiobookshelf account.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function copyUrl(elementId, btn) {
+      const text = document.getElementById(elementId).textContent.trim();
+      navigator.clipboard.writeText(text).then(() => {
+        const orig = btn.textContent;
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = orig; }, 1600);
+      });
+    }
+  </script>
+</body>
+</html>
