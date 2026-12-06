@@ -1,13 +1,17 @@
 from datetime import datetime, timezone
+import logging
 from sqlalchemy.orm import Session
 
 from app.auth import ensure_user_profile
+from app.categorizer import auto_categorize_recipes
 from app.mealie_client import fetch_household_users, mealie_client
 from app.models import RecipeCache, RecipeMeta
 
+logger = logging.getLogger("planner.sync")
+
 
 async def sync_recipes_from_mealie(db: Session) -> dict:
-    """Refresh recipe_cache, seed recipe_meta, and sync household user profiles from Mealie."""
+    """Refresh recipe_cache, seed recipe_meta, auto-categorize new recipes, and sync household profiles."""
     household_users = await fetch_household_users()
     for member in household_users:
         ensure_user_profile(
@@ -30,8 +34,31 @@ async def sync_recipes_from_mealie(db: Session) -> dict:
             cats_by_recipe_id.setdefault(rid, []).append(cname)
 
     for item in fetched:
-        merged = list(dict.fromkeys([*(item.get("categories") or []), *cats_by_recipe_id.get(item["mealie_recipe_id"], [])]))
+        merged = list(
+            dict.fromkeys(
+                [*(item.get("categories") or []), *cats_by_recipe_id.get(item["mealie_recipe_id"], [])]
+            )
+        )
         item["categories"] = merged
+
+    # Auto-categorize newly added uncategorized recipes (never seen in RecipeCache yet)
+    existing_ids = {
+        row[0] for row in db.query(RecipeCache.mealie_recipe_id).all()
+    }
+    new_uncategorized = [
+        item for item in fetched
+        if not item["categories"] and item["mealie_recipe_id"] not in existing_ids
+    ]
+    if new_uncategorized:
+        try:
+            assigned_map = await auto_categorize_recipes(new_uncategorized)
+            for item in fetched:
+                newly_assigned = assigned_map.get(item["mealie_recipe_id"])
+                if newly_assigned:
+                    item["categories"] = newly_assigned
+        except Exception as exc:
+            logger.warning("Auto-categorization during sync skipped due to error: %s", exc)
+
     now = datetime.now(timezone.utc)
     seen_ids: set[str] = set()
 
