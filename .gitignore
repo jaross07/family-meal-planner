@@ -6,3 +6,4 @@ __pycache__/
 planner/dist/
 planner/node_modules/
 backups/
+chaptarr/config/
