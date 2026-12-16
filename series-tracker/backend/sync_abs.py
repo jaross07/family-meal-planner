@@ -1,0 +1,945 @@
+"""Step A: Audiobookshelf (ABS) HTTP library & per-profile progress sync."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+import httpx
+
+from backend.config import Settings, get_settings
+from backend.crypto import SettingsCryptoError, decrypt_secret
+from backend.db import get_write_lock, init_db, open_db
+from backend.normalize import normalize_text, parse_sequence
+
+logger = logging.getLogger(__name__)
+
+ABS_PAGE_LIMIT = 500
+ABS_TIMEOUT_SECONDS = 30.0
+
+
+@dataclass
+class ProfileSyncStatus:
+    """Outcome for a single family profile during progress sync."""
+
+    profile_id: str
+    display_name: str
+    status: str  # "healthy" | "degraded"
+    items_synced: int = 0
+    error: str | None = None
+
+
+@dataclass
+class ABSSyncResult:
+    """Summary returned by sync_abs_library."""
+
+    run_id: str
+    status: str
+    duration_seconds: float
+    items_processed: int = 0
+    series_processed: int = 0
+    authors_upserted: int = 0
+    series_upserted: int = 0
+    books_upserted: int = 0
+    books_transitioned_owned: int = 0
+    pending_ingest_expired: int = 0
+    profile_statuses: list[ProfileSyncStatus] = field(default_factory=list)
+    hygiene_counts: dict[str, int] = field(default_factory=dict)
+    rescan_triggered: bool = False
+    error_summary: str | None = None
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _extract_item_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """Extract normalized item fields from an ABS library item payload."""
+    media = item.get("media") or {}
+    meta = media.get("metadata") or {}
+
+    title = (meta.get("title") or item.get("title") or "Untitled").strip()
+
+    # Author extraction: prefer structured authors list when present, else authorName.
+    abs_author_id: str | None = None
+    author_name = ""
+    authors_list = meta.get("authors")
+    if isinstance(authors_list, list) and authors_list:
+        first_author = authors_list[0] or {}
+        if isinstance(first_author, dict):
+            abs_author_id = first_author.get("id") or None
+            author_name = (first_author.get("name") or "").strip()
+    if not author_name:
+        raw_author_name = (meta.get("authorName") or "").strip()
+        if raw_author_name:
+            # Handle multi-author strings like "Author A, Author B" for primary author.
+            author_name = raw_author_name.split(",")[0].strip() or raw_author_name
+    if not author_name:
+        author_name = "Unknown Author"
+
+    # Series & sequence extraction: check structured series first, then seriesName.
+    series_name: str | None = None
+    sequence: str | None = None
+    abs_series_id: str | None = None
+
+    raw_series = meta.get("series")
+    if isinstance(raw_series, list) and raw_series:
+        primary = raw_series[0] or {}
+        if isinstance(primary, dict):
+            abs_series_id = primary.get("id") or None
+            series_name = (primary.get("name") or "").strip() or None
+            seq_val = primary.get("sequence")
+            sequence = str(seq_val).strip() if seq_val is not None and str(seq_val).strip() else None
+    elif isinstance(raw_series, dict) and raw_series:
+        abs_series_id = raw_series.get("id") or None
+        series_name = (raw_series.get("name") or "").strip() or None
+        seq_val = raw_series.get("sequence")
+        sequence = str(seq_val).strip() if seq_val is not None and str(seq_val).strip() else None
+
+    if series_name is None:
+        raw_series_name = (meta.get("seriesName") or "").strip()
+        if raw_series_name:
+            # ABS formats multi-series as "Series A #1, Series B #2".
+            first_entry = raw_series_name.split(",")[0].strip()
+            if " #" in first_entry:
+                name_part, seq_part = first_entry.rsplit(" #", 1)
+                series_name = name_part.strip() or None
+                sequence = seq_part.strip() or None
+            else:
+                series_name = first_entry or None
+
+    asin = (meta.get("asin") or "").strip() or None
+    isbn = (meta.get("isbn") or "").strip() or None
+    publisher = (meta.get("publisher") or "").strip() or None
+    description = (meta.get("description") or "").strip() or None
+    rel_path = (item.get("relPath") or "").strip() or None
+    added_at = item.get("addedAt")
+
+    return {
+        "abs_item_id": str(item["id"]),
+        "title": title,
+        "author_name": author_name,
+        "abs_author_id": abs_author_id,
+        "series_name": series_name,
+        "sequence": sequence,
+        "abs_series_id": abs_series_id,
+        "asin": asin,
+        "isbn": isbn,
+        "publisher": publisher,
+        "description": description,
+        "rel_path": rel_path,
+        "added_at": int(added_at) if added_at is not None else None,
+    }
+
+
+def _parse_aliases(aliases_json: str | None) -> set[str]:
+    if not aliases_json:
+        return set()
+    try:
+        loaded = json.loads(aliases_json)
+        if isinstance(loaded, list):
+            return {normalize_text(str(item)) for item in loaded if str(item).strip()}
+    except (ValueError, TypeError):
+        pass
+    return set()
+
+
+async def _fetch_paginated(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str],
+    extra_params: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Paginate an ABS list endpoint with limit=500 until all items are retrieved."""
+    all_results: list[dict[str, Any]] = []
+    page = 0
+    while True:
+        params: dict[str, Any] = {"limit": ABS_PAGE_LIMIT, "page": page}
+        if extra_params:
+            params.update(extra_params)
+        resp = await client.get(url, headers=headers, params=params)
+        resp.raise_for_status()
+        payload = resp.json()
+        results = payload.get("results") or []
+        all_results.extend(results)
+        total = payload.get("total")
+        if not results:
+            break
+        if total is not None and len(all_results) >= int(total):
+            break
+        if total is None and len(results) < ABS_PAGE_LIMIT:
+            break
+        page += 1
+    return all_results
+
+
+async def _resolve_profile_token(
+    conn: aiosqlite.Connection,
+    profile: aiosqlite.Row,
+    settings: Settings,
+) -> str:
+    """Resolve decrypted token for a profile from app_settings, with .env fallback for default."""
+    token_key = profile["token_setting_key"]
+    cursor = await conn.execute(
+        "SELECT encrypted_value FROM app_settings WHERE key = ?",
+        (token_key,),
+    )
+    row = await cursor.fetchone()
+    await cursor.close()
+
+    if row is not None:
+        return decrypt_secret(row["encrypted_value"], settings.SETTINGS_ENCRYPTION_KEY)
+
+    if token_key == "ABS_API_TOKEN" and settings.ABS_API_TOKEN:
+        return settings.ABS_API_TOKEN
+
+    raise SettingsCryptoError(f"No token configured for profile key '{token_key}'")
+
+
+async def _ensure_default_profile(conn: aiosqlite.Connection, settings: Settings) -> None:
+    """Seed the default abs_profiles row from ABS_API_TOKEN on first run."""
+    cursor = await conn.execute("SELECT id FROM abs_profiles WHERE is_default = 1 LIMIT 1")
+    existing = await cursor.fetchone()
+    await cursor.close()
+    if existing is not None:
+        return
+
+    cursor = await conn.execute(
+        "SELECT 1 FROM app_settings WHERE key = 'ABS_API_TOKEN' LIMIT 1"
+    )
+    has_db_token = await cursor.fetchone() is not None
+    await cursor.close()
+
+    if not settings.ABS_API_TOKEN and not has_db_token:
+        return
+
+    await conn.execute(
+        """
+        INSERT INTO abs_profiles (id, display_name, abs_user_id, token_setting_key, is_default, active)
+        VALUES (?, 'Default', NULL, 'ABS_API_TOKEN', 1, 1)
+        """,
+        (str(uuid.uuid4()),),
+    )
+
+
+async def _sync_single_profile(
+    client: httpx.AsyncClient,
+    conn: aiosqlite.Connection,
+    profile: aiosqlite.Row,
+    settings: Settings,
+    owned_item_ids: set[str],
+) -> ProfileSyncStatus:
+    """Sync listening progress for a single ABS profile; failures stay isolated."""
+    profile_id = profile["id"]
+    display_name = profile["display_name"]
+
+    try:
+        token = await _resolve_profile_token(conn, profile, settings)
+    except Exception as exc:
+        return ProfileSyncStatus(
+            profile_id=profile_id,
+            display_name=display_name,
+            status="degraded",
+            error=f"Token resolution failed: {exc}",
+        )
+
+    headers = {"Authorization": f"Bearer {token}"}
+    progress_by_item: dict[str, tuple[float, int, int | None]] = {}
+    abs_user_id: str | None = None
+    abs_username: str | None = None
+
+    try:
+        me_resp = await client.get(f"{settings.ABS_URL}/api/me", headers=headers)
+        me_resp.raise_for_status()
+        me_data = me_resp.json()
+        abs_user_id = me_data.get("id") or None
+        abs_username = me_data.get("username") or None
+
+        for entry in me_data.get("mediaProgress") or []:
+            item_id = entry.get("libraryItemId")
+            if not item_id or str(item_id) not in owned_item_ids:
+                continue
+            prog = float(entry.get("progress") or 0.0)
+            finished = 1 if entry.get("isFinished") else 0
+            last_ts = entry.get("lastUpdate")
+            progress_by_item[str(item_id)] = (
+                prog,
+                finished,
+                int(last_ts) if last_ts is not None else None,
+            )
+
+        in_prog_resp = await client.get(
+            f"{settings.ABS_URL}/api/me/items-in-progress",
+            headers=headers,
+        )
+        in_prog_resp.raise_for_status()
+        in_prog_data = in_prog_resp.json()
+        for item in in_prog_data.get("libraryItems") or []:
+            item_id = item.get("id")
+            if not item_id or str(item_id) not in owned_item_ids:
+                continue
+            item_id_str = str(item_id)
+            media_prog = item.get("mediaProgress") or {}
+            prog = float(media_prog.get("progress") or item.get("progress") or 0.0)
+            finished = 1 if media_prog.get("isFinished") else 0
+            last_ts = media_prog.get("lastUpdate") or item.get("progressLastUpdate")
+            existing = progress_by_item.get(item_id_str)
+            if existing is None or (last_ts and (existing[2] or 0) <= int(last_ts)):
+                progress_by_item[item_id_str] = (
+                    prog,
+                    finished,
+                    int(last_ts) if last_ts is not None else (existing[2] if existing else None),
+                )
+    except Exception as exc:
+        return ProfileSyncStatus(
+            profile_id=profile_id,
+            display_name=display_name,
+            status="degraded",
+            error=f"ABS profile API error: {exc}",
+        )
+
+    if abs_user_id and not profile["abs_user_id"]:
+        # Avoid UNIQUE conflict if another profile row already claims this abs_user_id.
+        cursor = await conn.execute(
+            "SELECT id FROM abs_profiles WHERE abs_user_id = ? AND id <> ?",
+            (abs_user_id, profile_id),
+        )
+        conflict = await cursor.fetchone()
+        await cursor.close()
+        if conflict is None:
+            new_name = (
+                abs_username
+                if (profile["is_default"] and display_name == "Default" and abs_username)
+                else display_name
+            )
+            await conn.execute(
+                "UPDATE abs_profiles SET abs_user_id = ?, display_name = ? WHERE id = ?",
+                (abs_user_id, new_name, profile_id),
+            )
+            display_name = new_name
+
+    if progress_by_item:
+        rows = [
+            (profile_id, item_id, prog, finished, last_ts)
+            for item_id, (prog, finished, last_ts) in progress_by_item.items()
+        ]
+        await conn.executemany(
+            """
+            INSERT INTO profile_progress (profile_id, abs_item_id, progress, is_finished, last_listened_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(profile_id, abs_item_id) DO UPDATE SET
+                progress = excluded.progress,
+                is_finished = excluded.is_finished,
+                last_listened_at = excluded.last_listened_at
+            """,
+            rows,
+        )
+
+    return ProfileSyncStatus(
+        profile_id=profile_id,
+        display_name=display_name,
+        status="healthy",
+        items_synced=len(progress_by_item),
+    )
+
+
+async def _record_provider_health(
+    conn: aiosqlite.Connection,
+    provider_name: str,
+    status: str,
+    http_status: int | None,
+    error_message: str | None = None,
+) -> None:
+    now_iso = _utc_now_iso()
+    last_healthy = now_iso if status == "healthy" else None
+    await conn.execute(
+        """
+        INSERT INTO provider_health (provider_name, status, http_status, schema_valid, error_message, last_checked_at, last_healthy_at)
+        VALUES (?, ?, ?, 1, ?, ?, ?)
+        ON CONFLICT(provider_name) DO UPDATE SET
+            status = excluded.status,
+            http_status = excluded.http_status,
+            schema_valid = excluded.schema_valid,
+            error_message = excluded.error_message,
+            last_checked_at = excluded.last_checked_at,
+            last_healthy_at = COALESCE(excluded.last_healthy_at, provider_health.last_healthy_at)
+        """,
+        (provider_name, status, http_status, error_message, now_iso, last_healthy),
+    )
+
+
+async def fetch_hygiene_counts(conn: aiosqlite.Connection) -> dict[str, int]:
+    """Return grouped issue counts from the live v_abs_hygiene view."""
+    counts = {
+        "missing_asin": 0,
+        "missing_series": 0,
+        "unparseable_sequence": 0,
+        "duplicate_asin": 0,
+    }
+    cursor = await conn.execute("SELECT issue, COUNT(*) AS cnt FROM v_abs_hygiene GROUP BY issue")
+    rows = await cursor.fetchall()
+    await cursor.close()
+    for row in rows:
+        counts[row["issue"]] = int(row["cnt"])
+    return counts
+
+
+async def sync_abs_library(
+    db_path: str | Path | None = None,
+    settings: Settings | None = None,
+    trigger_scan: bool = False,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> ABSSyncResult:
+    """Execute Step A: pull ABS library items & series, sync profiles, upsert entities, and compute hygiene."""
+    cfg = settings or get_settings()
+    if not cfg.has_abs_credentials:
+        raise ValueError("ABS_URL, ABS_API_TOKEN, and ABS_LIBRARY_ID must be configured")
+
+    started_wall = time.perf_counter()
+    run_id = str(uuid.uuid4())
+    started_iso = _utc_now_iso()
+
+    await init_db(db_path or cfg.db_path)
+
+    async with open_db(db_path or cfg.db_path) as conn:
+        async with get_write_lock():
+            await conn.execute(
+                """
+                INSERT INTO sync_runs (id, job_type, started_at, status)
+                VALUES (?, 'abs_sync', ?, 'running')
+                """,
+                (run_id, started_iso),
+            )
+            await conn.commit()
+
+        admin_headers = {"Authorization": f"Bearer {cfg.ABS_API_TOKEN}"}
+        rescan_triggered = False
+
+        try:
+            client_kwargs: dict[str, Any] = {"timeout": ABS_TIMEOUT_SECONDS}
+            if transport is not None:
+                client_kwargs["transport"] = transport
+
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                if trigger_scan:
+                    scan_resp = await client.post(
+                        f"{cfg.ABS_URL}/api/libraries/{cfg.ABS_LIBRARY_ID}/scan",
+                        headers=admin_headers,
+                    )
+                    scan_resp.raise_for_status()
+                    rescan_triggered = True
+
+                raw_items = await _fetch_paginated(
+                    client,
+                    f"{cfg.ABS_URL}/api/libraries/{cfg.ABS_LIBRARY_ID}/items",
+                    headers=admin_headers,
+                    extra_params={"minified": 1},
+                )
+                raw_series = await _fetch_paginated(
+                    client,
+                    f"{cfg.ABS_URL}/api/libraries/{cfg.ABS_LIBRARY_ID}/series",
+                    headers=admin_headers,
+                )
+
+                extracted_items = [_extract_item_fields(item) for item in raw_items]
+                owned_item_ids = {item["abs_item_id"] for item in extracted_items}
+                items_by_id = {item["abs_item_id"]: item for item in extracted_items}
+
+                async with get_write_lock():
+                    # 1. Bulk upsert owned_items and remove items deleted from ABS.
+                    await conn.executemany(
+                        """
+                        INSERT INTO owned_items (abs_item_id, title, author_name, series_name, sequence, asin, isbn, rel_path, added_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(abs_item_id) DO UPDATE SET
+                            title = excluded.title,
+                            author_name = excluded.author_name,
+                            series_name = excluded.series_name,
+                            sequence = excluded.sequence,
+                            asin = excluded.asin,
+                            isbn = excluded.isbn,
+                            rel_path = excluded.rel_path,
+                            added_at = excluded.added_at
+                        """,
+                        [
+                            (
+                                it["abs_item_id"],
+                                it["title"],
+                                it["author_name"],
+                                it["series_name"],
+                                it["sequence"],
+                                it["asin"],
+                                it["isbn"],
+                                it["rel_path"],
+                                it["added_at"],
+                            )
+                            for it in extracted_items
+                        ],
+                    )
+                    if owned_item_ids:
+                        await conn.execute("CREATE TEMP TABLE IF NOT EXISTS _live_abs_items (abs_item_id TEXT PRIMARY KEY)")
+                        await conn.execute("DELETE FROM _live_abs_items")
+                        await conn.executemany(
+                            "INSERT INTO _live_abs_items (abs_item_id) VALUES (?)",
+                            [(item_id,) for item_id in owned_item_ids],
+                        )
+                        await conn.execute(
+                            "DELETE FROM owned_items WHERE abs_item_id NOT IN (SELECT abs_item_id FROM _live_abs_items)"
+                        )
+                    else:
+                        await conn.execute("DELETE FROM owned_items")
+
+                    # 2. Seed default profile if missing, then sync all active profiles.
+                    await _ensure_default_profile(conn, cfg)
+                    cursor = await conn.execute(
+                        "SELECT * FROM abs_profiles WHERE active = 1 ORDER BY is_default DESC, created_at ASC"
+                    )
+                    active_profiles = await cursor.fetchall()
+                    await cursor.close()
+                    await conn.commit()
+
+                # Query profile APIs concurrently or sequentially while keeping DB writes locked.
+                profile_statuses: list[ProfileSyncStatus] = []
+                async with get_write_lock():
+                    for prof in active_profiles:
+                        status = await _sync_single_profile(
+                            client, conn, prof, cfg, owned_item_ids
+                        )
+                        profile_statuses.append(status)
+                    await conn.commit()
+
+                # 3. Entity creation, watchlist re-linking & ownership realignment.
+                authors_upserted = 0
+                series_upserted = 0
+                books_upserted = 0
+                books_transitioned = 0
+
+                async with get_write_lock():
+                    # Load existing authors & series for fast in-memory matching/re-linking.
+                    cursor = await conn.execute(
+                        "SELECT id, name, normalized_name, abs_author_id, aliases_json FROM authors"
+                    )
+                    author_rows = await cursor.fetchall()
+                    await cursor.close()
+
+                    author_by_abs: dict[str, str] = {}
+                    author_by_norm: dict[str, tuple[str, str | None]] = {}
+                    author_aliases: list[tuple[str, str | None, set[str]]] = []
+                    for row in author_rows:
+                        if row["abs_author_id"]:
+                            author_by_abs[row["abs_author_id"]] = row["id"]
+                        author_by_norm[row["normalized_name"]] = (row["id"], row["abs_author_id"])
+                        aliases = _parse_aliases(row["aliases_json"])
+                        if aliases:
+                            author_aliases.append((row["id"], row["abs_author_id"], aliases))
+
+                    async def resolve_or_upsert_author(name: str, abs_author_id: str | None) -> str:
+                        nonlocal authors_upserted
+                        norm = normalize_text(name) or "unknown author"
+                        if abs_author_id and abs_author_id in author_by_abs:
+                            return author_by_abs[abs_author_id]
+
+                        if norm in author_by_norm:
+                            existing_id, existing_abs = author_by_norm[norm]
+                            if abs_author_id and existing_abs is None:
+                                await conn.execute(
+                                    "UPDATE authors SET abs_author_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                    (abs_author_id, existing_id),
+                                )
+                                author_by_abs[abs_author_id] = existing_id
+                                author_by_norm[norm] = (existing_id, abs_author_id)
+                            return existing_id
+
+                        for alias_id, alias_abs, aliases in author_aliases:
+                            if norm in aliases and (abs_author_id is None or alias_abs is None):
+                                if abs_author_id and alias_abs is None:
+                                    await conn.execute(
+                                        "UPDATE authors SET abs_author_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                        (abs_author_id, alias_id),
+                                    )
+                                    author_by_abs[abs_author_id] = alias_id
+                                return alias_id
+
+                        new_id = str(uuid.uuid4())
+                        await conn.execute(
+                            """
+                            INSERT INTO authors (id, name, normalized_name, abs_author_id)
+                            VALUES (?, ?, ?, ?)
+                            """,
+                            (new_id, name, norm, abs_author_id),
+                        )
+                        if abs_author_id:
+                            author_by_abs[abs_author_id] = new_id
+                        author_by_norm[norm] = (new_id, abs_author_id)
+                        authors_upserted += 1
+                        return new_id
+
+                    # Load existing series.
+                    cursor = await conn.execute(
+                        "SELECT id, author_id, normalized_title, abs_series_id, mapping_locked, aliases_json FROM series"
+                    )
+                    series_rows = await cursor.fetchall()
+                    await cursor.close()
+
+                    series_by_abs: dict[str, tuple[str, str]] = {}
+                    series_by_key: dict[tuple[str, str], tuple[str, str | None, int]] = {}
+                    series_aliases: list[tuple[str, str, str | None, int, set[str]]] = []
+                    for row in series_rows:
+                        if row["abs_series_id"]:
+                            series_by_abs[row["abs_series_id"]] = (row["id"], row["author_id"])
+                        series_by_key[(row["author_id"], row["normalized_title"])] = (
+                            row["id"],
+                            row["abs_series_id"],
+                            int(row["mapping_locked"]),
+                        )
+                        aliases = _parse_aliases(row["aliases_json"])
+                        if aliases:
+                            series_aliases.append(
+                                (row["id"], row["author_id"], row["abs_series_id"], int(row["mapping_locked"]), aliases)
+                            )
+
+                    async def resolve_or_upsert_series(
+                        title: str,
+                        author_id: str,
+                        abs_series_id: str | None,
+                    ) -> str:
+                        nonlocal series_upserted
+                        norm_title = normalize_text(title) or "untitled series"
+                        if abs_series_id and abs_series_id in series_by_abs:
+                            return series_by_abs[abs_series_id][0]
+
+                        key = (author_id, norm_title)
+                        if key in series_by_key:
+                            existing_id, existing_abs, locked = series_by_key[key]
+                            if abs_series_id and existing_abs is None and not locked:
+                                await conn.execute(
+                                    "UPDATE series SET abs_series_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                    (abs_series_id, existing_id),
+                                )
+                                series_by_abs[abs_series_id] = (existing_id, author_id)
+                                series_by_key[key] = (existing_id, abs_series_id, locked)
+                            return existing_id
+
+                        for s_id, s_author_id, s_abs, s_locked, aliases in series_aliases:
+                            if s_author_id == author_id and norm_title in aliases and s_abs is None:
+                                if abs_series_id and not s_locked:
+                                    await conn.execute(
+                                        "UPDATE series SET abs_series_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                        (abs_series_id, s_id),
+                                    )
+                                    series_by_abs[abs_series_id] = (s_id, author_id)
+                                return s_id
+
+                        new_id = str(uuid.uuid4())
+                        await conn.execute(
+                            """
+                            INSERT INTO series (id, title, normalized_title, author_id, abs_series_id)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (new_id, title, norm_title, author_id, abs_series_id),
+                        )
+                        if abs_series_id:
+                            series_by_abs[abs_series_id] = (new_id, author_id)
+                        series_by_key[key] = (new_id, abs_series_id, 0)
+                        series_upserted += 1
+                        return new_id
+
+                    # Track series assignments discovered via /series endpoint.
+                    item_series_map: dict[str, tuple[str, str | None, str | None]] = {}
+
+                    for ser in raw_series:
+                        abs_series_id = str(ser["id"])
+                        ser_title = (ser.get("name") or "").strip() or "Untitled Series"
+                        ser_books = ser.get("books") or []
+
+                        primary_author_name = "Unknown Author"
+                        primary_abs_author_id: str | None = None
+                        for b in ser_books:
+                            b_id = str(b.get("id") or "")
+                            b_meta = (b.get("media") or {}).get("metadata") or {}
+                            b_authors = b_meta.get("authors")
+                            meta_author_name: str | None = None
+                            meta_abs_author_id: str | None = None
+                            if isinstance(b_authors, list) and b_authors:
+                                fa = b_authors[0] or {}
+                                if isinstance(fa, dict):
+                                    meta_author_name = (fa.get("name") or "").strip() or None
+                                    meta_abs_author_id = fa.get("id") or None
+
+                            if b_id in items_by_id:
+                                primary_author_name = items_by_id[b_id]["author_name"]
+                                primary_abs_author_id = items_by_id[b_id]["abs_author_id"] or meta_abs_author_id
+                                break
+                            if meta_author_name:
+                                primary_author_name = meta_author_name
+                                primary_abs_author_id = meta_abs_author_id
+                                break
+                            if b_meta.get("authorName"):
+                                primary_author_name = str(b_meta["authorName"]).split(",")[0].strip()
+                                break
+
+                        ser_author_id = await resolve_or_upsert_author(
+                            primary_author_name, primary_abs_author_id
+                        )
+                        local_series_id = await resolve_or_upsert_series(
+                            ser_title, ser_author_id, abs_series_id
+                        )
+
+                        for b in ser_books:
+                            b_id = str(b.get("id") or "")
+                            if not b_id:
+                                continue
+                            b_meta = (b.get("media") or {}).get("metadata") or {}
+                            seq = None
+                            b_ser = b_meta.get("series")
+                            if isinstance(b_ser, dict):
+                                seq = b_ser.get("sequence")
+                            elif isinstance(b_ser, list):
+                                for entry in b_ser:
+                                    if isinstance(entry, dict) and str(entry.get("id") or "") == abs_series_id:
+                                        seq = entry.get("sequence")
+                                        break
+                            seq_str = str(seq).strip() if seq is not None and str(seq).strip() else None
+                            item_series_map.setdefault(b_id, (local_series_id, ser_author_id, seq_str))
+
+                    # Index existing books for fast matching & ownership realignment.
+                    cursor = await conn.execute(
+                        """
+                        SELECT id, series_id, author_id, normalized_title, sequence_num, manual_sequence,
+                               asin, isbn, abs_item_id, ownership_status
+                        FROM books
+                        """
+                    )
+                    book_rows = await cursor.fetchall()
+                    await cursor.close()
+
+                    book_by_abs: dict[str, aiosqlite.Row] = {}
+                    book_by_asin: dict[str, aiosqlite.Row] = {}
+                    book_by_series_key: dict[tuple[str, float, str], aiosqlite.Row] = {}
+                    book_by_standalone_key: dict[tuple[str, str], aiosqlite.Row] = {}
+
+                    for row in book_rows:
+                        if row["abs_item_id"]:
+                            book_by_abs[row["abs_item_id"]] = row
+                        if row["asin"]:
+                            book_by_asin[row["asin"]] = row
+                        norm_t = row["normalized_title"]
+                        if row["series_id"]:
+                            seq_key = round(
+                                float(
+                                    row["manual_sequence"]
+                                    if row["manual_sequence"] is not None
+                                    else (row["sequence_num"] if row["sequence_num"] is not None else -1.0)
+                                ),
+                                2,
+                            )
+                            book_by_series_key[(row["series_id"], seq_key, norm_t)] = row
+                        else:
+                            book_by_standalone_key[(row["author_id"], norm_t)] = row
+
+                    for it in extracted_items:
+                        abs_item_id = it["abs_item_id"]
+                        author_id = await resolve_or_upsert_author(
+                            it["author_name"], it["abs_author_id"]
+                        )
+
+                        series_id: str | None = None
+                        seq_raw = it["sequence"]
+                        if abs_item_id in item_series_map:
+                            series_id, ser_author_id, map_seq = item_series_map[abs_item_id]
+                            if map_seq is not None:
+                                seq_raw = map_seq
+                            # Keep book's author_id aligned with item's author, while series uses ser_author_id.
+                        elif it["series_name"]:
+                            series_id = await resolve_or_upsert_series(
+                                it["series_name"], author_id, it["abs_series_id"]
+                            )
+
+                        seq_num, is_omnibus, omni_start, omni_end = parse_sequence(seq_raw)
+                        norm_title = normalize_text(it["title"]) or "untitled"
+                        seq_key = round(seq_num if seq_num is not None else -1.0, 2)
+
+                        matched_row = book_by_abs.get(abs_item_id)
+                        if matched_row is None and it["asin"]:
+                            matched_row = book_by_asin.get(it["asin"])
+                        if matched_row is None and series_id is not None:
+                            matched_row = book_by_series_key.get((series_id, seq_key, norm_title))
+                        if matched_row is None and series_id is None:
+                            matched_row = book_by_standalone_key.get((author_id, norm_title))
+
+                        if matched_row is not None:
+                            prev_status = matched_row["ownership_status"]
+                            new_status = (
+                                "owned"
+                                if prev_status in ("missing", "pending_ingest")
+                                else prev_status
+                            )
+                            if prev_status in ("missing", "pending_ingest") and new_status == "owned":
+                                books_transitioned += 1
+
+                            can_set_asin = it["asin"] and it["asin"] not in book_by_asin
+                            await conn.execute(
+                                """
+                                UPDATE books SET
+                                    abs_item_id = ?,
+                                    ownership_status = ?,
+                                    pending_ingest_at = CASE WHEN ? = 'owned' THEN NULL ELSE pending_ingest_at END,
+                                    asin = COALESCE(asin, ?),
+                                    isbn = COALESCE(isbn, ?),
+                                    publisher = COALESCE(publisher, ?),
+                                    description = COALESCE(description, ?),
+                                    sequence = COALESCE(sequence, ?),
+                                    sequence_num = COALESCE(sequence_num, ?),
+                                    is_omnibus = CASE WHEN is_omnibus = 0 AND ? = 1 THEN 1 ELSE is_omnibus END,
+                                    omnibus_start = COALESCE(omnibus_start, ?),
+                                    omnibus_end = COALESCE(omnibus_end, ?)
+                                WHERE id = ?
+                                """,
+                                (
+                                    abs_item_id,
+                                    new_status,
+                                    new_status,
+                                    it["asin"] if can_set_asin else None,
+                                    it["isbn"],
+                                    it["publisher"],
+                                    it["description"],
+                                    seq_raw,
+                                    seq_num,
+                                    1 if is_omnibus else 0,
+                                    omni_start,
+                                    omni_end,
+                                    matched_row["id"],
+                                ),
+                            )
+                            book_by_abs[abs_item_id] = matched_row
+                            if can_set_asin and it["asin"]:
+                                book_by_asin[it["asin"]] = matched_row
+                        else:
+                            new_book_id = str(uuid.uuid4())
+                            can_set_asin = bool(it["asin"] and it["asin"] not in book_by_asin)
+                            book_asin = it["asin"] if can_set_asin else None
+                            await conn.execute(
+                                """
+                                INSERT INTO books (
+                                    id, series_id, author_id, title, normalized_title,
+                                    sequence, sequence_num, is_omnibus, omnibus_start, omnibus_end,
+                                    asin, isbn, publisher, source_provider,
+                                    release_status, ownership_status, match_confidence,
+                                    abs_item_id, description
+                                )
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'abs', 'released', 'owned', 'exact', ?, ?)
+                                """,
+                                (
+                                    new_book_id,
+                                    series_id,
+                                    author_id,
+                                    it["title"],
+                                    norm_title,
+                                    seq_raw,
+                                    seq_num,
+                                    1 if is_omnibus else 0,
+                                    omni_start,
+                                    omni_end,
+                                    book_asin,
+                                    it["isbn"],
+                                    it["publisher"],
+                                    abs_item_id,
+                                    it["description"],
+                                ),
+                            )
+                            stub = {
+                                "id": new_book_id,
+                                "series_id": series_id,
+                                "author_id": author_id,
+                                "normalized_title": norm_title,
+                                "sequence_num": seq_num,
+                                "manual_sequence": None,
+                                "asin": book_asin,
+                                "isbn": it["isbn"],
+                                "abs_item_id": abs_item_id,
+                                "ownership_status": "owned",
+                            }
+                            book_by_abs[abs_item_id] = stub  # type: ignore[assignment]
+                            if book_asin:
+                                book_by_asin[book_asin] = stub  # type: ignore[assignment]
+                            if series_id is not None:
+                                book_by_series_key[(series_id, seq_key, norm_title)] = stub  # type: ignore[assignment]
+                            else:
+                                book_by_standalone_key[(author_id, norm_title)] = stub  # type: ignore[assignment]
+                            books_upserted += 1
+
+                    # 4. Expire pending_ingest older than 24 hours back to missing.
+                    cursor = await conn.execute(
+                        """
+                        UPDATE books
+                        SET ownership_status = 'missing', pending_ingest_at = NULL
+                        WHERE ownership_status = 'pending_ingest'
+                          AND pending_ingest_at IS NOT NULL
+                          AND datetime(pending_ingest_at) <= datetime('now', '-24 hours')
+                        """
+                    )
+                    pending_expired = cursor.rowcount
+                    await cursor.close()
+
+                    # 5. Hygiene issue counts & provider health / sync run completion.
+                    hygiene_counts = await fetch_hygiene_counts(conn)
+
+                    degraded_profiles = [
+                        f"{p.display_name}: {p.error}"
+                        for p in profile_statuses
+                        if p.status != "healthy"
+                    ]
+                    error_summary = "; ".join(degraded_profiles) if degraded_profiles else None
+
+                    await _record_provider_health(conn, "abs", "healthy", 200, error_summary)
+                    await conn.execute(
+                        """
+                        UPDATE sync_runs
+                        SET finished_at = ?, status = 'success', items_processed = ?, error_summary = ?
+                        WHERE id = ?
+                        """,
+                        (_utc_now_iso(), len(extracted_items), error_summary, run_id),
+                    )
+                    await conn.commit()
+
+                duration = time.perf_counter() - started_wall
+                return ABSSyncResult(
+                    run_id=run_id,
+                    status="success",
+                    duration_seconds=duration,
+                    items_processed=len(extracted_items),
+                    series_processed=len(raw_series),
+                    authors_upserted=authors_upserted,
+                    series_upserted=series_upserted,
+                    books_upserted=books_upserted,
+                    books_transitioned_owned=books_transitioned,
+                    pending_ingest_expired=pending_expired,
+                    profile_statuses=profile_statuses,
+                    hygiene_counts=hygiene_counts,
+                    rescan_triggered=rescan_triggered,
+                    error_summary=error_summary,
+                )
+
+        except Exception as exc:
+            http_status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            err_msg = str(exc)
+            logger.exception("ABS sync failed: %s", err_msg)
+            async with get_write_lock():
+                await _record_provider_health(conn, "abs", "broken", http_status, err_msg)
+                await conn.execute(
+                    """
+                    UPDATE sync_runs
+                    SET finished_at = ?, status = 'failed', error_summary = ?
+                    WHERE id = ?
+                    """,
+                    (_utc_now_iso(), err_msg, run_id),
+                )
+                await conn.commit()
+            raise

@@ -8,3 +8,7 @@ planner/node_modules/
 backups/
 chaptarr/config/
 chaptarr/media/
+series-tracker/data/
+series-tracker/.venv/
+series-tracker/frontend/dist/
+series-tracker/frontend/node_modules/
