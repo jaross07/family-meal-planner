@@ -10,6 +10,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+import httpx
+
 from backend.config import get_settings
 from backend.db import init_db, open_db
 from backend.sync_abs import sync_abs_library
@@ -204,6 +206,35 @@ async def run_schema_smoke_test() -> dict[str, int]:
             return counts
 
 
+async def list_abs_libraries() -> int:
+    """List libraries visible to ABS_API_TOKEN at ABS_URL (or origin root if subpath fails)."""
+    settings = get_settings()
+    if not settings.ABS_URL or not settings.ABS_API_TOKEN:
+        print("[ABS LIBRARIES] ABS_URL and ABS_API_TOKEN must be set in .env")
+        return 1
+
+    headers = {"Authorization": f"Bearer {settings.ABS_API_TOKEN}"}
+    candidates = [settings.ABS_URL]
+    if settings.ABS_URL.endswith("/audiobookshelf"):
+        candidates.append(settings.ABS_URL[: -len("/audiobookshelf")])
+    else:
+        candidates.append(f"{settings.ABS_URL}/audiobookshelf")
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for base in candidates:
+            url = f"{base}/api/libraries"
+            resp = await client.get(url, headers=headers)
+            print(f"[ABS LIBRARIES] GET {url} -> {resp.status_code}")
+            if resp.status_code == 200:
+                libs = resp.json().get("libraries") or []
+                for lib in libs:
+                    print(
+                        f"  - id={lib.get('id')} name={lib.get('name')!r} mediaType={lib.get('mediaType')}"
+                    )
+                return 0
+    return 1
+
+
 async def run_live_abs_check() -> int:
     """Run live ABS sync if credentials are configured; returns exit code."""
     settings = get_settings()
@@ -212,7 +243,13 @@ async def run_live_abs_check() -> int:
         return 0
 
     print(f"[LIVE ABS] Syncing from {settings.ABS_URL} (library {settings.ABS_LIBRARY_ID}) -> {settings.db_path}")
-    result = await sync_abs_library(settings=settings)
+    try:
+        result = await sync_abs_library(settings=settings)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            print("[LIVE ABS] Received 404; probing /api/libraries to check base URL and library IDs:")
+            await list_abs_libraries()
+        raise
     print(
         f"[LIVE ABS] status={result.status} duration={result.duration_seconds:.3f}s "
         f"items={result.items_processed} series={result.series_processed} "
@@ -232,7 +269,13 @@ async def run_live_abs_check() -> int:
     return 0
 
 
-async def main_async(smoke_only: bool = False, live_only: bool = False) -> int:
+async def main_async(
+    smoke_only: bool = False,
+    live_only: bool = False,
+    list_libraries: bool = False,
+) -> int:
+    if list_libraries:
+        return await list_abs_libraries()
     if not live_only:
         counts = await run_schema_smoke_test()
         print(f"[SMOKE] Passed all {len(counts)} tables, FTS5 MATCH, SQLite pragmas, and v_abs_hygiene.")
@@ -245,8 +288,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Verify Session 1 schema and ABS sync")
     parser.add_argument("--smoke-only", action="store_true", help="Only run the temp-DB schema smoke test")
     parser.add_argument("--live-only", action="store_true", help="Only run live ABS sync check")
+    parser.add_argument("--list-libraries", action="store_true", help="List ABS libraries visible to ABS_API_TOKEN")
     args = parser.parse_args()
-    return asyncio.run(main_async(smoke_only=args.smoke_only, live_only=args.live_only))
+    return asyncio.run(
+        main_async(
+            smoke_only=args.smoke_only,
+            live_only=args.live_only,
+            list_libraries=args.list_libraries,
+        )
+    )
 
 
 if __name__ == "__main__":
