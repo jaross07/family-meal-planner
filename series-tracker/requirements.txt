@@ -4,3 +4,7 @@ aiosqlite>=0.20.0
 httpx>=0.28.0
 cryptography>=44.0.0
 rapidfuzz>=3.10.0
+fastapi>=0.115.0
+uvicorn>=0.32.0
+apscheduler>=3.11.0,<4
+pyjwt[crypto]>=2.10.0

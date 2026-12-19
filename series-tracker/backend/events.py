@@ -29,6 +29,10 @@ def dedupe_key(event_type: str, **parts: Any) -> str:
         return f"narrnew:{parts['narrator_id']}:{parts['asin']}"
     if event_type == "new_series_launch":
         return f"series:{parts['series_id']}"
+    if event_type == "provider_degraded":
+        return f"degraded:{parts['provider']}:{parts['last_healthy_at']}"
+    if event_type == "backup_failed":
+        return f"backup:{parts['snapshot_file']}"
     if event_type == "digest":
         return f"digest:{parts['period_start']}"
     raise ValueError(f"no dedupe rule for event type {event_type!r}")
