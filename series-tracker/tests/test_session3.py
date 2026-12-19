@@ -1,0 +1,505 @@
+"""Offline tests for Session 3: matcher, catalog sync, narrator scan, discovery, covers, FTS."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import date
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+import pytest
+
+from backend.catalog_sync import sync_catalog
+from backend.config import Settings
+from backend.covers import cover_host_allowed
+from backend.db import init_db, open_db
+from backend.discovery import add_watch_author, add_watch_series, discover_new_series, scan_followed_narrators
+from backend.matcher import classify_release, clean_title, title_ratio
+from backend.normalize import normalize_text, parse_sequence
+
+TODAY = date(2026, 12, 19)
+NO_LIMIT = {"rate_limiter": None}
+
+
+# -- helpers ------------------------------------------------------------------------------------
+
+
+def _json(data: Any, status: int = 200) -> httpx.Response:
+    return httpx.Response(status, json=data)
+
+
+def product(asin: str, title: str, seq: str | None = None, series_asin: str = "SER", series_title: str = "Dungeon Crawler Carl",
+            release: str = "2020-01-01", narrators: tuple[str, ...] = ("Jeff Hays",), author: str = "Matt Dinniman",
+            publisher: str = "Soundbooth Theater", **extra: Any) -> dict[str, Any]:
+    p: dict[str, Any] = {
+        "asin": asin, "title": title, "authors": [{"asin": "AUTH1", "name": author}],
+        "narrators": [{"name": n} for n in narrators], "publisher_name": publisher, "release_date": release,
+        "language": "english", "format_type": "unabridged",
+        "product_images": {"500": f"https://m.media-amazon.com/images/{asin}.jpg"},
+    }
+    if seq is not None:
+        p["relationships"] = [{"asin": series_asin, "relationship_to_product": "parent",
+                               "relationship_type": "series", "sequence": seq, "title": series_title}]
+    p.update(extra)
+    return p
+
+
+class FakeAudible:
+    """Routes the Audible catalog endpoints the sync uses to an in-memory catalogue."""
+
+    def __init__(self) -> None:
+        self.products: dict[str, dict[str, Any]] = {}
+        self.series: dict[str, tuple[str, list[str]]] = {}  # series asin -> (title, child asins)
+        self.searches: list[dict[str, str]] = []
+        self.search_results: Callable[[dict[str, str]], list[dict[str, Any]]] = lambda params: []
+        self.fail = False
+
+    def add(self, p: dict[str, Any]) -> None:
+        self.products[p["asin"]] = p
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if self.fail:
+            return _json({}, 500)
+        path = request.url.path
+        params = dict(request.url.params)
+        if path.endswith("/catalog/products"):
+            if "asins" in params:
+                found = [self.products[a] for a in params["asins"].split(",") if a in self.products]
+                return _json({"products": found})
+            self.searches.append(params)
+            results = self.search_results(params)
+            return _json({"products": results, "total_results": len(results)})
+        asin = path.rsplit("/", 1)[-1]
+        if asin in self.series:
+            title, children = self.series[asin]
+            rels = [{"asin": c, "relationship_to_product": "child", "relationship_type": "series",
+                     "sequence": self._seq(c, asin), "sort": self._seq(c, asin)} for c in children]
+            return _json({"product": {"asin": asin, "title": title, "relationships": rels}})
+        if asin in self.products:
+            return _json({"product": self.products[asin]})
+        return _json({}, 404)
+
+    def _seq(self, child: str, series_asin: str) -> str | None:
+        for rel in self.products[child].get("relationships", []):
+            if rel["asin"] == series_asin:
+                return rel["sequence"]
+        return None
+
+
+def router(audible: FakeAudible, hardcover: Callable[[httpx.Request], httpx.Response] | None = None,
+           covers: bool = True) -> httpx.MockTransport:
+    def handle(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        if host.startswith("api.audible"):
+            return audible(request)
+        if host == "api.hardcover.app" and hardcover is not None:
+            return hardcover(request)
+        if host == "m.media-amazon.com" and covers:
+            return httpx.Response(200, content=b"\xff\xd8jpeg", headers={"content-type": "image/jpeg"})
+        if host in ("provider.vito0912.de", "meta.audiosilo.app"):
+            return _json({"matches": []})
+        return _json({}, 404)
+
+    return httpx.MockTransport(handle)
+
+
+def settings(tmp_path: Path, **extra: Any) -> Settings:
+    values = dict(_env_file=None, AUDIBLE_REGIONS="us", SQLITE_DB_PATH=str(tmp_path / "data" / "tracker.db"),
+                  HARDCOVER_API_KEY="", GOOGLE_BOOKS_API_KEY="")
+    values.update(extra)
+    return Settings(**values)
+
+
+async def seed(db: Path, author: str, series: str | None, books: list[dict[str, Any]], **series_cols: Any) -> dict[str, str]:
+    """Insert an author, a series and ABS-owned books the way the Session 1 ABS sync does."""
+    await init_db(db)
+    ids = {"author": str(uuid.uuid4()), "series": str(uuid.uuid4())}
+    async with open_db(db) as conn:
+        await conn.execute("INSERT INTO authors (id, name, normalized_name) VALUES (?, ?, ?)",
+                           (ids["author"], author, normalize_text(author)))
+        if series:
+            cols = {"id": ids["series"], "title": series, "normalized_title": normalize_text(series),
+                    "author_id": ids["author"], **series_cols}
+            await conn.execute(
+                f"INSERT INTO series ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})", tuple(cols.values())
+            )
+        for b in books:
+            seq_num, omni, start, end = parse_sequence(b.get("sequence"))
+            book_id = b.get("id") or str(uuid.uuid4())
+            ids[b["title"]] = book_id
+            await conn.execute(
+                """
+                INSERT INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num,
+                    is_omnibus, omnibus_start, omnibus_end, asin, publisher, source_provider, ownership_status,
+                    abs_item_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'abs', 'owned', ?)
+                """,
+                (book_id, ids["series"] if series and b.get("in_series", True) else None, ids["author"], b["title"],
+                 normalize_text(b["title"]), b.get("sequence"), seq_num, int(omni), start, end, b.get("asin"),
+                 b.get("publisher"), f"abs-{book_id}"),
+            )
+        await conn.commit()
+    return ids
+
+
+async def rows(db: Path, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    async with open_db(db) as conn:
+        cursor = await conn.execute(sql, params)
+        result = [dict(r) for r in await cursor.fetchall()]
+        await cursor.close()
+    return result
+
+
+def dcc_catalogue() -> FakeAudible:
+    fake = FakeAudible()
+    fake.add(product("A1", "Dungeon Crawler Carl", "1"))
+    fake.add(product("A2", "Carl's Doomsday Scenario", "2"))
+    fake.add(product("A25", "The Butcher's Masquerade Interlude", "2.5"))
+    fake.add(product("A3", "The Dungeon Anarchist's Cookbook", "3"))
+    fake.add(product("A4", "The Gate of the Feral Gods", "4", release="2027-03-01"))
+    fake.add(product("A5", "Book Five Untitled", "5", release="2100-01-01"))
+    fake.series["SER"] = ("Dungeon Crawler Carl", ["A1", "A2", "A25", "A3", "A4", "A5"])
+    return fake
+
+
+# -- pure helpers -------------------------------------------------------------------------------
+
+
+def test_clean_title_and_ratio() -> None:
+    assert clean_title("The Way of Kings (Unabridged)") == "way of kings"
+    assert clean_title("Mistborn: The Final Empire") == "mistborn"
+    assert clean_title("Book II") == "book 2" or clean_title("Book II") == "2"
+    assert clean_title("Rocket Science III") == "rocket science 3"
+    assert clean_title("I, Robot") == "i robot"  # a lone "I" is not a numeral
+    assert title_ratio("The Dungeon Anarchist's Cookbook", "Dungeon Anarchists Cookbook (Unabridged)") >= 0.88
+    assert title_ratio("Carl's Doomsday Scenario", "The Gate of the Feral Gods") < 0.5
+
+
+def test_classify_release() -> None:
+    assert classify_release(None, TODAY) == "released"
+    assert classify_release("2026-12-19", TODAY) == "released"
+    assert classify_release("2026-12-20", TODAY) == "upcoming"
+    assert classify_release("2100-01-01", TODAY) == "tba"
+
+
+# -- catalog sync -------------------------------------------------------------------------------
+
+
+async def test_catalog_sync_first_run_matches_buckets_and_suppresses(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    ids = await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"},
+        {"title": "Dungeon Anarchists Cookbook (Unabridged)", "sequence": "3"},  # no ASIN -> fuzzy
+    ])
+    fake = dcc_catalogue()
+    result = await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY,
+                                with_deals=False)
+    assert result.status == "success" and result.series_processed == 1
+
+    series = (await rows(cfg.db_path, "SELECT * FROM series"))[0]
+    assert series["audible_series_asin"] == "SER" and series["last_synced_at"] is not None
+
+    books = {r["title"]: r for r in await rows(cfg.db_path, "SELECT * FROM books")}
+    assert len(books) == 6  # A1 merged into the owned row, A3 fuzzy-merged, 4 inserted
+    owned3 = books["Dungeon Anarchists Cookbook (Unabridged)"]
+    assert owned3["ownership_status"] == "owned" and owned3["asin"] == "A3" and owned3["match_confidence"] == "fuzzy"
+    assert books["Dungeon Crawler Carl"]["release_date"] == "2020-01-01"
+    assert books["Carl's Doomsday Scenario"]["ownership_status"] == "missing"
+    assert books["The Gate of the Feral Gods"]["release_status"] == "upcoming"
+    assert books["Book Five Untitled"]["release_status"] == "tba"
+
+    missing = {r["title"]: r["release_status"] for r in await rows(cfg.db_path, "SELECT * FROM v_missing_books")}
+    assert missing == {"Carl's Doomsday Scenario": "released", "The Butcher's Masquerade Interlude": "released",
+                       "The Gate of the Feral Gods": "upcoming", "Book Five Untitled": "tba"}
+
+    # First sync of an empty catalogue: everything suppressed, one digest queued instead.
+    notes = await rows(cfg.db_path, "SELECT event_type, delivery_status FROM notifications_log")
+    assert {n["delivery_status"] for n in notes if n["event_type"] != "digest"} == {"suppressed"}
+    digests = [n for n in notes if n["event_type"] == "digest"]
+    assert digests == [{"event_type": "digest", "delivery_status": "queued"}]
+
+    history = await rows(cfg.db_path, "SELECT * FROM release_date_history WHERE book_id = ?",
+                         (books["The Gate of the Feral Gods"]["id"],))
+    assert history[0]["old_date"] is None and history[0]["new_date"] == "2027-03-01"
+    tba_history = await rows(cfg.db_path, "SELECT new_date FROM release_date_history WHERE book_id = ?",
+                             (books["Book Five Untitled"]["id"],))
+    assert tba_history == [{"new_date": None}]  # placeholder dates are stored as "TBA"
+
+    narrators = await rows(cfg.db_path, "SELECT count(*) AS n FROM book_narrators")
+    assert narrators[0]["n"] == 6
+    hits = await rows(cfg.db_path, "SELECT entity_type FROM search_fts WHERE search_fts MATCH 'doomsday'")
+    assert hits == [{"entity_type": "book"}]
+    assert result.covers_cached == 4
+    assert (cfg.covers_dir / f"{books['Carl' + chr(39) + 's Doomsday Scenario']['id']}.jpg").exists()
+
+    # Novella toggle hides 2.5 from the missing view.
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE series SET include_novellas = 0 WHERE id = ?", (ids["series"],))
+        await conn.commit()
+    titles = {r["title"] for r in await rows(cfg.db_path, "SELECT title FROM v_missing_books")}
+    assert "The Butcher's Masquerade Interlude" not in titles
+
+
+async def test_second_sync_slip_and_new_volume_alert(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"}])
+    fake = dcc_catalogue()
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY, with_deals=False)
+
+    fake.products["A4"]["release_date"] = "2027-05-01"  # slip
+    fake.products["A5"]["release_date"] = "2027-09-01"  # TBA gets a date
+    fake.add(product("A6", "This Inevitable Ruin", "6", release="2028-01-01"))
+    fake.series["SER"][1].append("A6")
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE series SET next_sync_after = NULL")
+        await conn.commit()
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY, with_deals=False)
+
+    queued = {(n["event_type"], n["dedupe_key"].split(":")[-1]) for n in
+              await rows(cfg.db_path, "SELECT * FROM notifications_log WHERE delivery_status = 'queued'")}
+    assert ("date_changed", "2027-05-01") in queued
+    assert ("date_assigned", "2027-09-01") in queued
+    assert any(kind == "new_announcement" for kind, _ in queued)
+    slips = await rows(cfg.db_path, """
+        SELECT count(*) AS n FROM release_date_history h JOIN books b ON b.id = h.book_id
+        WHERE b.asin = 'A4' AND h.old_date IS NOT NULL""")
+    assert slips[0]["n"] == 1
+
+
+async def test_late_acquisition_without_asin_folds_duplicate(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    ids = await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"}])
+    fake = dcc_catalogue()
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY, with_deals=False)
+    # The family buys book 2; the ABS sync adds it without an ASIN and with a messier title.
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute(
+            """INSERT INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num,
+                   source_provider, ownership_status, abs_item_id)
+               VALUES ('abs2', ?, ?, 'Carls Doomsday Scenario (Unabridged)', 'carls doomsday scenario unabridged',
+                   '2', 2.0, 'abs', 'owned', 'item-2')""", (ids["series"], ids["author"]))
+        await conn.execute("UPDATE series SET next_sync_after = NULL")
+        await conn.commit()
+    result = await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY,
+                                with_deals=False)
+    assert result.counts["duplicates_folded"] == 1
+    book2 = await rows(cfg.db_path, "SELECT * FROM books WHERE asin = 'A2'")
+    assert len(book2) == 1 and book2[0]["id"] == "abs2" and book2[0]["ownership_status"] == "owned"
+    assert book2[0]["release_date"] == "2020-01-01"
+    assert (await rows(cfg.db_path, "SELECT count(*) AS n FROM release_date_history WHERE book_id = 'abs2'"))[0]["n"] == 1
+
+
+async def test_omnibus_range_marks_volumes_owned(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl Books 1-3", "sequence": "1-3"}], audible_series_asin="SER")
+    fake = dcc_catalogue()
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY, with_deals=False)
+    status = {r["asin"]: r["ownership_status"] for r in await rows(cfg.db_path, "SELECT * FROM books WHERE asin IS NOT NULL")}
+    assert status["A1"] == status["A2"] == status["A25"] == status["A3"] == "owned_via_omnibus"
+    assert status["A4"] == "missing"
+    confidence = {r["asin"]: r["match_confidence"] for r in await rows(cfg.db_path, "SELECT * FROM books WHERE asin IS NOT NULL")}
+    assert confidence["A1"] == "range"  # matched by range, not fuzzy-merged into the omnibus row
+
+
+async def test_edition_preference_and_separate_ownership(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Brandon Sanderson", "The Stormlight Archive", [
+        {"title": "The Way of Kings", "sequence": "1", "asin": "W1", "publisher": "Macmillan Audio"}])
+    fake = FakeAudible()
+    fake.add(product("W1", "The Way of Kings", "1", series_asin="STORM", series_title="The Stormlight Archive",
+                     author="Brandon Sanderson", publisher="Macmillan Audio"))
+    fake.add(product("G1", "The Way of Kings (1 of 5) [Dramatized Adaptation]", "1", series_asin="STORM",
+                     series_title="The Stormlight Archive", author="Brandon Sanderson", publisher="GraphicAudio"))
+    fake.add(product("W2", "Words of Radiance", "2", series_asin="STORM", series_title="The Stormlight Archive",
+                     author="Brandon Sanderson", publisher="Macmillan Audio"))
+    fake.series["STORM"] = ("The Stormlight Archive", ["W1", "G1", "W2"])
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY, with_deals=False)
+
+    books = {r["asin"]: r for r in await rows(cfg.db_path, "SELECT * FROM books")}
+    assert books["G1"]["edition_type"] == "dramatized" and books["G1"]["ownership_status"] == "missing"
+    assert {r["asin"] for r in await rows(cfg.db_path, "SELECT asin FROM v_missing_books")} == {"W2"}
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE series SET edition_preference = 'dramatized'")
+        await conn.commit()
+    assert {r["asin"] for r in await rows(cfg.db_path, "SELECT asin FROM v_missing_books")} == {"G1"}
+
+
+async def test_fuzzy_review_band_and_author_title_search_discovery(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1"},           # no ASIN: series found by search
+        {"title": "Carls Doomsday Scenarios Extended", "sequence": "2"},  # 0.80-0.87 -> review
+    ])
+    fake = dcc_catalogue()
+    fake.search_results = lambda params: [fake.products["A1"]] if params.get("title") == "Dungeon Crawler Carl" else []
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY, with_deals=False)
+    assert fake.searches and fake.searches[0]["author"] == "Matt Dinniman"
+    ratio = title_ratio("Carl's Doomsday Scenario", "Carls Doomsday Scenarios Extended")
+    assert 0.80 <= ratio < 0.88
+    review = await rows(cfg.db_path, "SELECT * FROM books WHERE asin = 'A2'")
+    assert review[0]["match_confidence"] == "needs_review"
+    assert "A2" not in {r["asin"] for r in await rows(cfg.db_path, "SELECT asin FROM v_missing_books")}
+
+
+async def test_narrator_change_flagged(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"}])
+    fake = dcc_catalogue()
+    fake.products["A3"]["narrators"] = [{"name": "Someone Else"}]
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY, with_deals=False)
+    flagged = await rows(cfg.db_path, "SELECT asin FROM books WHERE narrator_mismatch = 1")
+    # A3 breaks from the owned book 1's narrator; A4 returns to him, so it is not flagged.
+    assert [r["asin"] for r in flagged] == ["A3"]
+    events = await rows(cfg.db_path, "SELECT * FROM notifications_log WHERE event_type = 'narrator_change'")
+    assert len(events) == 1 and events[0]["dedupe_key"].startswith("narrchg:")
+
+
+async def test_hardcover_fallback_skips_released_print_only(tmp_path: Path) -> None:
+    cfg = settings(tmp_path, HARDCOVER_API_KEY="hc")
+    await seed(cfg.db_path, "Will Wight", "Cradle", [{"title": "Unsouled", "sequence": "1"}])
+    fake = FakeAudible()  # Audible knows nothing about this series
+
+    def hardcover(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if "SeriesByName" in body["query"]:
+            return _json({"data": {"search": {"ids": ["7"], "results": {"hits": [
+                {"document": {"id": "7", "name": "Cradle", "author_name": "Will Wight"}}]}}}})
+        audio = [{"id": 1, "asin": None, "isbn_13": None, "release_date": "2016-09-01", "publisher": None,
+                  "language": {"code2": "en"}, "edition_format": "Audible Audio"}]
+        return _json({"data": {"series": [{"id": 7, "name": "Cradle", "author": {"name": "Will Wight"}, "book_series": [
+            {"position": 1, "book": {"id": 70, "title": "Unsouled", "contributions": [], "editions": audio}},
+            {"position": 2, "book": {"id": 71, "title": "Soulsmith", "contributions": [], "editions": audio}},
+            {"position": 3, "book": {"id": 72, "title": "Print Only", "release_date": "2017-01-01",
+                                     "contributions": [], "editions": []}},
+            {"position": 13, "book": {"id": 73, "title": "Announced", "release_date": "2027-06-01",
+                                      "contributions": [], "editions": []}},
+        ]}]}})
+
+    await sync_catalog(settings=cfg, transport=router(fake, hardcover), provider_kwargs=NO_LIMIT, today=TODAY,
+                       with_deals=False)
+    titles = {r["title"]: r for r in await rows(cfg.db_path, "SELECT * FROM books")}
+    assert "Print Only" not in titles
+    assert titles["Announced"]["release_status"] == "upcoming"
+    assert titles["Unsouled"]["hardcover_book_id"] == 70  # owned row merged by title
+    assert (await rows(cfg.db_path, "SELECT hardcover_series_id FROM series"))[0]["hardcover_series_id"] == 7
+
+
+async def test_provider_failure_backs_series_off(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"}])
+    fake = dcc_catalogue()
+    fake.fail = True
+    result = await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs={**NO_LIMIT, "max_retries": 0},
+                                today=TODAY, with_deals=False)
+    assert result.series_failed == 1 and result.status == "failed"
+    series = (await rows(cfg.db_path, "SELECT * FROM series"))[0]
+    assert series["consecutive_failures"] == 1 and series["next_sync_after"] is not None
+    run = (await rows(cfg.db_path, "SELECT * FROM sync_runs WHERE job_type = 'catalog_sync'"))[0]
+    assert run["status"] == "failed" and "500" in run["error_summary"]
+
+
+async def test_deals_captured_for_missing_only(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"}])
+    fake = dcc_catalogue()
+    for asin in ("A1", "A2"):
+        fake.products[asin]["price"] = {"list_price": {"base": 20.0, "currency_code": "USD"},
+                                        "lowest_price": {"base": 12.0, "currency_code": "USD", "type": "sale"}}
+        fake.products[asin]["plans"] = [{"plan_name": "US Minerva"}]
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY)
+    books = {r["asin"]: r for r in await rows(cfg.db_path, "SELECT * FROM books")}
+    assert books["A2"]["price_sale"] == 12.0 and books["A2"]["audible_plus"] == 1
+    assert books["A1"]["price_list"] is None  # owned: never priced
+
+
+async def test_future_only_series(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"}], tracking_mode="future_only")
+    await sync_catalog(settings=cfg, transport=router(dcc_catalogue()), provider_kwargs=NO_LIMIT, today=TODAY,
+                       with_deals=False)
+    assert {r["asin"] for r in await rows(cfg.db_path, "SELECT asin FROM v_missing_books")} == {"A4", "A5"}
+
+
+# -- narrator scan & discovery ------------------------------------------------------------------
+
+
+async def test_narrator_scan_links_tracked_series_and_parks_the_rest(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"}], audible_series_asin="SER")
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("INSERT INTO narrators (id, name, normalized_name, followed) VALUES ('n1', 'Jeff Hays', 'jeff hays', 1)")
+        await conn.commit()
+    fake = dcc_catalogue()
+    other = product("Z1", "Some Other Book", None, author="Other Author", release="2027-02-01")
+    fake.search_results = lambda params: [fake.products["A4"], other] if params.get("narrator") else []
+
+    result = await scan_followed_narrators(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY)
+    assert result.linked_to_series == 1 and result.stored_standalone == 1 and result.events_queued == 0
+    books = {r["asin"]: r for r in await rows(cfg.db_path, "SELECT * FROM books")}
+    assert books["A4"]["series_id"] is not None
+    assert books["Z1"]["series_id"] is None
+    assert "Z1" not in {r["asin"] for r in await rows(cfg.db_path, "SELECT asin FROM v_missing_books")}
+    notes = await rows(cfg.db_path, "SELECT * FROM notifications_log WHERE event_type = 'narrator_new_release'")
+    assert {n["delivery_status"] for n in notes} == {"suppressed"}  # first scan
+
+    newer = product("Z2", "Brand New", None, author="Other Author", release="2027-08-01")
+    fake.search_results = lambda params: [newer, other]
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE narrators SET last_scanned_at = '2027-04-01 00:00:00'")
+        await conn.commit()
+    result = await scan_followed_narrators(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY)
+    assert result.books_seen == 1 and result.events_queued == 1  # Z1 is older than the watermark
+
+
+async def test_new_series_discovery(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await init_db(cfg.db_path)
+    async with open_db(cfg.db_path) as conn:
+        await add_watch_author(conn, "Matt Dinniman")
+        await add_watch_series(conn, "Dungeon Crawler Carl", "Matt Dinniman", "SER")
+        await conn.commit()
+    fake = dcc_catalogue()
+    fake.search_results = lambda params: [
+        fake.products["A1"],  # known series
+        product("K1", "Kaiju Battlefield Surgeon", "1", series_asin="KAIJU", series_title="Kaiju", release="2026-12-01"),
+        product("O1", "Old Series Start", "1", series_asin="OLD", series_title="Old Series", release="2015-01-01"),
+        product("K2", "Kaiju 2", "2", series_asin="KAIJU", series_title="Kaiju", release="2027-06-01"),
+    ]
+    result = await discover_new_series(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY)
+    assert result.series_created == 2 and result.alerts == 1
+    launches = {n["delivery_status"] for n in await rows(
+        cfg.db_path, "SELECT * FROM notifications_log WHERE event_type = 'new_series_launch'")}
+    assert launches == {"queued", "suppressed"}
+    series = {r["title"]: r for r in await rows(cfg.db_path, "SELECT * FROM series")}
+    assert series["Kaiju"]["audible_series_asin"] == "KAIJU"
+    assert fake.searches[0]["products_sort_by"] == "-ReleaseDate"
+
+
+async def test_watchlist_relinks_on_abs_name(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await init_db(cfg.db_path)
+    async with open_db(cfg.db_path) as conn:
+        first = await add_watch_series(conn, "Cradle", "Will Wight")
+        again = await add_watch_series(conn, "cradle", "will wight", audible_series_asin="CR")
+        await conn.commit()
+    assert first == again
+    series = await rows(cfg.db_path, "SELECT * FROM series")
+    assert len(series) == 1 and series[0]["audible_series_asin"] == "CR"
+
+
+def test_cover_allowlist() -> None:
+    assert cover_host_allowed("https://m.media-amazon.com/images/I/x.jpg")
+    assert cover_host_allowed("https://is1-ssl.mzstatic.com/image/x.jpg")
+    assert not cover_host_allowed("http://m.media-amazon.com/x.jpg")  # https only
+    assert not cover_host_allowed("https://evil.example.com/x.jpg")
+    assert not cover_host_allowed("https://media-amazon.com.evil.example/x.jpg")

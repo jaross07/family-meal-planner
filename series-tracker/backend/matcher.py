@@ -1,0 +1,684 @@
+"""Step C: ownership matching, dedupe, release-date capture and narrator continuity.
+
+The catalog sync hands every upstream :class:`ProviderBook` for a series to
+:func:`upsert_upstream_book`, which finds the existing ``books`` row it belongs to (or inserts one)
+using the PLAN_V3 precedence:
+
+1. ASIN, including ``alt_asins_json``;
+2. ``hardcover_book_id``, then ISBN;
+3. the composite ``(series_id, round(COALESCE(manual_sequence, sequence_num, -1.0), 2),
+   normalized_title)`` within the same edition type;
+4. fuzzy title match (token-sort ratio) among same-sequence, same-edition rows in the series and
+   the series author's series-less rows: >= 0.88 merges, 0.80-0.87 inserts a ``needs_review`` row.
+
+Owned rows come from the ABS sync (``source_provider = 'abs'``), so a merge into one of them is
+what marks an upstream title as owned.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import uuid
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from typing import Any
+
+import aiosqlite
+from rapidfuzz import fuzz
+
+from backend.events import queue_event
+from backend.normalize import normalize_text, parse_sequence
+from backend.providers.editions import detect_edition_type
+from backend.providers.models import ProviderBook
+
+FUZZY_OWNED = 0.88
+FUZZY_REVIEW = 0.80
+TBA_YEAR = 2100
+
+# Lower rank = more authoritative for release dates.
+PROVIDER_RANK = {"audible": 0, "hardcover": 1, "apple_books": 2, "abs_community": 3, "google_books": 4, "abs": 9}
+
+_PAREN_RE = re.compile(r"[\(\[][^\)\]]*[\)\]]")
+_NOISE_RE = re.compile(
+    r"\b(a novel|unabridged|abridged|dramatized adaptation|dramatised adaptation|full cast edition|"
+    r"(book|volume|vol|part)\s+\d+(\.\d+)?)\b"
+)
+_ROMAN_RE = re.compile(r"^x{0,3}(ix|iv|v?i{0,3})$")
+_ROMAN_VALUES = {"i": 1, "v": 5, "x": 10}
+
+
+def _roman_to_int(token: str) -> int | None:
+    if len(token) < 2 or not _ROMAN_RE.match(token):
+        return None
+    total, prev = 0, 0
+    for ch in reversed(token):
+        value = _ROMAN_VALUES[ch]
+        total = total - value if value < prev else total + value
+        prev = max(prev, value)
+    return total or None
+
+
+def clean_title(title: str | None) -> str:
+    """Title form used for fuzzy matching: no subtitle, brackets, book-number noise or articles."""
+    if not title:
+        return ""
+    text = title
+    if ":" in text:
+        head = text.split(":", 1)[0]
+        if normalize_text(head):
+            text = head
+    text = _PAREN_RE.sub(" ", text)
+    text = normalize_text(text)
+    text = _NOISE_RE.sub(" ", text)
+    tokens = []
+    for token in text.split():
+        roman = _roman_to_int(token)
+        tokens.append(str(roman) if roman is not None else token)
+    if tokens and tokens[0] in ("the", "a", "an") and len(tokens) > 1:
+        tokens = tokens[1:]
+    return " ".join(tokens)
+
+
+def title_ratio(a: str | None, b: str | None) -> float:
+    ca, cb = clean_title(a), clean_title(b)
+    if not ca or not cb:
+        return 0.0
+    return fuzz.token_sort_ratio(ca, cb) / 100.0
+
+
+def iso_date(value: str | None) -> str | None:
+    if not value:
+        return None
+    text = str(value).strip()[:10]
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        return None
+
+
+def is_tba(value: str | None) -> bool:
+    return bool(value) and int(str(value)[:4]) >= TBA_YEAR
+
+
+def classify_release(release_date: str | None, today: date) -> str:
+    """PLAN_V3 Step D order: 2100+ -> tba, future -> upcoming, else released (incl. undated)."""
+    if release_date is None:
+        return "released"
+    if is_tba(release_date):
+        return "tba"
+    return "upcoming" if release_date > today.isoformat() else "released"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+@dataclass
+class MatchContext:
+    """Per-run state shared by the matcher calls of one catalog sync."""
+
+    today: date
+    suppress_all: bool = False  # whole database was empty at run start
+    counts: dict[str, int] = field(default_factory=dict)
+
+    def bump(self, key: str, n: int = 1) -> None:
+        self.counts[key] = self.counts.get(key, 0) + n
+
+
+@dataclass
+class SeriesInfo:
+    id: str
+    title: str
+    author_id: str
+    tracking_mode: str
+    edition_preference: str
+    first_sync: bool  # last_synced_at IS NULL
+
+
+@dataclass
+class UpsertResult:
+    book_id: str
+    action: str  # inserted | merged | review
+    confidence: str
+
+
+# -- narrators ----------------------------------------------------------------------------------
+
+
+async def upsert_narrator(conn: aiosqlite.Connection, name: str) -> str | None:
+    norm = normalize_text(name)
+    if not norm:
+        return None
+    cursor = await conn.execute("SELECT id FROM narrators WHERE normalized_name = ?", (norm,))
+    row = await cursor.fetchone()
+    await cursor.close()
+    if row is not None:
+        return row["id"]
+    new_id = str(uuid.uuid4())
+    await conn.execute(
+        "INSERT INTO narrators (id, name, normalized_name) VALUES (?, ?, ?)", (new_id, name.strip(), norm)
+    )
+    return new_id
+
+
+async def link_narrators(conn: aiosqlite.Connection, book_id: str, names: list[str]) -> list[str]:
+    ids: list[str] = []
+    for name in names:
+        narrator_id = await upsert_narrator(conn, name)
+        if narrator_id and narrator_id not in ids:
+            ids.append(narrator_id)
+            await conn.execute(
+                "INSERT OR IGNORE INTO book_narrators (book_id, narrator_id) VALUES (?, ?)", (book_id, narrator_id)
+            )
+    return ids
+
+
+# -- release dates ------------------------------------------------------------------------------
+
+
+async def capture_release_date(
+    conn: aiosqlite.Connection,
+    book: aiosqlite.Row | dict[str, Any],
+    new_date: str | None,
+    provider: str,
+    ctx: MatchContext,
+    series: SeriesInfo | None,
+    emit_events: bool = True,
+) -> bool:
+    """Write a changed release date with history, then queue date_assigned / date_changed.
+
+    Returns True when the stored date changed. A missing upstream date never erases a stored one.
+    """
+    new_iso = iso_date(new_date)
+    old_iso = book["release_date"]
+    if new_iso is None or new_iso == old_iso:
+        return False
+
+    await conn.execute(
+        """
+        INSERT INTO release_date_history (book_id, old_date, new_date, source_provider)
+        VALUES (?, ?, ?, ?)
+        """,
+        (book["id"], old_iso, None if is_tba(new_iso) else new_iso, provider),
+    )
+    await conn.execute(
+        """
+        UPDATE books SET release_date = ?, release_status = ?, release_date_updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (new_iso, classify_release(new_iso, ctx.today), book["id"]),
+    )
+    ctx.bump("dates_changed")
+
+    owned = book["ownership_status"] in ("owned", "owned_via_omnibus")
+    if not emit_events or owned or is_tba(new_iso):
+        return True
+    payload = {"book_id": book["id"], "title": book["title"], "old_date": old_iso, "new_date": new_iso}
+    if old_iso is None or is_tba(old_iso):
+        suppressed = ctx.suppress_all or (series is not None and series.first_sync)
+        await queue_event(conn, "date_assigned", payload, suppressed=suppressed, book_id=book["id"],
+                          series_id=series.id if series else None, new_date=new_iso)
+    else:
+        await queue_event(conn, "date_changed", payload, suppressed=ctx.suppress_all, book_id=book["id"],
+                          series_id=series.id if series else None, new_date=new_iso)
+    return True
+
+
+# -- upsert -------------------------------------------------------------------------------------
+
+
+def _seq_key(seq_num: float | None) -> float:
+    return round(seq_num if seq_num is not None else -1.0, 2)
+
+
+def _alt_asins(row: aiosqlite.Row | dict[str, Any]) -> list[str]:
+    raw = row["alt_asins_json"]
+    if not raw:
+        return []
+    try:
+        loaded = json.loads(raw)
+    except ValueError:
+        return []
+    return [str(a) for a in loaded] if isinstance(loaded, list) else []
+
+
+async def _fetch_one(conn: aiosqlite.Connection, sql: str, params: tuple[Any, ...]) -> aiosqlite.Row | None:
+    cursor = await conn.execute(sql, params)
+    row = await cursor.fetchone()
+    await cursor.close()
+    return row
+
+
+async def _fetch_all(conn: aiosqlite.Connection, sql: str, params: tuple[Any, ...]) -> list[aiosqlite.Row]:
+    cursor = await conn.execute(sql, params)
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return list(rows)
+
+
+async def find_match(
+    conn: aiosqlite.Connection,
+    series: SeriesInfo,
+    book: ProviderBook,
+    seq_num: float | None,
+    norm_title: str,
+    is_omnibus: bool = False,
+) -> tuple[aiosqlite.Row | None, str, float]:
+    """Return (row, how, score). ``how`` is asin | hardcover | isbn | composite | fuzzy | review | none."""
+    if book.asin:
+        row = await _fetch_one(conn, "SELECT * FROM books WHERE asin = ?", (book.asin,))
+        if row is None:
+            row = await _fetch_one(
+                conn, "SELECT * FROM books WHERE alt_asins_json LIKE ?", (f'%"{book.asin}"%',)
+            )
+        if row is not None:
+            return row, "asin", 1.0
+    hc_id = book.provider_ids.get("hardcover_book_id")
+    if hc_id:
+        row = await _fetch_one(conn, "SELECT * FROM books WHERE hardcover_book_id = ?", (int(hc_id),))
+        if row is not None:
+            return row, "hardcover", 1.0
+    if book.isbn:
+        row = await _fetch_one(conn, "SELECT * FROM books WHERE isbn = ?", (book.isbn,))
+        if row is not None:
+            return row, "isbn", 1.0
+
+    key = _seq_key(seq_num)
+    row = await _fetch_one(
+        conn,
+        """
+        SELECT * FROM books
+        WHERE series_id = ? AND round(COALESCE(manual_sequence, sequence_num, -1.0), 2) = ?
+          AND normalized_title = ? AND edition_type = ?
+        """,
+        (series.id, key, norm_title, book.edition_type),
+    )
+    if row is not None:
+        return row, "composite", 1.0
+
+    # Fuzzy: same series + same sequence (or both unnumbered) + same edition + same omnibus-ness
+    # (a "Books 1-3" box set is never the same item as book 1), plus the series author's
+    # series-less rows (ABS items that carry no series metadata).
+    candidates = await _fetch_all(
+        conn,
+        """
+        SELECT * FROM books
+        WHERE edition_type = ? AND is_omnibus = ? AND (
+            (series_id = ? AND round(COALESCE(manual_sequence, sequence_num, -1.0), 2) = ?)
+            OR (series_id IS NULL AND author_id = ?)
+        )
+        """,
+        (book.edition_type, 1 if is_omnibus else 0, series.id, key, series.author_id),
+    )
+    best: aiosqlite.Row | None = None
+    best_score = 0.0
+    for cand in candidates:
+        score = title_ratio(book.title, cand["title"])
+        if score > best_score:
+            best, best_score = cand, score
+    if best is not None and best_score >= FUZZY_OWNED:
+        return best, "fuzzy", best_score
+    if best is not None and best_score >= FUZZY_REVIEW:
+        return best, "review", best_score
+    return None, "none", best_score
+
+
+async def upsert_upstream_book(
+    conn: aiosqlite.Connection,
+    series: SeriesInfo,
+    book: ProviderBook,
+    seq_raw: str | None,
+    ctx: MatchContext,
+) -> UpsertResult:
+    """Merge one upstream title into ``books`` (see module docstring for the precedence)."""
+    seq_num, is_omnibus, omni_start, omni_end = parse_sequence(seq_raw)
+    norm_title = normalize_text(book.title) or "untitled"
+    row, how, score = await find_match(conn, series, book, seq_num, norm_title, is_omnibus)
+
+    if row is not None and how != "review":
+        await _merge_into(conn, row, series, book, seq_raw, how, ctx)
+        ctx.bump(f"matched_{how}")
+        return UpsertResult(row["id"], "merged", row["match_confidence"])
+
+    confidence = "needs_review" if how == "review" else "exact"
+    book_id = await _insert_book(
+        conn, series, book, seq_raw, seq_num, is_omnibus, omni_start, omni_end, norm_title, confidence
+    )
+    ctx.bump("inserted")
+    if confidence == "needs_review":
+        ctx.bump("needs_review")
+    inserted = await _fetch_one(conn, "SELECT * FROM books WHERE id = ?", (book_id,))
+    assert inserted is not None
+    await capture_release_date(conn, inserted, book.release_date, book.source_provider, ctx, series, emit_events=False)
+    await link_narrators(conn, book_id, book.narrators)
+
+    wanted_edition = series.edition_preference in ("both", book.edition_type)
+    if series.tracking_mode != "ignored" and wanted_edition and confidence == "exact":
+        await queue_event(
+            conn,
+            "new_announcement",
+            {"book_id": book_id, "title": book.title, "series": series.title, "sequence": seq_raw,
+             "release_date": iso_date(book.release_date)},
+            suppressed=ctx.suppress_all or series.first_sync,
+            book_id=book_id,
+            series_id=series.id,
+        )
+    return UpsertResult(book_id, "review" if confidence == "needs_review" else "inserted", confidence)
+
+
+async def _insert_book(
+    conn: aiosqlite.Connection,
+    series: SeriesInfo,
+    book: ProviderBook,
+    seq_raw: str | None,
+    seq_num: float | None,
+    is_omnibus: bool,
+    omni_start: float | None,
+    omni_end: float | None,
+    norm_title: str,
+    confidence: str,
+) -> str:
+    book_id = str(uuid.uuid4())
+    values = [
+        book_id, series.id, series.author_id,
+        json.dumps(book.authors[1:]) if len(book.authors) > 1 else None,
+        book.title, norm_title, seq_raw, seq_num, 1 if is_omnibus else 0, omni_start, omni_end,
+        book.asin, book.isbn, book.provider_ids.get("hardcover_book_id"), book.publisher, book.edition_type,
+        book.source_provider, classify_release(None, date.today()), confidence, book.description,
+        1 if book.audible_plus else (0 if book.audible_plus is False else None),
+        book.price_list, book.price_sale, book.price_currency,
+        _utc_now() if book.price_list is not None else None,
+    ]
+    sql = """
+        INSERT INTO books (
+            id, series_id, author_id, co_authors_json, title, normalized_title, sequence, sequence_num,
+            is_omnibus, omnibus_start, omnibus_end, asin, isbn, hardcover_book_id, publisher, edition_type,
+            source_provider, release_status, ownership_status, match_confidence, description,
+            audible_plus, price_list, price_sale, price_currency, price_checked_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'missing', ?, ?, ?, ?, ?, ?, ?)
+    """
+    try:
+        await conn.execute(sql, values)
+    except sqlite3.IntegrityError:
+        # Same series/sequence/title as an existing row of another edition (or a review row):
+        # keep both by making this normalized title distinct.
+        values[5] = f"{norm_title} {book.edition_type} {book.source_provider}"
+        await conn.execute(sql, values)
+    return book_id
+
+
+async def _merge_into(
+    conn: aiosqlite.Connection,
+    row: aiosqlite.Row,
+    series: SeriesInfo,
+    book: ProviderBook,
+    seq_raw: str | None,
+    how: str,
+    ctx: MatchContext,
+) -> None:
+    updates: dict[str, Any] = {}
+
+    # Identifiers: keep the row's ASIN; a different upstream ASIN becomes an alternate.
+    if book.asin and book.asin != row["asin"]:
+        if row["asin"] is None:
+            taken = await _fetch_one(conn, "SELECT id FROM books WHERE asin = ?", (book.asin,))
+            if taken is None:
+                updates["asin"] = book.asin
+        else:
+            alts = _alt_asins(row)
+            if book.asin not in alts:
+                updates["alt_asins_json"] = json.dumps([*alts, book.asin])
+    hc_id = book.provider_ids.get("hardcover_book_id")
+    if hc_id and row["hardcover_book_id"] is None:
+        updates["hardcover_book_id"] = int(hc_id)
+    for column, value in (("isbn", book.isbn), ("publisher", book.publisher), ("description", book.description)):
+        if value and not row[column]:
+            updates[column] = value
+
+    # A series-less ABS row picks up the series it was matched into.
+    if row["series_id"] is None:
+        updates["series_id"] = series.id
+    if row["sequence"] is None and row["manual_sequence"] is None and seq_raw:
+        seq_num, is_omnibus, start, end = parse_sequence(seq_raw)
+        updates.update(sequence=seq_raw, sequence_num=seq_num)
+        if is_omnibus:
+            updates.update(is_omnibus=1, omnibus_start=start, omnibus_end=end)
+
+    if how == "fuzzy" and row["match_confidence"] == "exact" and row["source_provider"] == "abs":
+        updates["match_confidence"] = "fuzzy"
+
+    # Deal data (Audible, Wanted/Upcoming only; owned rows never carry prices).
+    if book.price_list is not None and row["ownership_status"] not in ("owned", "owned_via_omnibus"):
+        updates.update(
+            price_list=book.price_list, price_sale=book.price_sale, price_currency=book.price_currency,
+            price_checked_at=_utc_now(),
+        )
+    if book.audible_plus is not None and row["ownership_status"] not in ("owned", "owned_via_omnibus"):
+        updates["audible_plus"] = 1 if book.audible_plus else 0
+
+    if updates:
+        assignments = ", ".join(f"{col} = ?" for col in updates)
+        try:
+            await conn.execute(f"UPDATE books SET {assignments} WHERE id = ?", (*updates.values(), row["id"]))
+        except sqlite3.IntegrityError:
+            # Series assignment would collide with an existing row: keep identifiers, skip placement.
+            for col in ("series_id", "sequence", "sequence_num", "is_omnibus", "omnibus_start", "omnibus_end"):
+                updates.pop(col, None)
+            if updates:
+                assignments = ", ".join(f"{col} = ?" for col in updates)
+                await conn.execute(f"UPDATE books SET {assignments} WHERE id = ?", (*updates.values(), row["id"]))
+
+    # Release date: only from a provider at least as authoritative as the row's own source.
+    row_rank = PROVIDER_RANK.get(row["source_provider"], 9)
+    if book.release_date and (row["release_date"] is None or PROVIDER_RANK.get(book.source_provider, 9) <= row_rank):
+        fresh = await _fetch_one(conn, "SELECT * FROM books WHERE id = ?", (row["id"],))
+        if fresh is not None:
+            await capture_release_date(conn, fresh, book.release_date, book.source_provider, ctx, series)
+
+    await link_narrators(conn, row["id"], book.narrators)
+
+
+# -- series-level passes ------------------------------------------------------------------------
+
+
+async def apply_omnibus_ownership(conn: aiosqlite.Connection, series_id: str) -> int:
+    """Mark missing volumes covered by an owned omnibus of the same edition as owned_via_omnibus."""
+    owned_omnibuses = await _fetch_all(
+        conn,
+        """
+        SELECT omnibus_start, omnibus_end, edition_type FROM books
+        WHERE series_id = ? AND is_omnibus = 1 AND ownership_status = 'owned'
+          AND omnibus_start IS NOT NULL AND omnibus_end IS NOT NULL
+        """,
+        (series_id,),
+    )
+    changed = 0
+    for omni in owned_omnibuses:
+        cursor = await conn.execute(
+            """
+            UPDATE books SET ownership_status = 'owned_via_omnibus', match_confidence = 'range'
+            WHERE series_id = ? AND ownership_status = 'missing' AND is_omnibus = 0
+              AND edition_type = ?
+              AND COALESCE(manual_sequence, sequence_num) BETWEEN ? AND ?
+            """,
+            (series_id, omni["edition_type"], omni["omnibus_start"], omni["omnibus_end"]),
+        )
+        changed += cursor.rowcount
+        await cursor.close()
+    return changed
+
+
+async def refresh_release_status(conn: aiosqlite.Connection, today: date, series_id: str | None = None) -> None:
+    """Re-classify release_status (dates move from upcoming to released as days pass)."""
+    where = "WHERE series_id = ?" if series_id else ""
+    params: tuple[Any, ...] = (series_id,) if series_id else ()
+    rows = await _fetch_all(conn, f"SELECT id, release_date, release_status FROM books {where}", params)
+    for row in rows:
+        status = classify_release(row["release_date"], today)
+        if status != row["release_status"]:
+            await conn.execute("UPDATE books SET release_status = ? WHERE id = ?", (status, row["id"]))
+
+
+async def check_narrator_continuity(
+    conn: aiosqlite.Connection, series: SeriesInfo, ctx: MatchContext
+) -> int:
+    """Flag missing/upcoming books whose narrators share nobody with the series' established voice."""
+    rows = await _fetch_all(
+        conn,
+        """
+        SELECT b.id, b.title, b.ownership_status, b.edition_type, b.narrator_mismatch,
+               COALESCE(b.manual_sequence, b.sequence_num) AS seq,
+               group_concat(bn.narrator_id) AS narrator_ids
+        FROM books b LEFT JOIN book_narrators bn ON bn.book_id = b.id
+        WHERE b.series_id = ? AND COALESCE(b.manual_sequence, b.sequence_num) IS NOT NULL
+        GROUP BY b.id
+        ORDER BY seq
+        """,
+        (series.id,),
+    )
+    flagged = 0
+    # Reference set per edition: the latest *owned* volume's narrators (what the family has been
+    # listening to), falling back to the previous volume when nothing earlier is owned.
+    last_owned: dict[str, set[str]] = {}
+    last_any: dict[str, set[str]] = {}
+    for row in rows:
+        narrators = set((row["narrator_ids"] or "").split(",")) - {""}
+        edition = row["edition_type"]
+        reference = last_owned.get(edition) or last_any.get(edition)
+        mismatch = 0
+        if row["ownership_status"] == "missing" and narrators and reference and not (narrators & reference):
+            mismatch = 1
+            flagged += 1
+            for narrator_id in sorted(narrators):
+                await queue_event(
+                    conn,
+                    "narrator_change",
+                    {"book_id": row["id"], "title": row["title"], "series": series.title},
+                    suppressed=ctx.suppress_all or series.first_sync,
+                    book_id=row["id"],
+                    series_id=series.id,
+                    narrator_id=narrator_id,
+                )
+        if mismatch != row["narrator_mismatch"]:
+            await conn.execute("UPDATE books SET narrator_mismatch = ? WHERE id = ?", (mismatch, row["id"]))
+        if narrators:
+            last_any[edition] = narrators
+            if row["ownership_status"] in ("owned", "owned_via_omnibus"):
+                last_owned[edition] = narrators
+    return flagged
+
+
+async def refresh_owned_editions(conn: aiosqlite.Connection) -> int:
+    """Set edition_type on ABS-owned rows from their publisher/title (GraphicAudio etc.)."""
+    rows = await _fetch_all(
+        conn, "SELECT id, title, publisher, edition_type FROM books WHERE source_provider = 'abs'", ()
+    )
+    changed = 0
+    for row in rows:
+        edition = detect_edition_type(publisher=row["publisher"], title=row["title"])
+        if edition != row["edition_type"]:
+            try:
+                await conn.execute("UPDATE books SET edition_type = ? WHERE id = ?", (edition, row["id"]))
+                changed += 1
+            except sqlite3.IntegrityError:
+                continue
+    return changed
+
+
+async def rebuild_search_index(conn: aiosqlite.Connection) -> int:
+    """Rebuild ``search_fts`` from authors, series, books and narrators (one transaction)."""
+    await conn.execute("DELETE FROM search_fts")
+    await conn.execute(
+        """
+        INSERT INTO search_fts (entity_type, entity_id, author_name, series_title, book_title, narrator, asin, isbn)
+        SELECT 'author', a.id, a.name, NULL, NULL, NULL, a.audible_author_asin, NULL
+        FROM authors a WHERE a.ignored = 0
+        """
+    )
+    await conn.execute(
+        """
+        INSERT INTO search_fts (entity_type, entity_id, author_name, series_title, book_title, narrator, asin, isbn)
+        SELECT 'series', s.id, a.name, s.title, NULL, NULL, s.audible_series_asin, NULL
+        FROM series s JOIN authors a ON a.id = s.author_id
+        """
+    )
+    await conn.execute(
+        """
+        INSERT INTO search_fts (entity_type, entity_id, author_name, series_title, book_title, narrator, asin, isbn)
+        SELECT 'book', b.id, a.name, s.title, b.title,
+               (SELECT group_concat(n.name, ' ') FROM book_narrators bn JOIN narrators n ON n.id = bn.narrator_id
+                WHERE bn.book_id = b.id),
+               trim(COALESCE(b.asin, '') || ' ' || COALESCE(
+                   (SELECT group_concat(value, ' ') FROM json_each(b.alt_asins_json)), '')),
+               b.isbn
+        FROM books b JOIN authors a ON a.id = b.author_id LEFT JOIN series s ON s.id = b.series_id
+        """
+    )
+    await conn.execute(
+        """
+        INSERT INTO search_fts (entity_type, entity_id, author_name, series_title, book_title, narrator, asin, isbn)
+        SELECT 'narrator', n.id, NULL, NULL, NULL, n.name, NULL, NULL FROM narrators n
+        """
+    )
+    row = await _fetch_one(conn, "SELECT count(*) AS n FROM search_fts", ())
+    return int(row["n"]) if row else 0
+
+
+async def reconcile_owned_duplicates(conn: aiosqlite.Connection, series: SeriesInfo) -> int:
+    """Fold upstream 'missing' rows into an owned ABS row for the same book.
+
+    The ABS sync matches new library items by ABS id, ASIN and exact title. An item acquired
+    without an ASIN and with a slightly different title therefore lands as a second row next to
+    the upstream one. Before each series sync, such pairs are merged: the owned row takes the
+    upstream identifiers, date, history and narrators, and the upstream row is deleted.
+    """
+    upstream = await _fetch_all(
+        conn,
+        """
+        SELECT * FROM books
+        WHERE series_id = ? AND ownership_status = 'missing' AND source_provider <> 'abs'
+        """,
+        (series.id,),
+    )
+    merged = 0
+    for up in upstream:
+        key = _seq_key(up["manual_sequence"] if up["manual_sequence"] is not None else up["sequence_num"])
+        owned = await _fetch_all(
+            conn,
+            """
+            SELECT * FROM books
+            WHERE source_provider = 'abs' AND ownership_status IN ('owned', 'pending_ingest')
+              AND edition_type = ? AND is_omnibus = ?
+              AND (asin IS NULL OR asin = ?)
+              AND ((series_id = ? AND round(COALESCE(manual_sequence, sequence_num, -1.0), 2) = ?)
+                   OR (series_id IS NULL AND author_id = ?))
+            """,
+            (up["edition_type"], up["is_omnibus"], up["asin"], series.id, key, series.author_id),
+        )
+        best = max(owned, key=lambda r: title_ratio(up["title"], r["title"]), default=None)
+        if best is None or title_ratio(up["title"], best["title"]) < FUZZY_OWNED:
+            continue
+        await conn.execute("UPDATE release_date_history SET book_id = ? WHERE book_id = ?", (best["id"], up["id"]))
+        await conn.execute("UPDATE notifications_log SET book_id = ? WHERE book_id = ?", (best["id"], up["id"]))
+        await conn.execute(
+            "INSERT OR IGNORE INTO book_narrators (book_id, narrator_id) SELECT ?, narrator_id FROM book_narrators WHERE book_id = ?",
+            (best["id"], up["id"]),
+        )
+        await conn.execute("DELETE FROM books WHERE id = ?", (up["id"],))
+        await conn.execute(
+            """
+            UPDATE books SET
+                asin = COALESCE(asin, ?), isbn = COALESCE(isbn, ?), hardcover_book_id = COALESCE(hardcover_book_id, ?),
+                release_date = COALESCE(release_date, ?), release_status = ?, series_id = COALESCE(series_id, ?),
+                sequence = COALESCE(sequence, ?), sequence_num = COALESCE(sequence_num, ?),
+                match_confidence = CASE WHEN match_confidence = 'exact' THEN 'fuzzy' ELSE match_confidence END
+            WHERE id = ?
+            """,
+            (up["asin"], up["isbn"], up["hardcover_book_id"], up["release_date"],
+             classify_release(best["release_date"] or up["release_date"], date.today()),
+             series.id, up["sequence"], up["sequence_num"], best["id"]),
+        )
+        merged += 1
+    return merged
