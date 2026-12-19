@@ -36,10 +36,12 @@ async def test_audible_connectivity_and_schema() -> None:
 
 
 async def test_audible_regional_fallback_reaches_uk() -> None:
-    # A uk-only lookup proves the second storefront is reachable and parsed; an ASIN that
-    # exists nowhere must walk every region and come back None.
+    # The UK store uses its own ASINs for many titles (Project Hail Mary's US ASIN returns a
+    # stub there), so find a UK ASIN by searching the UK store, then look it up with uk only.
     async with AudibleProvider(regions=["uk"]) as audible:
-        book = await audible.get_product(HEALTH_PROBE_ASIN)
+        hits = await audible.search(title="Project Hail Mary", author="Andy Weir", page_size=5)
+        assert hits, "UK search returned no titles"
+        book = await audible.get_product(hits[0].asin)
         assert book is not None and book.region == "uk"
     async with AudibleProvider(regions=["us", "uk"]) as audible:
         assert await audible.get_product("B000000000") is None  # unknown everywhere
