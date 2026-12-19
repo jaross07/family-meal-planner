@@ -99,3 +99,17 @@ async def test_google_books_cover_lookup() -> None:
     async with GoogleBooksProvider(get_settings().GOOGLE_BOOKS_API_KEY) as google:
         info = await google.lookup("9780593135204")
         assert info is not None and (info.cover_url or info.description)
+
+
+async def test_audible_series_children_resolve() -> None:
+    async with AudibleProvider(regions=["us"]) as audible:
+        hits = await audible.search(title="Dungeon Crawler Carl", author="Matt Dinniman", page_size=10)
+        series_asin = next(
+            (s.provider_series_id for b in hits for s in b.series if s.provider_series_id), None
+        )
+        assert series_asin, "no series ASIN on search results"
+        series = await audible.get_series(series_asin)
+        assert series is not None and series.name
+        assert len(series.books) >= 5
+        seqs = [b.series[0].sequence for b in series.books]
+        assert seqs[0] in ("1", "1.0")
