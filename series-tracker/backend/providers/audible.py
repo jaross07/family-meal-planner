@@ -37,7 +37,8 @@ REGION_HOSTS: dict[str, str] = {
 }
 
 # -- Response groups --------------------------------------------------------------------------
-# Base groups used for every product lookup (PLAN_V3 Step B.1).
+# Base groups used for every product lookup (PLAN_V3 Step B.1). Note: `title` is only returned
+# when product_desc is requested, so every lookup that needs a title must include it.
 BASE_RESPONSE_GROUPS: tuple[str, ...] = (
     "product_attrs",
     "product_desc",
@@ -192,8 +193,9 @@ class AudibleProvider(BaseProvider):
     async def get_series(self, series_asin: str) -> ProviderSeries | None:
         """Resolve a series parent ASIN to its ordered children."""
         for region in self.regions:
+            # `title` only comes back with product_desc (confirmed live 2026-12-19).
             parent = await self.get_product_raw(
-                series_asin, region, "product_attrs,relationships"
+                series_asin, region, "product_attrs,product_desc,relationships"
             )
             if parent is None:
                 continue

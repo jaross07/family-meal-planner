@@ -204,6 +204,7 @@ async def test_audible_batch_uses_batch_groups_and_regional_fallback() -> None:
 async def test_audible_series_children_sorted_with_sequence() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/products/SER1"):
+            assert "product_desc" in request.url.params["response_groups"].split(",")  # carries title
             return _json(
                 {
                     "product": {

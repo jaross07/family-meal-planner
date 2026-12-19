@@ -55,7 +55,7 @@ async def check_audible_groups(asin: str) -> int:
                     resp = await audible.request(
                         "GET",
                         f"{audible.base_url(region)}/products/{asin}",
-                        params={"response_groups": f"product_attrs,{group}"},
+                        params={"response_groups": f"product_attrs,product_desc,{group}"},
                     )
                 except ProviderError as exc:
                     print(f"  {group:<22} REJECTED ({exc.http_status}) {exc}")
@@ -85,7 +85,7 @@ async def check_audible_groups(asin: str) -> int:
                     "plan": PLUS_SEARCH_PLAN,
                     "in_plan_timestamp": PLUS_SEARCH_SINCE,
                     "num_results": 5,
-                    "response_groups": "product_attrs,product_plans",
+                    "response_groups": "product_attrs,product_desc,product_plans",
                 },
             )
             for product in payload.get("products") or []:
@@ -101,7 +101,7 @@ async def check_audible_groups(asin: str) -> int:
             raw = await audible.get_json(
                 f"{audible.base_url('uk')}/products",
                 params={"title": "Project Hail Mary", "author": "Andy Weir", "num_results": 3,
-                        "response_groups": "product_attrs"},
+                        "response_groups": "product_attrs,product_desc"},
             )
             for product in raw.get("products") or []:
                 print(f"  {product.get('asin')}  title={product.get('title')!r}  keys={sorted(product)}")
