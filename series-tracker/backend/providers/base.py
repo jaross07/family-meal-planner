@@ -282,7 +282,7 @@ class BaseProvider:
     async def _timed_probe(self, probe: Callable[[], Awaitable[dict[str, Any] | None]]) -> HealthResult:
         """Run ``probe`` and convert its outcome to a :class:`HealthResult`.
 
-        * success -> healthy
+        * success, including success after retries -> healthy (retry count noted)
         * SchemaError -> broken, schema_valid False
         * 429 / 5xx / timeout -> degraded (provider up but struggling)
         * other errors (401/403/404, disallowed host) -> broken
@@ -301,9 +301,12 @@ class BaseProvider:
                 status = "broken"
             return HealthResult(self.name, status, exc.http_status, True, str(exc), _ms(started))
         latency = _ms(started)
-        status = "degraded" if self.retries_performed else "healthy"
+        # A probe that recovered through retries is healthy: alerting on a transient 429 that
+        # already cleared would be noise. The retry count stays visible as a note.
         message = f"succeeded after {self.retries_performed} retries" if self.retries_performed else None
-        return HealthResult(self.name, status, 200, True, message, latency, details)
+        if self.retries_performed:
+            details = {**details, "retries": self.retries_performed}
+        return HealthResult(self.name, "healthy", 200, True, message, latency, details)
 
 
 def _ms(started: float) -> float:

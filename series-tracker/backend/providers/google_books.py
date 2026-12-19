@@ -44,11 +44,14 @@ class GoogleBooksProvider(BaseProvider):
         super().__init__(transport, **kwargs)
         self.api_key = (api_key or "").strip()
 
+    def _key_header(self) -> dict[str, str] | None:
+        # Header, not ?key=: httpx logs full request URLs at INFO, which would leak the key.
+        return {"x-goog-api-key": self.api_key} if self.api_key else None
+
     async def _google(self, isbn: str) -> CoverInfo | None:
-        params: dict[str, Any] = {"q": f"isbn:{isbn}", "maxResults": 1}
-        if self.api_key:
-            params["key"] = self.api_key
-        payload = await self.get_json(GOOGLE_VOLUMES_URL, params=params)
+        payload = await self.get_json(
+            GOOGLE_VOLUMES_URL, params={"q": f"isbn:{isbn}", "maxResults": 1}, headers=self._key_header()
+        )
         validate_volumes_schema(payload)
         items = payload.get("items") or []
         if not items:
@@ -101,10 +104,11 @@ class GoogleBooksProvider(BaseProvider):
 
     async def health_check(self) -> HealthResult:
         async def probe() -> dict[str, Any]:
-            params: dict[str, Any] = {"q": f"isbn:{HEALTH_PROBE_ISBN}", "maxResults": 1}
-            if self.api_key:
-                params["key"] = self.api_key
-            payload = await self.get_json(GOOGLE_VOLUMES_URL, params=params)
+            payload = await self.get_json(
+                GOOGLE_VOLUMES_URL,
+                params={"q": f"isbn:{HEALTH_PROBE_ISBN}", "maxResults": 1},
+                headers=self._key_header(),
+            )
             validate_volumes_schema(payload)
             return {"total_items": payload.get("totalItems"), "keyed": bool(self.api_key)}
 

@@ -125,6 +125,31 @@ async def test_disallowed_host_is_rejected() -> None:
     await rogue.aclose()
 
 
+async def test_health_probe_recovered_by_retry_is_healthy(tmp_path: Path) -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _json({}, 429)
+        return _json({"product": audible_product("B08G9PRS1K", "Project Hail Mary")})
+
+    audible = AudibleProvider(transport=httpx.MockTransport(handler), sleep=_no_sleep, rate_limiter=None)
+    result = await audible.health_check()
+    await audible.aclose()
+    assert result.status == "healthy"
+    assert result.details["retries"] == 1
+    assert "succeeded after 1 retries" in (result.error_message or "")
+
+    cfg = _settings(tmp_path)
+    async with open_db(cfg.db_path) as conn:
+        from backend.db import run_migrations
+
+        await run_migrations(conn)
+        assert await record_provider_health(conn, result) is False  # no alert queued
+        await conn.commit()
+
+
 def test_require_reports_path() -> None:
     assert require("p", {"a": [{"b": 1}]}, "a[0].b", int) == 1
     with pytest.raises(SchemaError, match="missing field 'a.c'"):
@@ -522,7 +547,8 @@ async def test_google_books_falls_back_to_open_library_for_description() -> None
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "www.googleapis.com":
             assert request.url.params["q"] == "isbn:9780593135204"
-            assert request.url.params["key"] == "gkey"
+            assert "key" not in request.url.params  # never in the URL (httpx logs URLs)
+            assert request.headers["x-goog-api-key"] == "gkey"
             return _json({"totalItems": 1, "items": [{"volumeInfo": {"imageLinks": {"thumbnail": "http://g/c.jpg"}}}]})
         return _json({"covers": [1], "description": {"type": "/type/text", "value": "A lone astronaut."}})
 
