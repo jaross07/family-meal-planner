@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -39,12 +40,22 @@ TRIGGERABLE = tuple(name for name in JOBS if name != "flush") + ("flush",)
 
 @router.get("/api/health")
 async def health(request: Request, response: Response, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
-    db_ok, db_error = True, None
+    db_ok, db_error, db_busy = True, None, False
     try:
         await conn.execute("SELECT count(*) FROM schema_migrations")
-        async with get_write_lock():
-            await conn.execute("BEGIN IMMEDIATE")  # proves the database is writable
-            await conn.rollback()
+        if get_write_lock().locked():
+            # A job is writing (a catalog sync can hold the lock for minutes), which itself proves
+            # the database is writable. Never wait for it: the healthcheck must answer quickly.
+            db_busy = True
+        else:
+            await conn.execute("PRAGMA busy_timeout=2000")
+            try:
+                await conn.execute("BEGIN IMMEDIATE")  # proves the database is writable
+                await conn.rollback()
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) and "busy" not in str(exc):
+                    raise
+                db_busy = True  # another writer holds SQLite's lock: busy, not broken
     except Exception as exc:  # reported, not raised: this is the Docker healthcheck
         db_ok, db_error = False, type(exc).__name__
     scheduler = getattr(request.app.state, "scheduler", None)
@@ -56,7 +67,7 @@ async def health(request: Request, response: Response, conn: aiosqlite.Connectio
     runner = request.app.state.runner
     return {
         "status": "ok" if ok else "unhealthy",
-        "database": {"ok": db_ok, "error": db_error},
+        "database": {"ok": db_ok, "busy": db_busy, "error": db_error},
         "scheduler": {"running": scheduler_ok, "enabled": expect_scheduler},
         "jobs": {"running": sorted(runner.running), "last": runner.last},
     }

@@ -664,3 +664,19 @@ async def test_upstream_search_failure_is_a_502(tmp_path: Path) -> None:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://tracker") as client:
         resp = await client.get("/api/upstream/search", params={"q": "dungeon"})
     assert resp.status_code == 502
+
+
+async def test_health_stays_ok_while_a_job_holds_the_write_lock(tmp_path: Path, upstream: Upstream) -> None:
+    from backend.db import get_write_lock
+
+    cfg = make_settings(tmp_path)
+    _, client = await make_client(cfg, upstream)
+    async with client:
+        async with get_write_lock():  # a long catalog sync
+            resp = await client.get("/api/health")
+        async with open_db(cfg.db_path) as writer:  # another connection holds SQLite's write lock
+            await writer.execute("BEGIN IMMEDIATE")
+            locked = await client.get("/api/health")
+            await writer.rollback()
+    assert resp.status_code == 200 and resp.json()["database"]["busy"] is True
+    assert locked.status_code == 200 and locked.json()["database"] == {"ok": True, "busy": True, "error": None}
