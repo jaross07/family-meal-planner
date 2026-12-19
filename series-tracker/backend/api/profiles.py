@@ -183,7 +183,8 @@ async def up_next(profile_id: str | None = None, limit: int = 20,
         nxt = await fetch_one(
             conn,
             """
-            SELECT b.id, b.title, bs.sequence, bs.sequence_num, b.ownership_status, b.release_status, b.release_date
+            SELECT b.id, b.title, bs.sequence, bs.sequence_num, b.ownership_status, b.release_status, b.release_date,
+                   b.covered_by_edition
             FROM book_series bs JOIN books b ON b.id = bs.book_id
             LEFT JOIN profile_progress pp ON pp.abs_item_id = b.abs_item_id AND pp.profile_id = ?
             WHERE bs.series_id = ? AND bs.sequence_num > COALESCE(?, 0)
@@ -195,7 +196,7 @@ async def up_next(profile_id: str | None = None, limit: int = 20,
             (profile_id, series["series_id"], series["reached"]),
         )
         if nxt is not None:
-            owned = nxt["ownership_status"] in ("owned", "owned_via_omnibus")
+            owned = nxt["ownership_status"] in ("owned", "owned_via_omnibus") or bool(nxt["covered_by_edition"])
             nxt["action"] = "listen" if owned else ("get" if nxt["release_status"] == "released" else "wait")
         out.append({**series, "listening": current, "next": nxt})
     return {"profile_id": profile_id, "series": out}

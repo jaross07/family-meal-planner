@@ -41,6 +41,7 @@ from backend.config import Settings, get_settings
 from backend.covers import download_covers, record_cover_paths
 from backend.db import get_write_lock, init_db, open_db
 from backend.events import queue_event
+from backend.edition_coverage import refresh_edition_coverage
 from backend.matcher import (
     MatchContext,
     SeriesInfo,
@@ -463,6 +464,7 @@ async def sync_catalog(
 
         async with get_write_lock():
             await refresh_release_status(conn, ctx.today)
+            ctx.bump("edition_coverage_changed", await refresh_edition_coverage(conn))
             ctx.bump("search_rows", await rebuild_search_index(conn))
             counts = {
                 r["release_status"]: int(r["n"])

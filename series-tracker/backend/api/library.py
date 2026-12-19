@@ -19,6 +19,7 @@ from backend.audit import audit, audit_changes
 from backend.auth import Actor, require_actor
 from backend.db import get_write_lock
 from backend.discovery import add_watch_author, add_watch_series
+from backend.edition_coverage import refresh_edition_coverage
 from backend.normalize import normalize_text
 from backend.providers.audible import AudibleProvider
 from backend.providers.base import ProviderError
@@ -206,6 +207,8 @@ async def _update_entities(
                 await conn.execute(f"UPDATE {table} SET {cols}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                                    (*stored.values(), entity_id))
                 updated += 1
+        if updated and table == "series":
+            await refresh_edition_coverage(conn)  # edition_preference decides what is hidden
         await conn.commit()
     return updated
 
@@ -385,6 +388,7 @@ async def _set_book(conn: aiosqlite.Connection, actor: Actor, book: dict[str, An
         if await audit_changes(conn, actor, "book", book["id"], current, changes):
             cols = ", ".join(f"{k} = ?" for k in changes)
             await conn.execute(f"UPDATE books SET {cols} WHERE id = ?", (*changes.values(), book["id"]))
+            await refresh_edition_coverage(conn)
         await conn.commit()
 
 
@@ -535,6 +539,7 @@ async def narrator_releases(limit: int = 50, conn: aiosqlite.Connection = Depend
         JOIN authors a ON a.id = b.author_id
         LEFT JOIN series s ON s.id = b.series_id
         WHERE b.ownership_status = 'missing' AND b.match_confidence <> 'needs_review' AND b.is_omnibus = 0
+          AND b.covered_by_edition = 0
           AND (b.release_date IS NULL OR b.release_date >= date('now', '-90 days'))
         ORDER BY b.release_date DESC LIMIT ?
         """,
