@@ -11,7 +11,8 @@ For each due series (not ignored, ``next_sync_after`` passed):
    whose edition preference includes dramatized editions).
 4. Language / abridged guardrails, then :func:`backend.matcher.upsert_upstream_book` per title,
    omnibus expansion, narrator continuity and release-status refresh, committed per series.
-5. Price / Plus capture for the series' Wanted and Upcoming Audible titles.
+5. Optional (off by default, shelved 2026-12-19): price / Plus capture for the series' Wanted and
+   Upcoming Audible titles.
 
 A provider failure backs that series off exponentially (``consecutive_failures``) without stopping
 the run. When the database held no upstream books at the start, every event is suppressed and one
@@ -23,6 +24,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import re
 import sys
 import time
 import uuid
@@ -36,7 +38,7 @@ import httpx
 from rapidfuzz import fuzz
 
 from backend.config import Settings, get_settings
-from backend.covers import cache_missing_covers
+from backend.covers import download_covers, record_cover_paths
 from backend.db import get_write_lock, init_db, open_db
 from backend.events import queue_event
 from backend.matcher import (
@@ -65,7 +67,7 @@ logger = logging.getLogger(__name__)
 
 RESYNC_HOURS = 20
 MAX_BACKOFF_HOURS = 24 * 7
-SERIES_NAME_MATCH = 90  # rapidfuzz token_set_ratio
+SERIES_NAME_MATCH = 92  # rapidfuzz plain ratio on series_key()
 
 
 @dataclass
@@ -90,11 +92,30 @@ def _fmt(ts: datetime) -> str:
     return ts.strftime("%Y-%m-%d %H:%M:%S")
 
 
+_SERIES_NOISE = {"series", "saga", "trilogy", "duology", "quartet"}
+_PAREN = re.compile(r"[\(\[][^\)\]]*[\)\]]")
+
+
+def series_key(name: str | None) -> str:
+    """Series name for comparison: no brackets, leading article or 'series'/'saga'-type suffixes."""
+    tokens = normalize_text(_PAREN.sub(" ", name or "")).split()
+    if tokens and tokens[0] in ("the", "a", "an"):
+        tokens = tokens[1:]
+    while tokens and tokens[-1] in _SERIES_NOISE:
+        tokens = tokens[:-1]
+    return " ".join(tokens)
+
+
 def series_name_matches(a: str | None, b: str | None) -> bool:
-    na, nb = normalize_text(a), normalize_text(b)
-    if not na or not nb:
+    """Same series name, allowing only small spelling differences.
+
+    Deliberately not a token-set/partial match: "Carl" must not match "Dungeon Crawler Carl", and
+    "The Expanse" must not match "The Expanse Novellas".
+    """
+    ka, kb = series_key(a), series_key(b)
+    if not ka or not kb:
         return False
-    return na == nb or fuzz.token_set_ratio(na, nb) >= SERIES_NAME_MATCH
+    return ka == kb or fuzz.ratio(ka, kb) >= SERIES_NAME_MATCH
 
 
 def _sequence_for(book: ProviderBook, ps: ProviderSeries, series_title: str) -> str | None:
@@ -263,7 +284,7 @@ async def sync_one_series(
     cfg: Settings,
     ctx: MatchContext,
     pending_covers: dict[str, str],
-    with_deals: bool = True,
+    with_deals: bool = False,
 ) -> None:
     author_name = series_row["author_name"]
     fetched, id_updates = await fetch_series_books(conn, series_row, author_name, providers, cfg, ctx.today)
@@ -330,7 +351,7 @@ async def sync_catalog(
     provider_kwargs: dict[str, Any] | None = None,
     today: date | None = None,
     fetch_covers: bool = True,
-    with_deals: bool = True,
+    with_deals: bool = False,  # price / Plus capture is shelved for now (2026-12-19)
 ) -> CatalogSyncResult:
     cfg = settings or get_settings()
     target = db_path or cfg.db_path
@@ -430,9 +451,12 @@ async def sync_catalog(
 
         covers = 0
         if fetch_covers and pending_covers:
-            async with get_write_lock():
-                covers = await cache_missing_covers(conn, pending_covers, cfg.covers_dir, transport)
-                await conn.commit()
+            # Downloads run without the write lock; only the path updates take it.
+            paths = await download_covers(conn, pending_covers, cfg.covers_dir, transport)
+            if paths:
+                async with get_write_lock():
+                    covers = await record_cover_paths(conn, paths)
+                    await conn.commit()
 
     return CatalogSyncResult(
         run_id=run_id,
@@ -453,12 +477,12 @@ def main() -> int:
     parser.add_argument("--limit", type=int, help="Only sync this many due series")
     parser.add_argument("--series-id", action="append", help="Sync these series ids (repeatable), due or not")
     parser.add_argument("--no-covers", action="store_true")
-    parser.add_argument("--no-deals", action="store_true")
+    parser.add_argument("--deals", action="store_true", help="Also capture Audible price / Plus (off by default)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
     result = asyncio.run(
         sync_catalog(series_ids=args.series_id, limit=args.limit, fetch_covers=not args.no_covers,
-                     with_deals=not args.no_deals)
+                     with_deals=args.deals)
     )
     print(f"status={result.status} series={result.series_processed} failed={result.series_failed} "
           f"new_missing={result.new_missing} new_upcoming={result.new_upcoming} covers={result.covers_cached} "

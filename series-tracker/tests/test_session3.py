@@ -177,6 +177,18 @@ def test_clean_title_and_ratio() -> None:
     assert title_ratio("Carl's Doomsday Scenario", "The Gate of the Feral Gods") < 0.5
 
 
+def test_series_name_matching_is_strict() -> None:
+    from backend.catalog_sync import series_name_matches
+
+    assert series_name_matches("The Stormlight Archive", "Stormlight Archive")
+    assert series_name_matches("Red Rising Saga", "Red Rising")
+    assert series_name_matches("Mother of Learning", "Mother of Learning (Unabridged)")
+    assert series_name_matches("Dungeon Crawler Carl", "Dungeon Crawlr Carl")  # small typo
+    assert not series_name_matches("Dungeon Crawler Carl", "Carl")
+    assert not series_name_matches("The Expanse", "The Expanse Novellas")
+    assert not series_name_matches("Cradle", "Cradle Short Stories")
+
+
 def test_classify_release() -> None:
     assert classify_release(None, TODAY) == "released"
     assert classify_release("2026-12-19", TODAY) == "released"
@@ -267,6 +279,33 @@ async def test_second_sync_slip_and_new_volume_alert(tmp_path: Path) -> None:
         SELECT count(*) AS n FROM release_date_history h JOIN books b ON b.id = h.book_id
         WHERE b.asin = 'A4' AND h.old_date IS NOT NULL""")
     assert slips[0]["n"] == 1
+
+
+async def test_back_catalogue_date_tidy_up_is_history_only(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"}])
+    fake = dcc_catalogue()
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY)
+    fake.products["A2"]["release_date"] = "2020-01-03"  # released title, date tidied by two days
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE series SET next_sync_after = NULL")
+        await conn.commit()
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY)
+    changed = await rows(cfg.db_path, "SELECT * FROM notifications_log WHERE event_type = 'date_changed'")
+    assert changed == []
+    history = await rows(cfg.db_path, """SELECT h.* FROM release_date_history h JOIN books b ON b.id = h.book_id
+                                         WHERE b.asin = 'A2' AND h.old_date IS NOT NULL""")
+    assert len(history) == 1 and history[0]["new_date"] == "2020-01-03"
+
+
+async def test_matcher_indexes_exist(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await init_db(cfg.db_path)
+    names = {r["name"] for r in await rows(cfg.db_path, "SELECT name FROM sqlite_master WHERE type = 'index'")}
+    assert {"idx_books_isbn", "idx_books_hardcover_id", "idx_books_alt_asins"} <= names
+    plan = await rows(cfg.db_path, "EXPLAIN QUERY PLAN SELECT * FROM books WHERE isbn = 'x'")
+    assert any("idx_books_isbn" in r["detail"] for r in plan)
 
 
 async def test_late_acquisition_without_asin_folds_duplicate(tmp_path: Path) -> None:
@@ -415,6 +454,11 @@ async def test_deals_captured_for_missing_only(tmp_path: Path) -> None:
                                         "lowest_price": {"base": 12.0, "currency_code": "USD", "type": "sale"}}
         fake.products[asin]["plans"] = [{"plan_name": "US Minerva"}]
     await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY)
+    assert (await rows(cfg.db_path, "SELECT price_list FROM books WHERE asin = 'A2'"))[0]["price_list"] is None  # off by default
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE series SET next_sync_after = NULL")
+        await conn.commit()
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY, with_deals=True)
     books = {r["asin"]: r for r in await rows(cfg.db_path, "SELECT * FROM books")}
     assert books["A2"]["price_sale"] == 12.0 and books["A2"]["audible_plus"] == 1
     assert books["A1"]["price_list"] is None  # owned: never priced

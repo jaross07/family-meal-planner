@@ -72,7 +72,7 @@ async def main_async(args: argparse.Namespace) -> int:
         print(f"ABS sync: {res.items_processed} items, {res.series_processed} series in {res.duration_seconds:.1f}s")
     if args.catalog is not None:
         res = await sync_catalog(db_path=db, settings=cfg, limit=args.catalog or None,
-                                 fetch_covers=not args.no_covers, with_deals=not args.no_deals)
+                                 fetch_covers=not args.no_covers, with_deals=args.deals)
         print(f"Catalog sync: status={res.status} series={res.series_processed} failed={res.series_failed} "
               f"new_missing={res.new_missing} new_upcoming={res.new_upcoming} covers={res.covers_cached} "
               f"in {res.duration_seconds}s")
@@ -99,7 +99,7 @@ def main() -> int:
     parser.add_argument("--discover", action="store_true", help="Run new Series #1 discovery")
     parser.add_argument("--report", action="store_true", help="Print the summary report")
     parser.add_argument("--no-covers", action="store_true")
-    parser.add_argument("--no-deals", action="store_true")
+    parser.add_argument("--deals", action="store_true", help="Also capture Audible price / Plus (off by default)")
     return asyncio.run(main_async(parser.parse_args()))
 
 

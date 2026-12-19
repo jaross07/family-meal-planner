@@ -33,14 +33,8 @@ def cover_host_allowed(url: str) -> bool:
     return any(host == s or host.endswith("." + s) for s in COVER_HOST_SUFFIXES)
 
 
-async def cache_cover(
-    conn: aiosqlite.Connection,
-    book_id: str,
-    url: str,
-    covers_dir: Path,
-    client: httpx.AsyncClient,
-) -> str | None:
-    """Download one cover and set ``books.cover_path``. Returns the path, or None when skipped."""
+async def fetch_cover(url: str, client: httpx.AsyncClient) -> bytes | None:
+    """Download one cover from an allowlisted host. Returns the bytes, or None when skipped."""
     if not cover_host_allowed(url):
         logger.info("cover host not allowed: %s", urlsplit(url).hostname)
         return None
@@ -58,31 +52,28 @@ async def cache_cover(
                     return None
                 chunks.append(chunk)
     except httpx.HTTPError as exc:
-        logger.info("cover download failed for %s: %r", book_id, exc)
+        logger.info("cover download failed for %s: %r", urlsplit(url).hostname, exc)
         return None
-
-    covers_dir.mkdir(parents=True, exist_ok=True)
-    target = covers_dir / f"{book_id}.jpg"
-    tmp = target.with_suffix(".part")
-    tmp.write_bytes(b"".join(chunks))
-    tmp.replace(target)
-    await conn.execute("UPDATE books SET cover_path = ? WHERE id = ?", (str(target), book_id))
-    return str(target)
+    return b"".join(chunks)
 
 
-async def cache_missing_covers(
+async def download_covers(
     conn: aiosqlite.Connection,
     pending: dict[str, str],
     covers_dir: Path,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> int:
-    """Fetch covers for ``{book_id: url}`` where the book has no cached cover yet."""
+) -> dict[str, str]:
+    """Write covers for ``{book_id: url}`` to disk. Reads only, so it needs no write lock.
+
+    Returns ``{book_id: path}`` for :func:`record_cover_paths`.
+    """
     if not pending:
-        return 0
-    kwargs = {"timeout": COVER_TIMEOUT_SECONDS}
+        return {}
+    kwargs: dict[str, object] = {"timeout": COVER_TIMEOUT_SECONDS}
     if transport is not None:
-        kwargs["transport"] = transport  # type: ignore[assignment]
-    cached = 0
+        kwargs["transport"] = transport
+    written: dict[str, str] = {}
+    covers_dir.mkdir(parents=True, exist_ok=True)
     async with httpx.AsyncClient(**kwargs) as client:  # type: ignore[arg-type]
         for book_id, url in pending.items():
             cursor = await conn.execute("SELECT cover_path FROM books WHERE id = ?", (book_id,))
@@ -90,6 +81,18 @@ async def cache_missing_covers(
             await cursor.close()
             if row is None or (row["cover_path"] and Path(row["cover_path"]).exists()):
                 continue
-            if await cache_cover(conn, book_id, url, covers_dir, client):
-                cached += 1
-    return cached
+            data = await fetch_cover(url, client)
+            if data is None:
+                continue
+            target = covers_dir / f"{book_id}.jpg"
+            tmp = target.with_suffix(".part")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+            written[book_id] = str(target)
+    return written
+
+
+async def record_cover_paths(conn: aiosqlite.Connection, paths: dict[str, str]) -> int:
+    """Store downloaded cover paths (call under the write lock)."""
+    await conn.executemany("UPDATE books SET cover_path = ? WHERE id = ?", [(p, b) for b, p in paths.items()])
+    return len(paths)

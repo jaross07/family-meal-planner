@@ -220,7 +220,9 @@ async def capture_release_date(
         suppressed = ctx.suppress_all or (series is not None and series.first_sync)
         await queue_event(conn, "date_assigned", payload, suppressed=suppressed, book_id=book["id"],
                           series_id=series.id if series else None, new_date=new_iso)
-    else:
+    elif old_iso > ctx.today.isoformat() or new_iso > ctx.today.isoformat():
+        # Only slips that matter: an upcoming date moved, or a released title got a future date.
+        # Back-catalogue tidy-ups (2019-01-01 -> 2019-01-03) are recorded in history only.
         await queue_event(conn, "date_changed", payload, suppressed=ctx.suppress_all, book_id=book["id"],
                           series_id=series.id if series else None, new_date=new_iso)
     return True
@@ -271,7 +273,9 @@ async def find_match(
         row = await _fetch_one(conn, "SELECT * FROM books WHERE asin = ?", (book.asin,))
         if row is None:
             row = await _fetch_one(
-                conn, "SELECT * FROM books WHERE alt_asins_json LIKE ?", (f'%"{book.asin}"%',)
+                conn,
+                "SELECT * FROM books WHERE alt_asins_json IS NOT NULL AND alt_asins_json LIKE ?",
+                (f'%"{book.asin}"%',),
             )
         if row is not None:
             return row, "asin", 1.0
@@ -388,16 +392,14 @@ async def _insert_book(
         book.asin, book.isbn, book.provider_ids.get("hardcover_book_id"), book.publisher, book.edition_type,
         book.source_provider, classify_release(None, date.today()), confidence, book.description,
         1 if book.audible_plus else (0 if book.audible_plus is False else None),
-        book.price_list, book.price_sale, book.price_currency,
-        _utc_now() if book.price_list is not None else None,
     ]
     sql = """
         INSERT INTO books (
             id, series_id, author_id, co_authors_json, title, normalized_title, sequence, sequence_num,
             is_omnibus, omnibus_start, omnibus_end, asin, isbn, hardcover_book_id, publisher, edition_type,
             source_provider, release_status, ownership_status, match_confidence, description,
-            audible_plus, price_list, price_sale, price_currency, price_checked_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'missing', ?, ?, ?, ?, ?, ?, ?)
+            audible_plus
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'missing', ?, ?, ?)
     """
     try:
         await conn.execute(sql, values)
@@ -449,12 +451,7 @@ async def _merge_into(
     if how == "fuzzy" and row["match_confidence"] == "exact" and row["source_provider"] == "abs":
         updates["match_confidence"] = "fuzzy"
 
-    # Deal data (Audible, Wanted/Upcoming only; owned rows never carry prices).
-    if book.price_list is not None and row["ownership_status"] not in ("owned", "owned_via_omnibus"):
-        updates.update(
-            price_list=book.price_list, price_sale=book.price_sale, price_currency=book.price_currency,
-            price_checked_at=_utc_now(),
-        )
+    # Prices are written only by catalog_sync.capture_deals (opt-in, shelved for now).
     if book.audible_plus is not None and row["ownership_status"] not in ("owned", "owned_via_omnibus"):
         updates["audible_plus"] = 1 if book.audible_plus else 0
 
