@@ -3,8 +3,8 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-planner/dist/
-planner/node_modules/
+planner/frontend/dist/
+planner/frontend/node_modules/
 backups/
 chaptarr/config/
 chaptarr/media/
