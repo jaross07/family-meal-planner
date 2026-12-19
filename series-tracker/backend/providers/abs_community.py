@@ -2,8 +2,10 @@
 
 These implement Audiobookshelf's custom metadata provider contract:
 ``GET {base}/search?title=<title>&author=<author>`` -> ``{"matches": [ {...}, ... ]}``.
-The hosted abs-agg service (provider.vito0912.de) needs ``Authorization: abs``; ABS itself sends
-``query`` while abs-agg documents ``title``, so both are sent.
+The hosted abs-agg service (provider.vito0912.de) now has authentication enabled: it answers 401
+with no Authorization header and 403 to the documented "abs" value (checked 2026-12-19). Its
+sources are only used when ABS_COMMUNITY_AUTH holds a token. ABS itself sends ``query`` while
+abs-agg documents ``title``, so both are sent.
 
 Hosts are small community services, so every request uses a 5 second timeout and a circuit
 breaker that opens after 3 errors in one pass (call :meth:`start_pass` at the top of a pass).
@@ -37,13 +39,14 @@ CIRCUIT_THRESHOLD = 3
 class CommunitySource:
     key: str  # graphicaudio, soundbooththeater, podium, audiosilo
     base_url: str
-    authorization: str | None = None  # value of the Authorization header ("abs" for abs-agg)
+    authorization: str | None = None  # value of the Authorization header
+    needs_auth: bool = False  # skipped entirely when no authorization is configured
 
 
 DEFAULT_SOURCES: tuple[CommunitySource, ...] = (
-    CommunitySource("soundbooththeater", "https://provider.vito0912.de/soundbooththeater", "abs"),
-    CommunitySource("podium", "https://provider.vito0912.de/podium", "abs"),
-    CommunitySource("graphicaudio", "https://provider.vito0912.de/graphicaudio", "abs"),
+    CommunitySource("soundbooththeater", "https://provider.vito0912.de/soundbooththeater", needs_auth=True),
+    CommunitySource("podium", "https://provider.vito0912.de/podium", needs_auth=True),
+    CommunitySource("graphicaudio", "https://provider.vito0912.de/graphicaudio", needs_auth=True),
     CommunitySource("audiosilo", "https://meta.audiosilo.app/abs"),
 )
 
@@ -57,12 +60,23 @@ class ABSCommunityProvider(BaseProvider):
         self,
         sources: tuple[CommunitySource, ...] = DEFAULT_SOURCES,
         transport: httpx.AsyncBaseTransport | None = None,
+        auth_token: str = "",
         **kwargs: Any,
     ) -> None:
         # One retry at most: the breaker, not retries, protects these hosts.
         kwargs.setdefault("max_retries", 1)
         super().__init__(transport, **kwargs)
-        self.sources = sources
+        token = (auth_token or "").strip()
+        active: list[CommunitySource] = []
+        self.skipped: list[str] = []
+        for src in sources:
+            if src.needs_auth and not (src.authorization or token):
+                self.skipped.append(src.key)
+                continue
+            if src.needs_auth and not src.authorization:
+                src = CommunitySource(src.key, src.base_url, token, True)
+            active.append(src)
+        self.sources = tuple(active)
         self.breakers: dict[str, CircuitBreaker] = {s.key: CircuitBreaker(CIRCUIT_THRESHOLD) for s in sources}
 
     def start_pass(self) -> None:
@@ -115,14 +129,18 @@ class ABSCommunityProvider(BaseProvider):
             except ProviderError as exc:
                 per_source[source.key] = str(exc)
                 last_status = exc.http_status or last_status
+        for key in self.skipped:
+            per_source[key] = "skipped (ABS_COMMUNITY_AUTH not set)"
         ok = sum(1 for v in per_source.values() if v == "ok")
-        if ok == len(self.sources):
+        failures = {k: v for k, v in per_source.items() if v not in ("ok",) and not v.startswith("skipped")}
+        if not self.sources:
+            status = "broken"
+        elif not failures:
             status = "healthy"
         elif ok == 0:
             status = "broken"
         else:
             status = "degraded"
-        failures = {k: v for k, v in per_source.items() if v != "ok"}
         message = "; ".join(f"{k}: {v}" for k, v in failures.items()) or None
         self.start_pass()  # a health probe must not leave breakers open for the next catalog pass
         latency = round((time.perf_counter() - started) * 1000, 1)

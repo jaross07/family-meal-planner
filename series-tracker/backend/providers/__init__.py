@@ -39,7 +39,9 @@ def build_providers(
         "audnexus": AudnexusProvider(regions=regions, transport=transport, **kwargs),
         "hardcover": HardcoverProvider(settings.HARDCOVER_API_KEY, transport=transport, **kwargs),
         "apple_books": AppleBooksProvider(regions=regions, transport=transport, **kwargs),
-        "abs_community": ABSCommunityProvider(transport=transport, **kwargs),
+        "abs_community": ABSCommunityProvider(
+            transport=transport, auth_token=settings.ABS_COMMUNITY_AUTH, **kwargs
+        ),
         "google_books": GoogleBooksProvider(settings.GOOGLE_BOOKS_API_KEY, transport=transport, **kwargs),
     }
 

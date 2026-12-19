@@ -356,10 +356,11 @@ async def test_hardcover_resolves_series_by_name_with_author_match() -> None:
         body = json.loads(request.content)
         bodies.append(body)
         if "SeriesByName" in body["query"]:
-            return _json({"data": {"series": [
-                {"id": 1, "name": "Cradle", "author": {"name": "Somebody Else"}},
-                {"id": 2, "name": "Cradle", "author": {"name": "Will Wight"}},
-            ]}})
+            assert "_ilike" not in body["query"]  # disabled by Hardcover (403)
+            return _json({"data": {"search": {"ids": ["1", "2"], "results": {"found": 2, "hits": [
+                {"document": {"id": "1", "name": "Cradle", "author_name": "Somebody Else"}},
+                {"document": {"id": "2", "name": "Cradle", "author_name": "Will Wight", "books_count": 12}},
+            ]}}}})
         assert body["variables"] == {"id": 2}
         return _json({"data": {"series": [{
             "id": 2,
@@ -380,7 +381,7 @@ async def test_hardcover_resolves_series_by_name_with_author_match() -> None:
     series = await hc.resolve_series("Cradle", author="Will Wight")
     await hc.aclose()
     assert series is not None and series.provider_series_id == "2"
-    assert bodies[0]["variables"] == {"name": "%Cradle%"}
+    assert bodies[0]["variables"] == {"name": "Cradle"}
     first, second = series.books
     assert first.asin == "B01H" and first.release_date == "2016-09-01"
     assert first.authors == ["Will Wight"] and first.narrators == ["Travis Baldree"]
@@ -477,6 +478,40 @@ async def test_community_circuit_breaker_and_dramatized_source() -> None:
     await community.aclose()
     assert health.status == "degraded"
     assert "podium" in (health.error_message or "")
+
+
+async def test_community_abs_agg_sources_need_token() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        assert request.headers.get("authorization") in (None, "tok123")
+        return _json({"matches": []})
+
+    skipped = ABSCommunityProvider(transport=httpx.MockTransport(handler), rate_limiter=None)
+    assert [s.key for s in skipped.sources] == ["audiosilo"]
+    health = await skipped.health_check()
+    await skipped.aclose()
+    assert health.status == "healthy"
+    assert health.details["sources"]["graphicaudio"].startswith("skipped")
+    assert seen == ["meta.audiosilo.app"]
+
+    seen.clear()
+    with_token = ABSCommunityProvider(transport=httpx.MockTransport(handler), auth_token="tok123", rate_limiter=None)
+    assert len(with_token.sources) == 4
+    await with_token.health_check()
+    await with_token.aclose()
+    assert seen.count("provider.vito0912.de") == 3
+
+
+async def test_provider_error_includes_response_body() -> None:
+    audible = AudibleProvider(
+        transport=httpx.MockTransport(lambda r: _json({"message": "must also provide 'in_plan_timestamp'"}, 400)),
+        rate_limiter=None,
+    )
+    with pytest.raises(ProviderError, match="in_plan_timestamp"):
+        await audible.search(keywords="x")
+    await audible.aclose()
 
 
 # -- Google Books / Open Library ----------------------------------------------------------------

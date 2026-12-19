@@ -249,9 +249,11 @@ class BaseProvider:
             if resp.status_code == 404 and allow_404:
                 return resp
             if resp.status_code >= 400:
+                snippet = " ".join(resp.text[:200].split()) if resp.content else ""
                 raise ProviderError(
                     self.name,
-                    f"HTTP {resp.status_code} for {method} {urlsplit(url).path}",
+                    f"HTTP {resp.status_code} for {method} {urlsplit(url).path}"
+                    + (f": {snippet}" if snippet else ""),
                     http_status=resp.status_code,
                 )
             return resp

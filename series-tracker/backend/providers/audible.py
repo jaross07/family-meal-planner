@@ -79,8 +79,11 @@ DEAL_GROUP_CANDIDATES: tuple[str, ...] = (
     "product_plan_details",
     "customer_rights",
 )
-# Search filter for Plus-catalog titles, used to sample real Plus plan names.
-PLUS_SEARCH_PLAN = "AllYouCanEat"
+# Search filter for Plus-catalog titles, used to sample real Plus plan names. The API's plan enum
+# (seen in a 400 on 2026-12-19) includes "US Minerva", and any plan filter also requires
+# in_plan_timestamp.
+PLUS_SEARCH_PLAN = "US Minerva"
+PLUS_SEARCH_SINCE = "2020-01-01T00:00:00Z"
 
 # plan_name substrings that mean "included with Audible Plus" (internally codenamed Minerva/AYCE).
 PLUS_PLAN_MARKERS: tuple[str, ...] = ("minerva", "ayce", "plus")

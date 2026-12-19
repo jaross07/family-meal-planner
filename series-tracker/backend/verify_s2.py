@@ -20,6 +20,7 @@ from backend.providers.audible import (
     DEAL_GROUP_CANDIDATES,
     HEALTH_PROBE_ASIN,
     PLUS_SEARCH_PLAN,
+    PLUS_SEARCH_SINCE,
     AudibleProvider,
     parse_plus,
     parse_price,
@@ -77,13 +78,36 @@ async def check_audible_groups(asin: str) -> int:
                     print(f"    parsed     -> audible_plus = {parse_plus(product)}")
         region = audible.regions[0]
         print(f"\n== Plus catalog sample ({region}, plan={PLUS_SEARCH_PLAN}) ==")
-        payload = await audible.get_json(
-            f"{audible.base_url(region)}/products",
-            params={"plan": PLUS_SEARCH_PLAN, "num_results": 5, "response_groups": "product_attrs,product_plans"},
-        )
-        for product in payload.get("products") or []:
-            names = [p.get("plan_name") for p in product.get("plans") or [] if isinstance(p, dict)]
-            print(f"  {product.get('asin')}  {str(product.get('title'))[:40]:<40}  plus={parse_plus(product)}  plans={names}")
+        try:
+            payload = await audible.get_json(
+                f"{audible.base_url(region)}/products",
+                params={
+                    "plan": PLUS_SEARCH_PLAN,
+                    "in_plan_timestamp": PLUS_SEARCH_SINCE,
+                    "num_results": 5,
+                    "response_groups": "product_attrs,product_plans",
+                },
+            )
+            for product in payload.get("products") or []:
+                names = [p.get("plan_name") for p in product.get("plans") or [] if isinstance(p, dict)]
+                print(f"  {product.get('asin')}  {str(product.get('title'))[:40]:<40}  plus={parse_plus(product)}  plans={names}")
+            if not payload.get("products"):
+                print(f"  no products; raw: {json.dumps(payload)[:300]}")
+        except ProviderError as exc:
+            print(f"  rejected: {exc}")
+
+        print("\n== UK search sample (title=Project Hail Mary) ==")
+        try:
+            raw = await audible.get_json(
+                f"{audible.base_url('uk')}/products",
+                params={"title": "Project Hail Mary", "author": "Andy Weir", "num_results": 3,
+                        "response_groups": "product_attrs"},
+            )
+            for product in raw.get("products") or []:
+                print(f"  {product.get('asin')}  title={product.get('title')!r}")
+            print(f"  total_results={raw.get('total_results')}")
+        except ProviderError as exc:
+            print(f"  rejected: {exc}")
     except ProviderError as exc:
         print(f"Audible unreachable: {exc}")
         exit_code = 1

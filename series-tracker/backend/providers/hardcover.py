@@ -19,7 +19,7 @@ from backend.providers.editions import apply_edition_type
 from backend.providers.models import ProviderBook, ProviderSeries, SeriesRef
 
 HARDCOVER_GRAPHQL_URL = "https://api.hardcover.app/v1/graphql"
-HARDCOVER_RATE_PER_MINUTE = 30
+HARDCOVER_RATE_PER_MINUTE = 30  # Hardcover allows 60/min with a burst of 10; the plan caps us at 30
 AUDIOBOOK_READING_FORMAT_ID = 2  # reading_format_id: 1 read, 2 listened (audio), 4 ebook
 
 _BOOK_FIELDS = """
@@ -57,13 +57,13 @@ query SeriesById($id: Int!) {
     % _BOOK_FIELDS
 )
 
+# Hardcover disables _like/_ilike/_regex (403), so name lookup goes through the Typesense-backed
+# `search` query. `results` is raw Typesense JSON: {"hits": [{"document": {...}}], ...}.
 SERIES_SEARCH_QUERY = """
 query SeriesByName($name: String!) {
-  series(where: {name: {_ilike: $name}}, limit: 10) {
-    id
-    name
-    books_count
-    author { name }
+  search(query: $name, query_type: "Series", per_page: 10, page: 1) {
+    ids
+    results
   }
 }
 """
@@ -111,9 +111,13 @@ class HardcoverProvider(BaseProvider):
         return require(self.name, payload, "data", dict)
 
     async def search_series(self, name: str, author: str | None = None) -> list[dict[str, Any]]:
-        """Find series by name (``_ilike``), preferring rows whose author matches."""
-        data = await self.query(SERIES_SEARCH_QUERY, {"name": f"%{name.strip()}%"})
-        rows = require(self.name, data, "series", list)
+        """Find series by name via ``search``; rows look like ``{"id", "name", "author": {"name"}}``.
+
+        Rows whose author matches come first.
+        """
+        data = await self.query(SERIES_SEARCH_QUERY, {"name": name.strip()})
+        search = require(self.name, data, "search", dict)
+        rows = parse_series_search(search)
         if author:
             wanted = normalize_text(author)
             rows.sort(
@@ -173,6 +177,36 @@ class HardcoverProvider(BaseProvider):
             return {"authenticated": bool(me)}
 
         return await self._timed_probe(probe)
+
+
+def parse_series_search(search: dict[str, Any]) -> list[dict[str, Any]]:
+    results = search.get("results")
+    if not isinstance(results, dict) or not isinstance(results.get("hits"), list):
+        raise SchemaError("hardcover", "search.results.hits missing")
+    ids = search.get("ids") if isinstance(search.get("ids"), list) else []
+    rows: list[dict[str, Any]] = []
+    for idx, hit in enumerate(results["hits"]):
+        doc = hit.get("document") if isinstance(hit, dict) else None
+        if not isinstance(doc, dict) or not doc.get("name"):
+            continue
+        raw_id = doc.get("id", ids[idx] if idx < len(ids) else None)
+        try:
+            series_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        author_name = doc.get("author_name")
+        if not author_name and isinstance(doc.get("author"), dict):
+            author_name = doc["author"].get("name")
+        rows.append(
+            {
+                "id": series_id,
+                "name": doc["name"],
+                "books_count": doc.get("books_count"),
+                "primary_books_count": doc.get("primary_books_count"),
+                "author": {"name": author_name},
+            }
+        )
+    return rows
 
 
 def validate_series_schema(row: Any) -> None:
