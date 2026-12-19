@@ -397,6 +397,21 @@ def parse_plus(product: dict[str, Any]) -> bool | None:
     return False
 
 
+def _release_date(product: dict[str, Any]) -> str | None:
+    """release_date, unless it is the 2200-01-01 style placeholder while issue_date holds a real
+    date (seen on region-locked listings of long-released books)."""
+    release = product.get("release_date")
+    issue = product.get("issue_date")
+    def year(value: Any) -> int | None:
+        try:
+            return int(str(value)[:4])
+        except (TypeError, ValueError):
+            return None
+    if release and (year(release) or 0) >= 2100 and issue and (year(issue) or 9999) < 2100:
+        return issue
+    return release or issue
+
+
 def parse_product(product: dict[str, Any], region: str | None = None) -> ProviderBook:
     title = (product.get("title") or "").strip()
     subtitle = (product.get("subtitle") or "").strip() or None
@@ -412,7 +427,7 @@ def parse_product(product: dict[str, Any], region: str | None = None) -> Provide
         asin=product.get("asin"),
         isbn=product.get("isbn"),
         publisher=product.get("publisher_name"),
-        release_date=product.get("release_date") or product.get("issue_date"),
+        release_date=_release_date(product),
         language=product.get("language"),
         format_type=format_type,
         is_abridged=is_abridged(format_type, title, subtitle),

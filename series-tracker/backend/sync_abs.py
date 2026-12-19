@@ -653,6 +653,8 @@ async def sync_abs_library(
 
                     # Track series assignments discovered via /series endpoint.
                     item_series_map: dict[str, tuple[str, str | None, str | None]] = {}
+                    # Every ABS series an item is in (the first one is its primary series).
+                    item_memberships: dict[str, list[tuple[str, str | None]]] = {}
 
                     for ser in raw_series:
                         abs_series_id = str(ser["id"])
@@ -708,6 +710,7 @@ async def sync_abs_library(
                                         break
                             seq_str = str(seq).strip() if seq is not None and str(seq).strip() else None
                             item_series_map.setdefault(b_id, (local_series_id, ser_author_id, seq_str))
+                            item_memberships.setdefault(b_id, []).append((local_series_id, seq_str))
 
                     # Index existing books for fast matching & ownership realignment.
                     cursor = await conn.execute(
@@ -874,6 +877,31 @@ async def sync_abs_library(
                             else:
                                 book_by_standalone_key[(author_id, norm_title)] = stub  # type: ignore[assignment]
                             books_upserted += 1
+
+                    # 3b. Secondary ABS series memberships (a book shelved in two series, e.g.
+                    # "The Empire Trilogy" and "Riftwar Cycle [Publication Order]"). Rebuilt each
+                    # run so a series removal in ABS drops the membership too.
+                    synced_book_ids = [row["id"] for row in book_by_abs.values()]
+                    for chunk_start in range(0, len(synced_book_ids), 500):
+                        chunk = synced_book_ids[chunk_start:chunk_start + 500]
+                        marks = ",".join("?" for _ in chunk)
+                        await conn.execute(
+                            f"DELETE FROM book_series WHERE source = 'abs' AND is_primary = 0 AND book_id IN ({marks})",
+                            chunk,
+                        )
+                    for item_id, memberships in item_memberships.items():
+                        book_row = book_by_abs.get(item_id)
+                        if book_row is None:
+                            continue
+                        for member_series_id, member_seq in memberships:
+                            await conn.execute(
+                                """
+                                INSERT INTO book_series (book_id, series_id, sequence, sequence_num, is_primary, source)
+                                VALUES (?, ?, ?, ?, 0, 'abs')
+                                ON CONFLICT (book_id, series_id) DO NOTHING
+                                """,
+                                (book_row["id"], member_series_id, member_seq, parse_sequence(member_seq)[0]),
+                            )
 
                     # 4. Expire pending_ingest older than 24 hours back to missing.
                     cursor = await conn.execute(

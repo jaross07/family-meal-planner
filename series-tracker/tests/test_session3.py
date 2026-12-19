@@ -84,7 +84,7 @@ class FakeAudible:
     def _seq(self, child: str, series_asin: str) -> str | None:
         for rel in self.products[child].get("relationships", []):
             if rel["asin"] == series_asin:
-                return rel["sequence"]
+                return rel.get("sequence")
         return None
 
 
@@ -547,3 +547,139 @@ def test_cover_allowlist() -> None:
     assert not cover_host_allowed("http://m.media-amazon.com/x.jpg")  # https only
     assert not cover_host_allowed("https://evil.example.com/x.jpg")
     assert not cover_host_allowed("https://media-amazon.com.evil.example/x.jpg")
+
+
+# -- books in more than one series (laptop test, December 19) ----------------------------------
+
+
+def riftwar_catalogue() -> FakeAudible:
+    """Audible's umbrella 'Riftwar Cycle' listing, with ASINs that differ from the owned copies."""
+    fake = FakeAudible()
+    kw = dict(series_asin="RIFT", series_title="Riftwar Cycle", author="Raymond E. Feist", publisher="Harper",
+              narrators=("Peter Joyce",))
+    fake.add(product("R1", "Magician: Apprentice", "1", **kw))
+    fake.add(product("R2", "Magician: Master", "2", **kw))
+    fake.add(product("R5", "Daughter of the Empire", "5", **kw))
+    fake.add(product("R6", "Servant of the Empire", "6", **kw))
+    fake.add(product("R7", "Mistress of the Empire", "7", **kw))
+    fake.add(product("R20", "Flight of the Nighthawks", "20", **kw))
+    fake.add(product("R21", "The Riftwar Roleplaying Game", "21", **kw))
+    fake.add(product("RX", "Tales of Midkemia", None, **kw))
+    fake.products["RX"]["relationships"] = [{"asin": "RIFT", "relationship_to_product": "parent",
+                                             "relationship_type": "series", "title": "Riftwar Cycle"}]
+    fake.series["RIFT"] = ("Riftwar Cycle", ["R1", "R2", "R5", "R6", "R7", "R20", "R21", "RX"])
+    return fake
+
+
+async def _riftwar_db(cfg: Settings) -> dict[str, str]:
+    """Owned copies filed under ABS sibling series; 'Riftwar Cycle' itself is tracked by Audible id."""
+    ids = await seed(cfg.db_path, "Raymond E. Feist", "The Empire Trilogy", [
+        {"title": "Daughter of the Empire", "sequence": "1", "asin": "OWN5"},
+        {"title": "Servant of the Empire", "sequence": "2", "asin": "OWN6"},
+        {"title": "Magician: Master", "sequence": "2", "in_series": False},
+        {"title": "Flight of the Night Hawks", "sequence": "1", "in_series": False},
+    ])
+    ids["rift"] = str(uuid.uuid4())
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute(
+            "INSERT INTO series (id, title, normalized_title, author_id, audible_series_asin, last_synced_at) "
+            "VALUES (?, 'Riftwar Cycle', 'riftwar cycle', ?, 'RIFT', '2026-12-01 00:00:00')",
+            (ids["rift"], ids["author"]))
+        await conn.execute("UPDATE series SET tracking_mode = 'ignored' WHERE id = ?", (ids["series"],))
+        await conn.commit()
+    return ids
+
+
+async def test_owned_book_in_sibling_series_is_not_missing(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    ids = await _riftwar_db(cfg)
+    await sync_catalog(settings=cfg, transport=router(riftwar_catalogue()), provider_kwargs=NO_LIMIT, today=TODAY,
+                       series_ids=[ids["rift"]], fetch_covers=False)
+    missing = {r["title"] for r in await rows(cfg.db_path, "SELECT title FROM v_missing_books")}
+    # Owned under "The Empire Trilogy" or with no series: not missing, whatever the ASIN.
+    assert "Daughter of the Empire" not in missing and "Servant of the Empire" not in missing
+    assert "Flight of the Nighthawks" not in missing  # spacing difference only
+    assert "Magician: Master" not in missing
+    # Genuinely missing: a different subtitle is a different book.
+    assert {"Magician: Apprentice", "Mistress of the Empire"} <= missing
+    # Tie-in products and unnumbered companions in a numbered series are skipped.
+    assert "The Riftwar Roleplaying Game" not in missing and "Tales of Midkemia" not in missing
+    # The owned row keeps its primary series and gains the umbrella membership at its position.
+    member = await rows(cfg.db_path, "SELECT bs.*, b.series_id AS primary_series FROM book_series bs "
+                                     "JOIN books b ON b.id = bs.book_id WHERE b.title = 'Daughter of the Empire'")
+    by_series = {m["series_id"]: m for m in member}
+    assert member[0]["primary_series"] == ids["series"]
+    assert by_series[ids["rift"]]["sequence_num"] == 5.0 and by_series[ids["rift"]]["is_primary"] == 0
+    assert by_series[ids["series"]]["is_primary"] == 1
+    # The series-less owned book is placed in the series it was matched into.
+    master = await rows(cfg.db_path, "SELECT series_id, alt_asins_json, asin FROM books WHERE title = 'Magician: Master'")
+    assert master[0]["series_id"] == ids["rift"] and master[0]["asin"] == "R2"
+
+
+async def test_earlier_cross_series_duplicate_is_folded(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    ids = await _riftwar_db(cfg)
+    # A previous (pre-fix) run left an upstream 'missing' copy of an owned book in Riftwar Cycle.
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute(
+            """INSERT INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num, asin,
+                   source_provider, ownership_status, release_date)
+               VALUES ('dup', ?, ?, 'Daughter of the Empire', 'daughter of the empire', '5', 5.0, 'R5', 'audible',
+                   'missing', '1987-06-01')""", (ids["rift"], ids["author"]))
+        await conn.commit()
+    result = await sync_catalog(settings=cfg, transport=router(riftwar_catalogue()), provider_kwargs=NO_LIMIT,
+                                today=TODAY, series_ids=[ids["rift"]], fetch_covers=False)
+    assert result.counts["duplicates_folded"] >= 1
+    daughter = await rows(cfg.db_path, "SELECT * FROM books WHERE title = 'Daughter of the Empire'")
+    assert len(daughter) == 1 and daughter[0]["ownership_status"] == "owned"
+    assert json.loads(daughter[0]["alt_asins_json"]) == ["R5"]
+    assert (await rows(cfg.db_path, "SELECT count(*) AS n FROM book_series WHERE book_id = ?",
+                       (daughter[0]["id"],)))[0]["n"] == 2
+
+
+async def test_book_series_triggers_follow_primary(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    ids = await seed(cfg.db_path, "A", "S1", [{"title": "Book", "sequence": "1"}])
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("INSERT INTO series (id, title, normalized_title, author_id) VALUES ('s2', 'S2', 's2', ?)",
+                           (ids["author"],))
+        await conn.execute("UPDATE books SET series_id = 's2', sequence = '3', sequence_num = 3.0 WHERE id = ?",
+                           (ids["Book"],))
+        await conn.commit()
+    members = await rows(cfg.db_path, "SELECT series_id, sequence_num, is_primary FROM book_series")
+    assert members == [{"series_id": "s2", "sequence_num": 3.0, "is_primary": 1}]
+
+
+def test_title_helpers_for_real_library_misses() -> None:
+    from backend.matcher import loose_title_ratio, strict_title_ratio, strip_series_prefix
+
+    assert strip_series_prefix("Completionist Chronicles Series # 1, Ritualist") == "Ritualist"
+    assert clean_title("Mother of Learning Arc 1") == clean_title("Mother of Learning")
+    assert loose_title_ratio("The Final Empire", "Mistborn", "Mistborn, Book 1") >= 0.88
+    assert strict_title_ratio("Magician: Apprentice", "Magician: Master") < 0.9
+    assert strict_title_ratio("A Crown Imperiled", "A Crown Imperilled") >= 0.9
+    assert strict_title_ratio("The Churn: An Expanse Novella", "The Churn") >= 0.9
+    assert strict_title_ratio("Mistress of the Empire", "Servant of the Empire") < 0.9
+
+
+async def test_tba_placeholder_never_unreleases_a_book(tmp_path: Path) -> None:
+    from backend.matcher import MatchContext, capture_release_date
+    from backend.providers.audible import parse_product
+
+    assert parse_product({"asin": "X", "title": "T", "release_date": "2200-01-01",
+                          "issue_date": "2020-02-11"}).release_date == "2020-02-11"
+    assert parse_product({"asin": "X", "title": "T", "release_date": "2200-01-01"}).release_date == "2200-01-01"
+    cfg = settings(tmp_path)
+    ids = await seed(cfg.db_path, "A", "S", [{"title": "Owned", "sequence": "1"}])
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("""INSERT INTO books (id, series_id, author_id, title, normalized_title, source_provider,
+                              ownership_status, release_date) VALUES ('m', ?, ?, 'Old', 'old', 'audible', 'missing',
+                              '2020-02-11')""", (ids["series"], ids["author"]))
+        ctx = MatchContext(today=TODAY)
+        cursor = await conn.execute("SELECT * FROM books WHERE id IN ('m', ?) ORDER BY id", (ids["Owned"],))
+        books = {r["id"]: r for r in await cursor.fetchall()}
+        assert not await capture_release_date(conn, books["m"], "2200-01-01", "audible", ctx, None)
+        assert await capture_release_date(conn, books[ids["Owned"]], "2200-01-01", "audible", ctx, None)
+        await conn.commit()
+    status = {r["id"]: r["release_status"] for r in await rows(cfg.db_path, "SELECT id, release_status FROM books")}
+    assert status["m"] == "released" and status[ids["Owned"]] == "released"

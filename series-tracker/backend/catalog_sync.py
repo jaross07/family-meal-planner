@@ -53,7 +53,7 @@ from backend.matcher import (
     title_ratio,
     upsert_upstream_book,
 )
-from backend.normalize import normalize_text
+from backend.normalize import normalize_text, parse_sequence
 from backend.providers import build_providers
 from backend.providers.abs_community import ABSCommunityProvider
 from backend.providers.apple_books import AppleBooksProvider
@@ -145,7 +145,8 @@ async def discover_audible_series_asin(
     title = series_row["title"]
     books = await _rows(
         conn,
-        "SELECT title, asin FROM books WHERE series_id = ? ORDER BY COALESCE(manual_sequence, sequence_num) LIMIT 5",
+        "SELECT b.title, b.asin FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ? "
+        "ORDER BY bs.is_primary DESC, bs.sequence_num LIMIT 5",
         (series_row["id"],),
     )
     asins = [b["asin"] for b in books if b["asin"]]
@@ -239,7 +240,22 @@ async def fetch_series_books(
                     fetched.append((book, ref.sequence))
 
     allowed = cfg.allowed_languages_list
-    return [(b, seq) for b, seq in fetched if passes_guardrails(b, allowed)], id_updates
+    kept = [(b, seq) for b, seq in fetched if passes_guardrails(b, allowed) and not is_non_book(b)]
+    # A numbered series' unnumbered entries are companions and collections ("Memory's Legion",
+    # "Arcanum Unbounded" under Mistborn), not volumes the family is missing.
+    if any(parse_sequence(seq)[0] is not None for _, seq in kept):
+        kept = [(b, seq) for b, seq in kept if parse_sequence(seq)[0] is not None]
+    return kept, id_updates
+
+
+_NON_BOOK_RE = re.compile(
+    r"\b(role ?playing game|sourcebook|core ?rule ?book|game master s guide|colou?ring book)\b"
+)
+
+
+def is_non_book(book: ProviderBook) -> bool:
+    """Tie-in products that series listings carry alongside the books."""
+    return bool(_NON_BOOK_RE.search(normalize_text(f"{book.title} {book.subtitle or ''}")))
 
 
 async def capture_deals(conn: aiosqlite.Connection, series_id: str, audible: AudibleProvider) -> int:
@@ -421,8 +437,8 @@ async def sync_catalog(
                 for r in await _rows(
                     conn,
                     """
-                    SELECT release_status, count(*) AS n FROM books
-                    WHERE ownership_status = 'missing' AND first_seen_at >= ? GROUP BY release_status
+                    SELECT release_status, count(*) AS n FROM v_missing_books
+                    WHERE first_seen_at >= ? GROUP BY release_status
                     """,
                     (started_at,),
                 )

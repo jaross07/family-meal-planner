@@ -26,10 +26,14 @@ pytestmark = [
 
 async def _seed(db: Path, author: str, series: str, owned: list[tuple[str, str]], **cols: object) -> str:
     await init_db(db)
-    author_id, series_id = str(uuid.uuid4()), str(uuid.uuid4())
+    series_id = str(uuid.uuid4())
     async with open_db(db) as conn:
-        await conn.execute("INSERT INTO authors (id, name, normalized_name) VALUES (?, ?, ?)",
-                           (author_id, author, normalize_text(author)))
+        # Reuse the author when two series share one (Sanderson: Stormlight and Mistborn).
+        await conn.execute("INSERT OR IGNORE INTO authors (id, name, normalized_name) VALUES (?, ?, ?)",
+                           (str(uuid.uuid4()), author, normalize_text(author)))
+        cursor = await conn.execute("SELECT id FROM authors WHERE normalized_name = ?", (normalize_text(author),))
+        author_id = (await cursor.fetchone())["id"]
+        await cursor.close()
         extra = {"id": series_id, "title": series, "normalized_title": normalize_text(series), "author_id": author_id, **cols}
         await conn.execute(f"INSERT INTO series ({', '.join(extra)}) VALUES ({', '.join('?' for _ in extra)})",
                            tuple(extra.values()))
