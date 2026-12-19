@@ -244,7 +244,7 @@ async def test_audible_narrator_search_paginates_two_pages_newest_first() -> Non
     audible = AudibleProvider(transport=httpx.MockTransport(handler), rate_limiter=None)
     results = await audible.search_by_narrator("Jeff Hays")
     await audible.aclose()
-    assert pages == [1, 2]  # capped at 2 pages even though 400 exist
+    assert pages == [0, 1]  # Audible pages are 0-based; capped at 2 pages even though 400 exist
     assert len(results) == 100
 
 
@@ -258,7 +258,7 @@ async def test_audible_search_stops_on_short_page() -> None:
     audible = AudibleProvider(transport=httpx.MockTransport(handler), rate_limiter=None)
     assert len(await audible.search(author="Someone", max_pages=5)) == 1
     await audible.aclose()
-    assert pages == [1]
+    assert pages == [0]
 
 
 async def test_audible_deals_lookup_requests_price_and_plan_groups() -> None:

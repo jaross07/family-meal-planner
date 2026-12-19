@@ -239,7 +239,7 @@ class AudibleProvider(BaseProvider):
         page_size: int = SEARCH_PAGE_SIZE,
         region: str | None = None,
     ) -> list[ProviderBook]:
-        """Catalog search. Pages are 1-based; stops early when a page comes back short."""
+        """Catalog search over ``max_pages`` pages; stops early when a page comes back short."""
         params: dict[str, Any] = {
             "num_results": page_size,
             "response_groups": self._groups(base=SEARCH_RESPONSE_GROUPS),
@@ -253,8 +253,9 @@ class AudibleProvider(BaseProvider):
 
         results: list[ProviderBook] = []
         for page in range(1, max_pages + 1):
+            # Audible numbers search pages from 0 (confirmed live 2026-12-19); `page` here is 1-based.
             payload = await self.get_json(
-                f"{self.base_url(target_region)}/products", params={**params, "page": page}
+                f"{self.base_url(target_region)}/products", params={**params, "page": page - 1}
             )
             products = require(self.name, payload, "products", list)
             for product in products:

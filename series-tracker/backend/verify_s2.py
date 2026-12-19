@@ -104,7 +104,7 @@ async def check_audible_groups(asin: str) -> int:
                         "response_groups": "product_attrs"},
             )
             for product in raw.get("products") or []:
-                print(f"  {product.get('asin')}  title={product.get('title')!r}")
+                print(f"  {product.get('asin')}  title={product.get('title')!r}  keys={sorted(product)}")
             print(f"  total_results={raw.get('total_results')}")
         except ProviderError as exc:
             print(f"  rejected: {exc}")
