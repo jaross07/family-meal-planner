@@ -749,7 +749,10 @@ series-tracker:
   * v3 specification complete.  
   * The v2 regressions are fixed: notifications\_log closure, dedupe\_key replacing the partial unique indexes, and COALESCE alignment in Step C.  
   * Eight features added: release-date history, followed-narrator alerts, per-family-member progress, digest/quiet hours/first-sync suppression, edition preference, Plus/sale flags, ABS hygiene report, and override audit with backup restore verification.  
-* **Open item:** confirm the Audible plan and price response group names during Session 2\.  
+* **Session 2 (December 19, 2026):** provider clients in `backend/providers/` (audible, audnexus, hardcover, apple\_books, abs\_community, google\_books with Open Library fallback), edition detection and language/abridged guardrails in `editions.py`, health probes in `backend/health.py` writing `provider_health` and queueing `provider_degraded` once per outage, offline tests in `tests/test_session2.py`, live suite in `tests/test_live_providers.py` (`RUN_LIVE_PROVIDER_TESTS=1`), CLI `python -m backend.verify_s2`.  
+* **Verified live (December 19, 2026, from the VM):** `price` and `product_plans` are the right Audible groups (`plans` is rejected with 400). The UK store returns no price or plans without auth, so deal data comes from the US store. Still open: confirm the Plus `plan_name` markers against Plus-catalog titles (`verify_s2 --audible-groups` prints a sample).  
+* **Live findings (December 19, 2026):** Hardcover disables `_ilike` (403), so series lookup by name uses the `search` query. The hosted abs-agg providers (provider.vito0912.de) now require a token, so they only run when `ABS_COMMUNITY_AUTH` is set; meta.audiosilo.app needs none. Audible's plan filter needs `in_plan_timestamp`, and the Plus plan is named "US Minerva".  
+* **Note:** the Audible ASIN-batch endpoint rejects the `series` and `price` groups and search rejects `relationships`, so the client keeps separate group lists per call shape.  
 * **Immediate next action:** start Session 1\.  
   * Scaffold the workspace.  
   * Write `migrations/001_init.sql` with the full v3 schema.  

@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     # Upstream metadata providers
     HARDCOVER_API_KEY: str = ""
     GOOGLE_BOOKS_API_KEY: str = ""
+    ABS_COMMUNITY_AUTH: str = ""  # token for the hosted abs-agg providers; empty skips them
     AUDIBLE_REGIONS: str = "us,uk"
     ALLOWED_LANGUAGES: str = "en"
 
