@@ -161,20 +161,36 @@ async def discover_audible_series_asin(
             if title_ratio(h.title, books[0]["title"]) >= 0.88
             and any(normalize_text(a) == wanted_author for a in h.authors)
         ]
-    for book in candidates:
-        for ref in book.series:
-            if ref.provider_series_id and series_name_matches(ref.name, title):
-                return ref.provider_series_id
+    picked = _pick_series_ref([ref for book in candidates for ref in book.series], title)
+    if picked:
+        return picked
     # Last resort (e.g. only an omnibus is owned): search by series name + author and accept a
     # series relationship whose name matches.
     wanted_author = normalize_text(author_name)
+    refs = []
     for hit in await audible.search(keywords=title, author=author_name, page_size=20):
-        if not any(normalize_text(a) == wanted_author for a in hit.authors):
-            continue
-        for ref in hit.series:
-            if ref.provider_series_id and series_name_matches(ref.name, title):
-                return ref.provider_series_id
-    return None
+        if any(normalize_text(a) == wanted_author for a in hit.authors):
+            refs.extend(hit.series)
+    return _pick_series_ref(refs, title)
+
+
+def _pick_series_ref(refs: list[Any], title: str) -> str | None:
+    """Choose among matching series deterministically. Audible often lists one book in several
+    orderings ("Riftwar Cycle [Publication Order]" and "[Chronological Order]"), which
+    series_name_matches treats as the same name: prefer an exact name, then publication order,
+    then any bracket-free name, then the lowest ASIN."""
+    def rank(ref: Any) -> tuple[int, str]:
+        name = normalize_text(ref.name)
+        if name == normalize_text(title):
+            return (0, ref.provider_series_id)
+        if "publication order" in name:
+            return (1, ref.provider_series_id)
+        if not _PAREN.search(ref.name or ""):
+            return (2, ref.provider_series_id)
+        return (3, ref.provider_series_id)
+
+    matching = [r for r in refs if r.provider_series_id and series_name_matches(r.name, title)]
+    return min(matching, key=rank).provider_series_id if matching else None
 
 
 def _hardcover_keep(book: ProviderBook, today: date) -> bool:

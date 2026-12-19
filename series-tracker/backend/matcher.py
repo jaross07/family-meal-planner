@@ -684,7 +684,7 @@ async def check_narrator_continuity(
                group_concat(bn.narrator_id) AS narrator_ids
         FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
         LEFT JOIN book_narrators bn ON bn.book_id = b.id
-        WHERE bs.sequence_num IS NOT NULL
+        WHERE bs.sequence_num IS NOT NULL AND b.is_omnibus = 0
         GROUP BY b.id
         ORDER BY seq
         """,

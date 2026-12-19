@@ -713,3 +713,15 @@ async def test_omnibus_numbered_like_a_volume_goes_to_review(tmp_path: Path) -> 
     assert missing == set()
     assert (await rows(cfg.db_path, "SELECT asin FROM books WHERE id = ?",
                        (ids["The Wandering Volume 3"],)))[0]["asin"] == "C3"
+
+
+def test_series_ref_choice_prefers_publication_order() -> None:
+    from backend.catalog_sync import _pick_series_ref
+    from backend.providers.models import SeriesRef
+
+    refs = [SeriesRef(name="Riftwar Cycle [Chronological Order]", provider_series_id="B01"),
+            SeriesRef(name="Riftwar Cycle [Publication Order]", provider_series_id="B0D"),
+            SeriesRef(name="The Empire Trilogy", provider_series_id="B05")]
+    assert _pick_series_ref(refs, "Riftwar Cycle") == "B0D"
+    assert _pick_series_ref(list(reversed(refs)), "Riftwar Cycle") == "B0D"
+    assert _pick_series_ref(refs, "The Empire Trilogy") == "B05"
