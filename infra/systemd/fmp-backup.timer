@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the family-meal-planner backup nightly at 03:15
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=10m
+# Catch up after the VM was off at 03:15.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
