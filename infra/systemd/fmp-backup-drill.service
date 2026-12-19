@@ -1,0 +1,13 @@
+[Unit]
+Description=family-meal-planner weekly restore drill (scratch containers only)
+Wants=docker.service
+After=docker.service fmp-backup.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+EnvironmentFile=-/etc/default/fmp-backup
+ExecStart=/home/ubuntu/family-meal-planner/scripts/restore.sh --drill
+Nice=10
+TimeoutStartSec=1h
