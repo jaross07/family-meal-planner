@@ -566,7 +566,9 @@ async def test_google_books_falls_back_to_open_library_for_description() -> None
 
 def test_edition_detection_rules() -> None:
     assert detect_edition_type(publisher="GraphicAudio, LLC") == "dramatized"
-    assert detect_edition_type(publisher="Soundbooth Theater") == "dramatized"
+    # Soundbooth also publishes standard editions (Dungeon Crawler Carl), so publisher alone is not enough.
+    assert detect_edition_type(publisher="Soundbooth Theater") == "standard"
+    assert detect_edition_type(publisher="Soundbooth Theater", title="Dune (Full Cast Edition)") == "dramatized"
     assert detect_edition_type(format_type="Dramatized Adaptation") == "dramatized"
     assert detect_edition_type(title="Dune (Full Cast Edition)") == "dramatized"
     assert detect_edition_type(community_source="soundbooththeater") == "dramatized"

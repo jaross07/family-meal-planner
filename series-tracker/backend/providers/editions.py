@@ -8,12 +8,14 @@ from collections.abc import Iterable
 from backend.normalize import normalize_text
 from backend.providers.models import ProviderBook
 
-# Publishers whose catalogue is (almost) entirely full-cast / dramatized productions.
+# Publishers whose catalogue is entirely full-cast / dramatized productions.
+# Soundbooth Theater is deliberately NOT here although PLAN_V3 lists it: it also publishes
+# standard single-narrator editions (e.g. Dungeon Crawler Carl, read by Jeff Hays), which would
+# then be hidden from a "standard" series. Its dramatized titles are still caught by the
+# format/title markers and by the /soundbooththeater community provider.
 DRAMATIZED_PUBLISHERS: tuple[str, ...] = (
     "graphicaudio",
     "graphic audio",
-    "soundbooth theater",
-    "soundbooth theatre",
 )
 
 # Markers found in Audible format_type, titles and subtitles.
