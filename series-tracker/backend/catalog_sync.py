@@ -334,7 +334,17 @@ async def sync_one_series(
         edition_preference=series_row["edition_preference"],
         first_sync=series_row["last_synced_at"] is None,
     )
-    ctx.listing_asins = {b.asin for b, _ in fetched if b.asin}
+    ctx.listing_asins = {b.asin: parse_sequence(seq)[0] for b, seq in fetched if b.asin}
+    # Entries whose ASIN is already known go first, so a second edition at the same number finds
+    # the owned copy already placed in this series instead of being inserted as missing.
+    known = {
+        r["asin"] for r in await _rows(
+            conn,
+            f"SELECT asin FROM books WHERE asin IN ({','.join('?' for _ in ctx.listing_asins)})",
+            tuple(ctx.listing_asins),
+        )
+    } if ctx.listing_asins else set()
+    fetched = sorted(fetched, key=lambda item: 0 if item[0].asin in known else 1)
     async with get_write_lock():
         ctx.bump("duplicates_folded", await reconcile_owned_duplicates(conn, info, ctx.listing_asins))
         for book, seq in fetched:

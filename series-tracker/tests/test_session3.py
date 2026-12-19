@@ -786,7 +786,7 @@ async def test_repeated_title_in_listing_is_not_a_cross_series_match(tmp_path: P
         await conn.execute("INSERT INTO series (id, title, normalized_title, author_id) "
                            "VALUES ('cc', 'Cultivating Chaos', 'cultivating chaos', ?)", (ids["author"],))
         info = SeriesInfo("cc", "Cultivating Chaos", ids["author"], "full_series", "standard", False)
-        ctx = MatchContext(today=TODAY, listing_asins={"CC1", "CC2"})
+        ctx = MatchContext(today=TODAY, listing_asins={"CC1": 1.0, "CC2": 2.0})
         result = await upsert_upstream_book(
             conn, info, ProviderBook(source_provider="audible", title="Cultivating Chaos", asin="CC2"), "2", ctx)
         await conn.commit()
@@ -862,3 +862,35 @@ async def test_unnumbered_announcement_is_kept(tmp_path: Path) -> None:
     await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY, fetch_covers=False)
     titles = {r["title"] for r in await rows(cfg.db_path, "SELECT title FROM books")}
     assert "Untitled Next Book" in titles and "The Dungeon Anarchist's Companion" not in titles
+
+
+async def test_two_editions_at_one_number_are_one_book(tmp_path: Path) -> None:
+    """Riftwar [Publication Order] lists two editions of "Daughter of the Empire" at #5 (the
+    family owns the later one); Mistborn lists "Mistborn" and "The Final Empire" at #1."""
+    cfg = settings(tmp_path)
+    ids = await _riftwar_db(cfg)
+    fake = riftwar_catalogue()
+    kw = dict(series_asin="RIFT", series_title="Riftwar Cycle", author="Raymond E. Feist", publisher="Harper")
+    fake.add(product("R5OLD", "Daughter of the Empire", "5", **kw))
+    fake.add(product("R5OWN", "Daughter of the Empire", "5", **kw))
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE books SET asin = 'R5OWN' WHERE id = ?", (ids["Daughter of the Empire"],))
+        await conn.commit()
+    fake.series["RIFT"] = ("Riftwar Cycle", ["R5OLD", "R5OWN", "R1", "R2"])  # older edition listed first
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY,
+                       series_ids=[ids["rift"]], fetch_covers=False)
+    missing = {r["title"] for r in await rows(cfg.db_path, "SELECT title FROM v_missing_books")}
+    assert "Daughter of the Empire" not in missing
+
+    cfg2 = settings(tmp_path / "m")
+    await seed(cfg2.db_path, "Brandon Sanderson", "Mistborn", [{"title": "Mistborn Trilogy", "sequence": "1-3"}],
+               audible_series_asin="MB")
+    mb = FakeAudible()
+    kw = dict(series_asin="MB", series_title="Mistborn", author="Brandon Sanderson", publisher="Macmillan")
+    mb.add(product("FE", "The Final Empire", "1", subtitle="Mistborn Book 1", **kw))
+    mb.add(product("MB1", "Mistborn", "1", subtitle="Mistborn, Book 1", **kw))
+    mb.add(product("WA", "The Well of Ascension", "2", subtitle="Mistborn, Book 2", **kw))
+    mb.series["MB"] = ("Mistborn", ["FE", "MB1", "WA"])
+    await sync_catalog(settings=cfg2, transport=router(mb), provider_kwargs=NO_LIMIT, today=TODAY, fetch_covers=False)
+    ones = await rows(cfg2.db_path, "SELECT * FROM books WHERE sequence_num = 1 AND is_omnibus = 0")
+    assert len(ones) == 1 and json.loads(ones[0]["alt_asins_json"] or "[]") + [ones[0]["asin"]] in (["MB1", "FE"], ["FE", "MB1"])

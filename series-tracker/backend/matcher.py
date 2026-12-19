@@ -218,7 +218,8 @@ class MatchContext:
     # ASINs in the upstream listing being matched (set per series by the catalog sync). An owned
     # book whose own ASIN is listed is that listing entry, so it is never a cross-series match
     # for a *different* entry with the same title ("Cultivating Chaos" #1 and #2).
-    listing_asins: set[str] = field(default_factory=set)
+    # Maps each listed ASIN to its position (None when unnumbered).
+    listing_asins: dict[str, float | None] = field(default_factory=dict)
 
     def bump(self, key: str, n: int = 1) -> None:
         self.counts[key] = self.counts.get(key, 0) + n
@@ -363,6 +364,20 @@ async def _fetch_all(conn: aiosqlite.Connection, sql: str, params: tuple[Any, ..
     return list(rows)
 
 
+def _listed_elsewhere(
+    cand: aiosqlite.Row, listing: dict[str, float | None] | None, own_asin: str | None, position: float | None
+) -> bool:
+    """True when the owned candidate is itself another entry of the listing at a *different*
+    position ("Cultivating Chaos" #1 vs #2). At the same position it is another edition of the
+    same book (Riftwar lists two editions of "Daughter of the Empire" at one number)."""
+    if not listing:
+        return False
+    for asin in {a for a in (cand["asin"], *_alt_asins(cand)) if a}:
+        if asin != own_asin and asin in listing and _seq_key(listing[asin]) != _seq_key(position):
+            return True
+    return False
+
+
 async def find_match(
     conn: aiosqlite.Connection,
     series: SeriesInfo,
@@ -370,7 +385,7 @@ async def find_match(
     seq_num: float | None,
     norm_title: str,
     is_omnibus: bool = False,
-    listing_asins: set[str] | None = None,
+    listing_asins: dict[str, float | None] | None = None,
 ) -> tuple[aiosqlite.Row | None, str, float]:
     """Return (row, how, score). ``how`` is asin | hardcover | isbn | composite | fuzzy | review | none."""
     if book.asin:
@@ -443,6 +458,12 @@ async def find_match(
             best, best_score = cand, score
     if best is not None and best_score >= FUZZY_OWNED:
         return best, "fuzzy", best_score
+    if candidates and seq_num is not None and book.subtitle and seq_num in title_numbers(book.subtitle) \
+            and _SERIES_SUBTITLE_RE.search(book.subtitle):
+        # The listing entry says outright it is this volume ("The Final Empire", subtitle
+        # "Mistborn Book 1", at #1 next to "Mistborn" / "Mistborn, Book 1"): another edition of the
+        # book already in the slot, whichever of the two was seen first.
+        return candidates[0], "edition", 1.0
 
     # Owned books by the series author filed under another series (or none): ABS keeps a book in
     # the series the family shelved it under ("The Empire Trilogy"), while Audible lists it under
@@ -461,8 +482,7 @@ async def find_match(
     cross: aiosqlite.Row | None = None
     cross_score = 0.0
     for cand in others:
-        own_asins = {a for a in (cand["asin"], *_alt_asins(cand)) if a}
-        if listing_asins and own_asins & (listing_asins - {book.asin}):
+        if _listed_elsewhere(cand, listing_asins, book.asin, seq_num):
             continue
         score = strict_title_ratio(book.title, cand["title"])
         if score > cross_score:
@@ -818,7 +838,7 @@ async def rebuild_search_index(conn: aiosqlite.Connection) -> int:
 
 
 async def reconcile_owned_duplicates(
-    conn: aiosqlite.Connection, series: SeriesInfo, listing_asins: set[str] | None = None
+    conn: aiosqlite.Connection, series: SeriesInfo, listing_asins: dict[str, float | None] | None = None
 ) -> int:
     """Fold upstream 'missing' rows into an owned row for the same book.
 
@@ -864,12 +884,8 @@ async def reconcile_owned_duplicates(
                 """,
                 (up["author_id"], up["edition_type"], up["is_omnibus"], up["id"], series.id),
             )
-            if listing_asins:
-                # Same guard as find_match: an owned book that is itself another listing entry.
-                elsewhere = [
-                    r for r in elsewhere
-                    if not ({a for a in (r["asin"], *_alt_asins(r)) if a} & (listing_asins - {up["asin"]}))
-                ]
+            # Same guard as find_match: an owned book that is another listing entry elsewhere.
+            elsewhere = [r for r in elsewhere if not _listed_elsewhere(r, listing_asins, up["asin"], up["member_seq"])]
             best = max(elsewhere, key=lambda r: strict_title_ratio(up["title"], r["title"]), default=None)
             if best is None or strict_title_ratio(up["title"], best["title"]) < FUZZY_CROSS_SERIES:
                 continue
