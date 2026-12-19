@@ -749,7 +749,9 @@ series-tracker:
   * v3 specification complete.  
   * The v2 regressions are fixed: notifications\_log closure, dedupe\_key replacing the partial unique indexes, and COALESCE alignment in Step C.  
   * Eight features added: release-date history, followed-narrator alerts, per-family-member progress, digest/quiet hours/first-sync suppression, edition preference, Plus/sale flags, ABS hygiene report, and override audit with backup restore verification.  
-* **Open item:** confirm the Audible plan and price response group names during Session 2\.  
+* **Session 2 (December 19, 2026):** provider clients in `backend/providers/` (audible, audnexus, hardcover, apple\_books, abs\_community, google\_books with Open Library fallback), edition detection and language/abridged guardrails in `editions.py`, health probes in `backend/health.py` writing `provider_health` and queueing `provider_degraded` once per outage, offline tests in `tests/test_session2.py`, live suite in `tests/test_live_providers.py` (`RUN_LIVE_PROVIDER_TESTS=1`), CLI `python -m backend.verify_s2`.  
+* **Open item:** `price`, `product_plans` and `product_plan_details` are the documented Audible response groups, but their payload shape is not yet confirmed live. Run `python -m backend.verify_s2 --audible-groups` on the VM and set `DEAL_GROUPS_VERIFIED_ON` in `backend/providers/audible.py`.  
+* **Note:** the Audible ASIN-batch endpoint rejects the `series` and `price` groups and search rejects `relationships`, so the client keeps separate group lists per call shape.  
 * **Immediate next action:** start Session 1\.  
   * Scaffold the workspace.  
   * Write `migrations/001_init.sql` with the full v3 schema.  
