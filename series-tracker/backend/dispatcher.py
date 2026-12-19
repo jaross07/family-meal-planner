@@ -11,7 +11,8 @@ Events are written to ``notifications_log`` by the matcher, scans, health probes
 * **Retries.** A failed webhook call backs off 2, 4, 8, 16 minutes; the fifth failure marks the
   row ``failed`` (retry from the UI).
 * **Digest.** At ``DIGEST_CRON`` every queued digest-class event is grouped by type into one
-  message. Constituents are marked ``sent`` once the digest is delivered.
+  message. Constituents are marked ``sent`` once the digest is delivered; until then they belong
+  to that digest and the flush never sends them on their own (even if the mode changes).
 
 The webhook URL carries secrets (ntfy topic, Pushover keys), so it is never logged or stored in
 ``last_error``.
@@ -39,6 +40,9 @@ from backend.db import get_write_lock
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 5
+# A new digest row is sent right away by run_digest; the hold keeps the 15-minute flush from
+# picking it up (and sending it twice) while that send is still in flight.
+DIGEST_SEND_HOLD = timedelta(minutes=10)
 BATCH = 100
 ALWAYS_INSTANT = {"digest"}
 HYBRID_INSTANT = {"released_today", "provider_degraded", "backup_failed"}
@@ -219,7 +223,7 @@ async def _due_rows(conn: aiosqlite.Connection, types: set[str], now: datetime) 
     cursor = await conn.execute(
         f"""
         SELECT * FROM notifications_log
-        WHERE delivery_status = 'queued' AND event_type IN ({marks})
+        WHERE delivery_status = 'queued' AND event_type IN ({marks}) AND digest_id IS NULL
           AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
         ORDER BY created_at LIMIT {BATCH}
         """,
@@ -327,11 +331,12 @@ async def run_digest(
         period = now.astimezone(ZoneInfo(cfg.TZ)).strftime("%Y-%m-%dT%H:%M")
         await conn.execute(
             """
-            INSERT INTO notifications_log (id, event_type, dedupe_key, delivery_status, payload)
-            VALUES (?, 'digest', ?, 'queued', ?)
+            INSERT INTO notifications_log (id, event_type, dedupe_key, delivery_status, payload, next_attempt_at)
+            VALUES (?, 'digest', ?, 'queued', ?, ?)
             """,
-            (digest_id, f"digest:{period}", json.dumps({"kind": "scheduled", "groups": groups,
-                                                         "count": len(rows)})),
+            (digest_id, f"digest:{digest_id}",
+             json.dumps({"kind": "scheduled", "period": period, "groups": groups, "count": len(rows)}),
+             _utc(now + DIGEST_SEND_HOLD)),
         )
         await conn.executemany(
             "UPDATE notifications_log SET digest_id = ? WHERE id = ?", [(digest_id, r["id"]) for r in rows]

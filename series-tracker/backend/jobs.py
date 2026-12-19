@@ -35,6 +35,7 @@ BACKUP_PREFIX = "tracker-"
 CORE_TABLES = ("authors", "series", "books", "owned_items")
 MAX_ROW_DROP = 0.05
 BACKUP_STALE_DAYS = 8
+SNAPSHOT_STALE_DAYS = 2
 
 
 def _utc_now() -> datetime:
@@ -66,6 +67,24 @@ async def _record_run(cfg: Settings, job_type: str, started: datetime, status: s
             (str(uuid.uuid4()), job_type, _fmt(started), _fmt(_utc_now()), status, items, error),
         )
         await conn.commit()
+
+
+async def last_successful_runs(conn: Any) -> dict[str, datetime]:
+    """Latest successful finish per job type, for scheduling the first run after a restart."""
+    cursor = await conn.execute(
+        "SELECT job_type, max(finished_at) AS finished_at FROM sync_runs "
+        "WHERE status = 'success' AND finished_at IS NOT NULL GROUP BY job_type"
+    )
+    rows = await cursor.fetchall()
+    await cursor.close()
+    out: dict[str, datetime] = {}
+    for row in rows:
+        try:
+            out[row["job_type"]] = datetime.strptime(row["finished_at"], "%Y-%m-%d %H:%M:%S").replace(
+                tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            continue
+    return out
 
 
 # -- jobs ---------------------------------------------------------------------------------------
@@ -177,11 +196,8 @@ async def job_backup(cfg: Settings, today: date | None = None) -> dict[str, Any]
     cutoff = today - timedelta(days=eff.BACKUP_RETENTION_DAYS)
     pruned = 0
     for snap in eff.backups_dir.glob(f"{BACKUP_PREFIX}*.db"):
-        try:
-            snap_day = datetime.strptime(snap.stem[len(BACKUP_PREFIX):], "%Y%m%d").date()
-        except ValueError:
-            continue
-        if snap_day < cutoff:
+        snap_day = snapshot_day(snap)
+        if snap_day is not None and snap_day < cutoff:
             snap.unlink()
             pruned += 1
     await _record_run(eff, "backup", started, "success", 1, None)
@@ -245,24 +261,38 @@ async def job_backup_verify(cfg: Settings) -> dict[str, Any]:
     return {"snapshot": name, "status": "passed" if passed else "failed", "error": error}
 
 
+def snapshot_day(snapshot: Path) -> date | None:
+    try:
+        return datetime.strptime(snapshot.stem[len(BACKUP_PREFIX):], "%Y%m%d").date()
+    except ValueError:
+        return None
+
+
 async def backup_status(conn: Any, cfg: Settings) -> dict[str, Any]:
-    """Health-bar summary: red when the newest check failed or is older than 8 days."""
+    """Health-bar summary: red when the newest check failed or is older than 8 days, or when the
+    nightly backup has not produced a snapshot for 2 days (a failing backup job shows before
+    Sunday's check)."""
     cursor = await conn.execute("SELECT * FROM backup_checks ORDER BY id DESC LIMIT 1")
     row = await cursor.fetchone()
     await cursor.close()
     snapshot = newest_snapshot(cfg)
+    snap_day = snapshot_day(snapshot) if snapshot else None
+    snapshot_age = (local_today(cfg) - snap_day).days if snap_day else None
+    snapshot_stale = snapshot_age is not None and snapshot_age > SNAPSHOT_STALE_DAYS
+    base = {"newest_snapshot": snapshot.name if snapshot else None, "snapshot_age_days": snapshot_age}
     if row is None:
-        return {"status": "unknown", "last_check": None, "newest_snapshot": snapshot.name if snapshot else None}
+        return {"status": "red" if snapshot_stale else "unknown", "last_check": None, **base}
     checked = datetime.strptime(row["checked_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     age_days = (_utc_now() - checked).total_seconds() / 86400
-    healthy = row["status"] == "passed" and age_days <= BACKUP_STALE_DAYS
+    healthy = (row["status"] == "passed" and age_days <= BACKUP_STALE_DAYS and snapshot is not None
+               and not snapshot_stale)
     return {
         "status": "ok" if healthy else "red",
         "last_check": row["checked_at"],
         "last_result": row["status"],
         "age_days": round(age_days, 1),
         "error": row["error_message"],
-        "newest_snapshot": snapshot.name if snapshot else None,
+        **base,
     }
 
 

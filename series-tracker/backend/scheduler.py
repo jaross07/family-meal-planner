@@ -31,6 +31,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from backend.config import Settings
 from backend.jobs import JOBS
+from backend.settings_store import cron_trigger
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,19 @@ class JobRunner:
         return True
 
 
-def build_scheduler(cfg: Settings, runner: JobRunner) -> AsyncIOScheduler:
+def _first_run(now: datetime, delay: timedelta, every: timedelta, last: datetime | None) -> datetime:
+    """After a restart, wait for the interval to come round instead of re-running at once."""
+    first = now + delay
+    if last is not None:
+        first = max(first, last.astimezone(now.tzinfo) + every)
+    return first
+
+
+def build_scheduler(cfg: Settings, runner: JobRunner,
+                    last_runs: dict[str, datetime] | None = None) -> AsyncIOScheduler:
+    """``last_runs`` maps a job type to its last successful finish (from ``sync_runs``), so a
+    restart or deploy doesn't start a full catalog sync that ran an hour ago."""
+    last_runs = last_runs or {}
     tz = ZoneInfo(cfg.TZ)
     scheduler = AsyncIOScheduler(timezone=tz, job_defaults={"coalesce": True, "max_instances": 1,
                                                             "misfire_grace_time": 3600})
@@ -83,10 +96,11 @@ def build_scheduler(cfg: Settings, runner: JobRunner) -> AsyncIOScheduler:
 
     add("abs_sync", IntervalTrigger(hours=6, start_date=now + timedelta(minutes=1), timezone=tz))
     add("health", IntervalTrigger(hours=6, start_date=now + timedelta(minutes=15), timezone=tz))
-    add("catalog_sync", IntervalTrigger(hours=24, start_date=now + timedelta(minutes=30), timezone=tz))
+    catalog_first = _first_run(now, timedelta(minutes=30), timedelta(hours=24), last_runs.get("catalog_sync"))
+    add("catalog_sync", IntervalTrigger(hours=24, start_date=catalog_first, timezone=tz))
     add("release_check", CronTrigger(hour=7, minute=0, timezone=tz))
     add("narrator_scan", CronTrigger(day_of_week="mon", hour=6, minute=0, timezone=tz))
-    add("digest", CronTrigger.from_crontab(cfg.DIGEST_CRON, timezone=tz))
+    add("digest", cron_trigger(cfg.DIGEST_CRON, timezone=tz))
     add("flush", IntervalTrigger(minutes=15, timezone=tz))
     add("backup", CronTrigger(hour=3, minute=30, timezone=tz))
     add("backup_verify", CronTrigger(day_of_week="sun", hour=4, minute=0, timezone=tz))
@@ -95,4 +109,4 @@ def build_scheduler(cfg: Settings, runner: JobRunner) -> AsyncIOScheduler:
 
 def reschedule_digest(scheduler: AsyncIOScheduler, cfg: Settings, cron: str) -> None:
     """Apply a DIGEST_CRON changed in the UI without a restart."""
-    scheduler.reschedule_job("digest", trigger=CronTrigger.from_crontab(cron, timezone=ZoneInfo(cfg.TZ)))
+    scheduler.reschedule_job("digest", trigger=cron_trigger(cron, timezone=ZoneInfo(cfg.TZ)))

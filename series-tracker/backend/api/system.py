@@ -21,7 +21,13 @@ from backend.calendar_ics import build_calendar
 from backend.config import Settings
 from backend.db import get_write_lock
 from backend.jobs import JOBS, backup_status
-from backend.settings_store import SETTING_KEYS, save_setting, settings_metadata, validate_setting
+from backend.settings_store import (
+    SETTING_KEYS,
+    clear_setting,
+    save_setting,
+    settings_metadata,
+    validate_setting,
+)
 
 router = APIRouter()
 
@@ -144,6 +150,30 @@ async def put_setting(
 
         reschedule_digest(scheduler, cfg, value)
     return {"key": key, "saved": True, "verified": body.test}
+
+
+@router.delete("/api/settings/{key}")
+async def delete_setting(
+    key: str,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    conn: aiosqlite.Connection = Depends(get_conn),
+) -> dict[str, Any]:
+    """Forget the value saved in the UI; the .env value (if any) applies again."""
+    if key not in SETTING_KEYS:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown setting")
+    async with get_write_lock():
+        removed = await clear_setting(conn, key)
+        if removed:
+            await audit(conn, actor, "setting", key, "value")
+        await conn.commit()
+    scheduler = getattr(request.app.state, "scheduler", None)
+    if removed and key == "DIGEST_CRON" and scheduler is not None and scheduler.running:
+        from backend.scheduler import reschedule_digest
+
+        cfg = base_settings(request)
+        reschedule_digest(scheduler, cfg, cfg.DIGEST_CRON)
+    return {"key": key, "cleared": removed}
 
 
 # -- jobs ---------------------------------------------------------------------------------------

@@ -18,6 +18,7 @@ from backend.api import library, profiles, system
 from backend.auth import JWKSCache
 from backend.config import PROJECT_DIR, Settings, get_settings
 from backend.db import init_db, open_db
+from backend.jobs import last_successful_runs
 from backend.scheduler import JobRunner, build_scheduler
 from backend.settings_store import effective_settings
 
@@ -39,7 +40,8 @@ def create_app(
         if start_scheduler:
             async with open_db(cfg.db_path) as conn:
                 eff = await effective_settings(conn, cfg)  # a DIGEST_CRON saved in the UI wins
-            scheduler = build_scheduler(eff, app.state.runner)
+                last_runs = await last_successful_runs(conn)
+            scheduler = build_scheduler(eff, app.state.runner, last_runs)
             scheduler.start()
             app.state.scheduler = scheduler
         try:

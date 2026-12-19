@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
 import aiosqlite
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -19,6 +21,7 @@ from backend.db import get_write_lock
 from backend.discovery import add_watch_author, add_watch_series
 from backend.normalize import normalize_text
 from backend.providers.audible import AudibleProvider
+from backend.providers.base import ProviderError
 
 router = APIRouter()
 
@@ -366,9 +369,20 @@ async def date_history(book_id: str, conn: aiosqlite.Connection = Depends(get_co
             "slip_count": sum(1 for h in history if h["old_date"] is not None), "history": history}
 
 
+_GUARDED = ("ownership_status", "match_confidence")
+
+
 async def _set_book(conn: aiosqlite.Connection, actor: Actor, book: dict[str, Any], changes: dict[str, Any]) -> None:
+    """Apply ``changes`` to a book the route already checked. The row is read again under the
+    write lock: if a sync changed its status since the check, the request gets 409, not a lost
+    update."""
     async with get_write_lock():
-        if await audit_changes(conn, actor, "book", book["id"], book, changes):
+        current = await fetch_one(conn, "SELECT * FROM books WHERE id = ?", (book["id"],))
+        if current is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "book not found")
+        if any(current[k] != book[k] for k in _GUARDED):
+            raise HTTPException(status.HTTP_409_CONFLICT, "the book changed while you were looking; reload")
+        if await audit_changes(conn, actor, "book", book["id"], current, changes):
             cols = ", ".join(f"{k} = ?" for k in changes)
             await conn.execute(f"UPDATE books SET {cols} WHERE id = ?", (*changes.values(), book["id"]))
         await conn.commit()
@@ -381,10 +395,8 @@ async def mark_acquiring(book_id: str, actor: Actor = Depends(require_actor),
     book = await require_row(conn, "books", book_id)
     if book["ownership_status"] not in ("missing", "pending_ingest"):
         raise HTTPException(status.HTTP_409_CONFLICT, f"book is {book['ownership_status']}")
-    await _set_book(conn, actor, book, {"ownership_status": "pending_ingest"})
-    async with get_write_lock():
-        await conn.execute("UPDATE books SET pending_ingest_at = CURRENT_TIMESTAMP WHERE id = ?", (book_id,))
-        await conn.commit()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    await _set_book(conn, actor, book, {"ownership_status": "pending_ingest", "pending_ingest_at": now})
     return {"id": book_id, "ownership_status": "pending_ingest"}
 
 
@@ -572,6 +584,8 @@ async def upstream_search(request: Request, q: str = Query(min_length=2, max_len
     audible = AudibleProvider(regions=cfg.audible_regions_list or ["us"], transport=request.app.state.transport)
     try:
         hits = await audible.search(keywords=q, author=author, page_size=20)
+    except (ProviderError, httpx.HTTPError) as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Audible search failed; try again later") from exc
     finally:
         await audible.aclose()
     asins = [h.asin for h in hits if h.asin]

@@ -14,6 +14,7 @@ With neither configured, every mutation is refused rather than silently allowed.
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import time
@@ -29,6 +30,7 @@ from backend.config import Settings
 logger = logging.getLogger(__name__)
 
 JWKS_TTL_SECONDS = 3600
+JWKS_MIN_REFETCH_SECONDS = 60  # an unknown key id refetches at most once a minute
 WRITE_SECRET_HEADER = "X-Api-Write-Secret"
 CF_JWT_HEADER = "Cf-Access-Jwt-Assertion"
 
@@ -40,13 +42,15 @@ class Actor:
 
 
 class JWKSCache:
-    """Caches the Access signing keys; refetches on expiry or on an unknown key id."""
+    """Caches the Access signing keys; refetches on expiry, or on an unknown key id (key rotation)
+    at most once a minute."""
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.transport = transport
         self._keys: dict[str, Any] = {}
         self._fetched_at = 0.0
         self._team = ""
+        self._lock = asyncio.Lock()
 
     async def _refresh(self, team_domain: str) -> None:
         kwargs: dict[str, Any] = {"timeout": 10.0}
@@ -64,9 +68,13 @@ class JWKSCache:
         self._keys, self._fetched_at, self._team = keys, time.monotonic(), team_domain
 
     async def key_for(self, team_domain: str, kid: str) -> Any:
-        stale = time.monotonic() - self._fetched_at > JWKS_TTL_SECONDS or self._team != team_domain
-        if stale or kid not in self._keys:
-            await self._refresh(team_domain)
+        async with self._lock:  # one fetch at a time; waiting requests reuse its result
+            age = time.monotonic() - self._fetched_at
+            stale = age > JWKS_TTL_SECONDS or self._team != team_domain
+            # A made-up kid must not turn every request into a fetch from Cloudflare.
+            unknown = kid not in self._keys and age > JWKS_MIN_REFETCH_SECONDS
+            if stale or unknown:
+                await self._refresh(team_domain)
         if kid not in self._keys:
             raise jwt.InvalidKeyError("unknown signing key")
         return self._keys[kid]

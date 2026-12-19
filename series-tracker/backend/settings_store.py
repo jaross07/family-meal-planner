@@ -39,6 +39,45 @@ SETTING_KEYS: dict[str, SettingKey] = {
     )
 }
 
+_CRON_DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def _cron_weekdays(field: str) -> str:
+    """Standard cron weekday numbers (0 or 7 = Sunday) as names.
+
+    APScheduler numbers weekdays from Monday (0 = Monday), so ``0 8 * * 0`` would otherwise run on
+    Mondays. Names mean the same in both. Ranges become lists, so ``0-6`` stays every day.
+    """
+    out: list[str] = []
+    for part in field.split(","):
+        if not any(ch.isdigit() for ch in part):
+            out.append(part)
+            continue
+        if "/" in part:
+            raise ValueError("use day names, not numbered steps, in the weekday field")
+        if "-" in part:
+            start, end = part.split("-", 1)
+            if not (start.isdigit() and end.isdigit()) or not (int(start) <= int(end) <= 7):
+                raise ValueError(f"bad weekday range {part!r}")
+            out.extend(_CRON_DAYS[n] for n in range(int(start), int(end) + 1))
+            continue
+        if not part.isdigit() or int(part) > 7:
+            raise ValueError(f"bad weekday {part!r}")
+        out.append(_CRON_DAYS[int(part)])
+    return ",".join(dict.fromkeys(out))
+
+
+def cron_trigger(expr: str, timezone: Any = None) -> Any:
+    """``CronTrigger`` for a standard 5-field cron line, with cron's weekday numbering."""
+    from apscheduler.triggers.cron import CronTrigger
+
+    fields = (expr or "").split()
+    if len(fields) != 5:
+        raise ValueError(f"expected 5 fields, got {len(fields)}")
+    fields[4] = _cron_weekdays(fields[4])
+    return CronTrigger.from_crontab(" ".join(fields), timezone=timezone)
+
+
 _QUIET_RE = re.compile(r"^\s*$|^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -53,10 +92,8 @@ def validate_setting(key: str, value: str) -> str:
         if not _QUIET_RE.match(value):
             raise ValueError("QUIET_HOURS must look like 22:00-07:00, or be empty")
     elif key == "DIGEST_CRON":
-        from apscheduler.triggers.cron import CronTrigger
-
         try:
-            CronTrigger.from_crontab(value)
+            cron_trigger(value)
         except ValueError as exc:
             raise ValueError(f"DIGEST_CRON is not a valid cron expression: {exc}") from exc
     elif key == "WEBHOOK_URL":
@@ -104,6 +141,14 @@ async def save_setting(conn: aiosqlite.Connection, cfg: Settings, key: str, valu
     )
 
 
+async def clear_setting(conn: aiosqlite.Connection, key: str) -> bool:
+    """Drop the UI value so the .env value applies again. False when nothing was stored."""
+    cursor = await conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+    removed = cursor.rowcount == 1
+    await cursor.close()
+    return removed
+
+
 async def settings_metadata(conn: aiosqlite.Connection, cfg: Settings) -> list[dict[str, Any]]:
     cursor = await conn.execute("SELECT key, updated_at, last_verified_at FROM app_settings")
     rows = {r["key"]: r for r in await cursor.fetchall()}
@@ -113,11 +158,12 @@ async def settings_metadata(conn: aiosqlite.Connection, cfg: Settings) -> list[d
     for spec in SETTING_KEYS.values():
         env_value = getattr(cfg, spec.key, "") or ""
         source = "db" if spec.key in stored else ("env" if env_value else "none")
+        effective = stored[spec.key] if spec.key in stored else env_value
         item: dict[str, Any] = {
             "key": spec.key,
             "description": spec.description,
             "secret": spec.secret,
-            "configured": source != "none",
+            "configured": bool(effective),  # a blank saved in the UI switches the feature off
             "source": source,
             "updated_at": rows[spec.key]["updated_at"] if spec.key in rows else None,
             "last_verified_at": rows[spec.key]["last_verified_at"] if spec.key in rows else None,
