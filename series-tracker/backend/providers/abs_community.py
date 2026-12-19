@@ -1,7 +1,9 @@
 """ABS community custom metadata providers (secondary tier).
 
 These implement Audiobookshelf's custom metadata provider contract:
-``GET {base}/search?query=<title>&author=<author>`` -> ``{"matches": [ {...}, ... ]}``.
+``GET {base}/search?title=<title>&author=<author>`` -> ``{"matches": [ {...}, ... ]}``.
+The hosted abs-agg service (provider.vito0912.de) needs ``Authorization: abs``; ABS itself sends
+``query`` while abs-agg documents ``title``, so both are sent.
 
 Hosts are small community services, so every request uses a 5 second timeout and a circuit
 breaker that opens after 3 errors in one pass (call :meth:`start_pass` at the top of a pass).
@@ -9,6 +11,7 @@ breaker that opens after 3 errors in one pass (call :meth:`start_pass` at the to
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,12 +37,13 @@ CIRCUIT_THRESHOLD = 3
 class CommunitySource:
     key: str  # graphicaudio, soundbooththeater, podium, audiosilo
     base_url: str
+    authorization: str | None = None  # value of the Authorization header ("abs" for abs-agg)
 
 
 DEFAULT_SOURCES: tuple[CommunitySource, ...] = (
-    CommunitySource("soundbooththeater", "https://provider.vito0912.de/soundbooththeater"),
-    CommunitySource("podium", "https://provider.vito0912.de/podium"),
-    CommunitySource("graphicaudio", "https://provider.vito0912.de/graphicaudio"),
+    CommunitySource("soundbooththeater", "https://provider.vito0912.de/soundbooththeater", "abs"),
+    CommunitySource("podium", "https://provider.vito0912.de/podium", "abs"),
+    CommunitySource("graphicaudio", "https://provider.vito0912.de/graphicaudio", "abs"),
     CommunitySource("audiosilo", "https://meta.audiosilo.app/abs"),
 )
 
@@ -71,11 +75,12 @@ class ABSCommunityProvider(BaseProvider):
         breaker = self.breakers[source.key]
         if breaker.is_open:
             raise CircuitOpenError(self.name, f"circuit open for {source.key}")
-        params = {"query": query}
+        params = {"title": query, "query": query}
         if author:
             params["author"] = author
+        headers = {"Authorization": source.authorization} if source.authorization else None
         try:
-            payload = await self.get_json(f"{source.base_url}/search", params=params)
+            payload = await self.get_json(f"{source.base_url}/search", params=params, headers=headers)
             matches = require(self.name, payload, "matches", list)
         except ProviderError:
             breaker.record_failure()
@@ -95,6 +100,7 @@ class ABSCommunityProvider(BaseProvider):
     async def health_check(self) -> HealthResult:
         """Healthy when every source answers; degraded when some do; broken when none do."""
         self.retries_performed = 0
+        started = time.perf_counter()
         per_source: dict[str, str] = {}
         schema_ok = True
         last_status: int | None = None
@@ -119,7 +125,8 @@ class ABSCommunityProvider(BaseProvider):
         failures = {k: v for k, v in per_source.items() if v != "ok"}
         message = "; ".join(f"{k}: {v}" for k, v in failures.items()) or None
         self.start_pass()  # a health probe must not leave breakers open for the next catalog pass
-        return HealthResult(self.name, status, last_status, schema_ok, message, None, {"sources": per_source})
+        latency = round((time.perf_counter() - started) * 1000, 1)
+        return HealthResult(self.name, status, last_status, schema_ok, message, latency, {"sources": per_source})
 
 
 def parse_match(match: dict[str, Any], source_key: str) -> ProviderBook:

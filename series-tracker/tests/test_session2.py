@@ -290,6 +290,12 @@ def test_parse_price_and_plus_edge_cases() -> None:
                              "lowest_price": {"base": 14.0, "type": "member"}}}
     assert parse_price(member_only) == (20.0, None, "GBP")
     assert parse_price({}) == (None, None, None)
+    # Live shape from 2026-12-19: float32 noise, lowest_price type "list" when not on sale.
+    live = {"price": {"credit_price": 1.0,
+                      "list_price": {"base": 25.219999313354492, "currency_code": "USD", "type": "list"},
+                      "lowest_price": {"base": 25.219999313354492, "currency_code": "USD", "type": "list"}}}
+    assert parse_price(live) == (25.22, None, "USD")
+    assert parse_plus({"plans": [{"plan_name": "AccessViaMusic"}]}) is False
     assert parse_plus({"plans": [{"plan_name": "Radio"}]}) is False
     assert parse_plus({"plans": [{"plan_name": "AYCE Romance"}]}) is True
     assert parse_plus({}) is None
@@ -441,11 +447,13 @@ async def test_apple_search_groups_by_collection_id() -> None:
 async def test_community_circuit_breaker_and_dramatized_source() -> None:
     calls = {"bad": 0}
     sources = (
-        CommunitySource("graphicaudio", "https://provider.vito0912.de/graphicaudio"),
-        CommunitySource("podium", "https://provider.vito0912.de/podium"),
+        CommunitySource("graphicaudio", "https://provider.vito0912.de/graphicaudio", "abs"),
+        CommunitySource("podium", "https://provider.vito0912.de/podium", "abs"),
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "abs"
+        assert request.url.params["title"] == request.url.params["query"]
         if "podium" in request.url.path:
             calls["bad"] += 1
             return _json({}, 500)
@@ -606,6 +614,11 @@ async def test_schema_drift_during_health_run_marks_schema_invalid(tmp_path: Pat
             return _json({"asin": "B08G9PRS1K"})  # title/authors/releaseDate gone
         return _healthy_handler(request)
 
+    preview = await run_health_checks(
+        settings=cfg, transport=httpx.MockTransport(handler), provider_kwargs={"rate_limiter": None}, persist=False
+    )
+    assert not cfg.db_path.exists()  # --no-db path writes nothing
+    assert all(r.latency_ms is not None for r in preview)
     results = await run_health_checks(settings=cfg, transport=httpx.MockTransport(handler), provider_kwargs={"rate_limiter": None})
     by_name = {r.provider_name: r for r in results}
     assert by_name["audnexus"].status == "broken" and by_name["audnexus"].schema_valid is False

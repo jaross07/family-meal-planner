@@ -15,11 +15,11 @@ import sys
 from typing import Any
 
 from backend.config import get_settings
-from backend.health import ABSHealthProvider, run_health_checks
-from backend.providers import build_providers
+from backend.health import run_health_checks
 from backend.providers.audible import (
     DEAL_GROUP_CANDIDATES,
     HEALTH_PROBE_ASIN,
+    PLUS_SEARCH_PLAN,
     AudibleProvider,
     parse_plus,
     parse_price,
@@ -38,13 +38,7 @@ def _print_results(results: list[HealthResult]) -> None:
 
 
 async def probe_only() -> list[HealthResult]:
-    cfg = get_settings()
-    providers = {"abs": ABSHealthProvider(cfg), **build_providers(cfg)}
-    try:
-        return list(await asyncio.gather(*(p.health_check() for p in providers.values())))
-    finally:
-        for p in providers.values():
-            await p.aclose()
+    return await run_health_checks(persist=False)
 
 
 async def check_audible_groups(asin: str) -> int:
@@ -81,14 +75,23 @@ async def check_audible_groups(asin: str) -> int:
                     names = [p.get("plan_name") for p in product["plans"] if isinstance(p, dict)]
                     print(f"    plan_names -> {names}")
                     print(f"    parsed     -> audible_plus = {parse_plus(product)}")
+        region = audible.regions[0]
+        print(f"\n== Plus catalog sample ({region}, plan={PLUS_SEARCH_PLAN}) ==")
+        payload = await audible.get_json(
+            f"{audible.base_url(region)}/products",
+            params={"plan": PLUS_SEARCH_PLAN, "num_results": 5, "response_groups": "product_attrs,product_plans"},
+        )
+        for product in payload.get("products") or []:
+            names = [p.get("plan_name") for p in product.get("plans") or [] if isinstance(p, dict)]
+            print(f"  {product.get('asin')}  {str(product.get('title'))[:40]:<40}  plus={parse_plus(product)}  plans={names}")
     except ProviderError as exc:
         print(f"Audible unreachable: {exc}")
         exit_code = 1
     finally:
         await audible.aclose()
     print(
-        "\nIf 'price' and 'product_plans' both show data above, set DEAL_GROUPS_VERIFIED_ON in "
-        "backend/providers/audible.py to today's date."
+        "\nEvery Plus sample row should read plus=True. If any reads False, send the plan names "
+        "so PLUS_PLAN_MARKERS in backend/providers/audible.py can be updated."
     )
     return exit_code
 

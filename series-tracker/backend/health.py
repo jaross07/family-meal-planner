@@ -125,11 +125,16 @@ async def run_health_checks(
     transport: httpx.AsyncBaseTransport | None = None,
     include_abs: bool = True,
     provider_kwargs: dict[str, Any] | None = None,
+    persist: bool = True,
 ) -> list[HealthResult]:
-    """Probe ABS and every metadata provider concurrently, then persist the results."""
+    """Probe ABS and every metadata provider concurrently, then persist the results.
+
+    With ``persist=False`` nothing is written (used by ``verify_s2 --no-db``).
+    """
     cfg = settings or get_settings()
     target = db_path or cfg.db_path
-    await init_db(target)
+    if persist:
+        await init_db(target)
 
     providers: dict[str, BaseProvider] = dict(build_providers(cfg, transport=transport, **(provider_kwargs or {})))
     if include_abs:
@@ -151,6 +156,8 @@ async def run_health_checks(
         for provider in providers.values():
             await provider.aclose()
 
+    if not persist:
+        return results
     async with open_db(target) as conn:
         async with get_write_lock():
             for result in results:

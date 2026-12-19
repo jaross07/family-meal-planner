@@ -57,21 +57,30 @@ SEARCH_RESPONSE_GROUPS: tuple[str, ...] = tuple(g for g in BASE_RESPONSE_GROUPS 
 # Price / plan groups for Wanted + Upcoming books (PLAN_V3 Step B.2).
 # "price", "product_plans" and "product_plan_details" are the documented groups for
 # GET /1.0/catalog/products/{asin}. Their payload shape (price.list_price / price.lowest_price,
-# plans[].plan_name) still has to be confirmed live: run
-# `python -m backend.verify_s2 --audible-groups` and set DEAL_GROUPS_VERIFIED_ON.
+# plans[].plan_name) was confirmed live on 2026-12-19 from the OCI VM:
+#   * price -> {"list_price": {"base", "currency_code", "type": "list"}, "lowest_price": {...}};
+#     with no discount lowest_price equals list_price and has type "list".
+#   * product_plans -> plans[].plan_name (e.g. "AccessViaMusic"); "plans" is rejected with 400.
+#   * The UK storefront accepts both groups but returns no price/plans unauthenticated, so deal
+#     data only comes from the US store.
+# Plus plan_name markers are still unconfirmed against a Plus title:
+# `python -m backend.verify_s2 --audible-groups` also prints a sample of Plus-catalog titles.
 PRICE_RESPONSE_GROUP = "price"
 PLAN_RESPONSE_GROUP = "product_plans"
 DEAL_RESPONSE_GROUPS: tuple[str, ...] = (PRICE_RESPONSE_GROUP, PLAN_RESPONSE_GROUP)
-DEAL_GROUPS_VERIFIED_ON: str | None = None  # ISO date of the last successful live verification
+DEAL_GROUPS_VERIFIED_ON: str | None = "2026-12-19"  # last successful live verification
+PLUS_MARKERS_VERIFIED_ON: str | None = None
 
-# Candidates probed by verify_s2 when the names above stop returning data.
+# Candidates probed by verify_s2 when the names above stop returning data
+# ("plans" was rejected with HTTP 400 on 2026-12-19, so it is no longer probed).
 DEAL_GROUP_CANDIDATES: tuple[str, ...] = (
     "price",
     "product_plans",
     "product_plan_details",
-    "plans",
     "customer_rights",
 )
+# Search filter for Plus-catalog titles, used to sample real Plus plan names.
+PLUS_SEARCH_PLAN = "AllYouCanEat"
 
 # plan_name substrings that mean "included with Audible Plus" (internally codenamed Minerva/AYCE).
 PLUS_PLAN_MARKERS: tuple[str, ...] = ("minerva", "ayce", "plus")
@@ -363,7 +372,9 @@ def parse_price(product: dict[str, Any]) -> tuple[float | None, float | None, st
         and (lowest.get("type") or "").lower() not in ("member",)
     ):
         sale = float(low_base)
-    return (float(base) if isinstance(base, (int, float)) else None), sale, currency
+    # The API returns float32 noise (25.219999313354492); prices are cents.
+    list_value = round(float(base), 2) if isinstance(base, (int, float)) else None
+    return list_value, (round(sale, 2) if sale is not None else None), currency
 
 
 def parse_plus(product: dict[str, Any]) -> bool | None:
