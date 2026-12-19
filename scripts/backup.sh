@@ -9,7 +9,7 @@
 #   SHA256SUMS              checksums of everything above
 #
 # Then, when OFFSITE_DEST is set, copies the folder off the VM with rclone
-# (Google Drive in practice), checks the copy against the local files, and
+# (Cloudflare R2 in practice), checks the copy against the local files, and
 # prunes remote folders older than OFFSITE_RETENTION_DAYS.
 # Restore with scripts/restore.sh; see docs/BACKUP.md.
 #
@@ -21,7 +21,7 @@ COMPOSE_DIR="${COMPOSE_DIR:-$HOME/family-meal-planner}"
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-14}"
 MEALIE_VOLUME="${MEALIE_VOLUME:-family-meal-planner_mealie-data}"
-OFFSITE_DEST="${OFFSITE_DEST:-}"                  # rclone path, e.g. gdrive:Backups/family-meal-planner
+OFFSITE_DEST="${OFFSITE_DEST:-}"                  # rclone path, e.g. r2:fmp-backups/family-meal-planner
 OFFSITE_RETENTION_DAYS="${OFFSITE_RETENTION_DAYS:-30}"
 OFFSITE_CHECK="${OFFSITE_CHECK:-check}"           # use cryptcheck if OFFSITE_DEST is an rclone crypt remote
 HEALTHCHECK_URL="${HEALTHCHECK_URL:-}"            # optional healthchecks.io-style ping URL
