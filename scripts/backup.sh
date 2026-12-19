@@ -5,7 +5,6 @@
 #   mealie-db.sql.gz        pg_dump of Mealie's Postgres
 #   planner-db.sql.gz       pg_dump of the planner's Postgres (when running)
 #   mealie-data.tar.gz      the mealie-data volume (images, assets)
-#   chaptarr-config.tar.gz  ./chaptarr/config, logs excluded (when present)
 #   tracker-*.db            newest series-tracker snapshot (when present)
 #   SHA256SUMS              checksums of everything above
 #
@@ -85,14 +84,6 @@ docker run --rm \
   -v "$MEALIE_VOLUME":/data:ro \
   -v "$WORK":/backup \
   alpine tar czf /backup/mealie-data.tar.gz -C /data .
-
-if [ -d "$COMPOSE_DIR/chaptarr/config" ]; then
-  log "archiving chaptarr config"
-  docker run --rm \
-    -v "$COMPOSE_DIR/chaptarr/config":/data:ro \
-    -v "$WORK":/backup \
-    alpine tar czf /backup/chaptarr-config.tar.gz --exclude=./logs -C /data .
-fi
 
 # series-tracker writes its own consistent snapshots; never copy the live db.
 TRACKER_SNAP="$(ls -1t "$COMPOSE_DIR"/series-tracker/data/backups/tracker-*.db 2>/dev/null | head -n 1 || true)"

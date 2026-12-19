@@ -10,7 +10,6 @@ to prove it restores. Nothing in the drill touches live data.
 | Mealie Postgres | `mealie-db.sql.gz` |
 | Planner Postgres | `planner-db.sql.gz` |
 | Mealie data volume (recipe images, assets) | `mealie-data.tar.gz` |
-| Chaptarr config, without logs | `chaptarr-config.tar.gz` |
 | Newest series-tracker snapshot, once that service exists | `tracker-YYYYMMDD.db` |
 | Checksums of the above | `SHA256SUMS` |
 
@@ -116,8 +115,8 @@ set -a; . /etc/default/fmp-backup; set +a
 ./scripts/restore.sh 2026-12-18 mealie-db mealie-data   # only some parts
 ```
 
-Parts: `mealie-db`, `planner-db`, `mealie-data`, `chaptarr-config`, `tracker`.
-For each part it stops the app that uses it (mealie, planner, chaptarr,
+Parts: `mealie-db`, `planner-db`, `mealie-data`, `tracker`.
+For each part it stops the app that uses it (mealie, planner,
 series-tracker), drops and recreates the database or empties the volume or
 folder, loads the backup, and starts the apps again, even if a step failed.
 
@@ -153,7 +152,7 @@ any role can load them.
 
 On 2026-12-19, in a scratch copy of the compose stack (same service and
 volume names, Postgres 16), with a local folder standing in for Drive:
-backup wrote all six files and copied and verified them; Drive-side pruning
+backup wrote every file and copied and verified them; Drive-side pruning
 removed only date folders past 30 days; a backup with mealie-db stopped
 failed loudly, pinged `/fail`, and shipped nothing; the drill restored both
 dumps and checked the archives and the tracker snapshot; a live restore

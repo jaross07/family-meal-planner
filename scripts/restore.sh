@@ -6,7 +6,7 @@
 #   restore.sh [--yes] DATE [PART...]  restore into the live stack
 #
 # DATE is a folder name such as 2026-12-18; --drill defaults to the newest.
-# PART is any of: mealie-db planner-db mealie-data chaptarr-config tracker
+# PART is any of: mealie-db planner-db mealie-data tracker
 # (default: every part present in the backup).
 # When $BACKUP_DIR/DATE is missing and OFFSITE_DEST is set, the folder is
 # fetched from off-site first.
@@ -63,12 +63,12 @@ TRACKER_FILE="$(cd "$SRC" && ls -1 tracker-*.db 2>/dev/null | head -n 1 || true)
 has() { # part -> is it in this backup?
   case "$1" in
     tracker) [ -n "$TRACKER_FILE" ] ;;
-    mealie-data|chaptarr-config) [ -f "$SRC/$1.tar.gz" ] ;;
+    mealie-data) [ -f "$SRC/$1.tar.gz" ] ;;
     *) [ -f "$SRC/$1.sql.gz" ] ;;
   esac
 }
 
-ALL_PARTS=(mealie-db planner-db mealie-data chaptarr-config tracker)
+ALL_PARTS=(mealie-db planner-db mealie-data tracker)
 if [ $# -gt 0 ]; then PARTS=("$@"); else PARTS=(); for p in "${ALL_PARTS[@]}"; do has "$p" && PARTS+=("$p"); done; fi
 for p in "${PARTS[@]}"; do
   [[ " ${ALL_PARTS[*]} " == *" $p "* ]] || die "unknown part $p"
@@ -109,7 +109,7 @@ if [ "$DRILL" = 1 ]; then
     case "$p" in
       mealie-db) drill_db mealie-db mealie ;;
       planner-db) drill_db planner-db planner ;;
-      mealie-data|chaptarr-config)
+      mealie-data)
         n="$(tar tzf "$SRC/$p.tar.gz" | wc -l)"
         log "drill: $p OK ($n entries)" ;;
       tracker)
@@ -173,11 +173,6 @@ for p in "${PARTS[@]}"; do
       stop mealie
       log "replacing volume $MEALIE_VOLUME"
       replace_dir_from_tar "$MEALIE_VOLUME" mealie-data.tar.gz ;;
-    chaptarr-config)
-      stop chaptarr
-      mkdir -p "$COMPOSE_DIR/chaptarr/config"
-      log "replacing chaptarr/config"
-      replace_dir_from_tar "$COMPOSE_DIR/chaptarr/config" chaptarr-config.tar.gz ;;
     tracker)
       stop series-tracker
       mkdir -p "$COMPOSE_DIR/series-tracker/data"
