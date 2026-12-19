@@ -83,7 +83,7 @@ async def test_validation_set(tmp_path: Path) -> None:
         assert owned, f"{key}: owned book lost"
         # The seeded owned book must have been matched, not duplicated.
         assert sum(1 for b in books if parse_sequence(b["sequence"])[0] == 1.0 and b["edition_type"] == "standard"
-                   and not b["is_omnibus"]) <= 1 or key == "mistborn"
+                   and not b["is_omnibus"]) <= 1, f"{key}: duplicate #1"
 
     mistborn = await _q(db, "SELECT ownership_status FROM books WHERE series_id = ? AND sequence_num IN (1, 2, 3) "
                             "AND is_omnibus = 0 AND edition_type = 'standard'", (ids["mistborn"],))

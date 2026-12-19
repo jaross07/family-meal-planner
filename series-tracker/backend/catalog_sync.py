@@ -257,10 +257,15 @@ async def fetch_series_books(
 
     allowed = cfg.allowed_languages_list
     kept = [(b, seq) for b, seq in fetched if passes_guardrails(b, allowed) and not is_non_book(b)]
-    # A numbered series' unnumbered entries are companions and collections ("Memory's Legion",
-    # "Arcanum Unbounded" under Mistborn), not volumes the family is missing.
+    # A numbered series' released unnumbered entries are companions and collections ("Memory's
+    # Legion", "Arcanum Unbounded" under Mistborn), not volumes the family is missing. Unreleased
+    # ones stay: Audible often lists a new announcement before it gives it a number.
     if any(parse_sequence(seq)[0] is not None for _, seq in kept):
-        kept = [(b, seq) for b, seq in kept if parse_sequence(seq)[0] is not None]
+        cutoff = today.isoformat()
+        kept = [
+            (b, seq) for b, seq in kept
+            if parse_sequence(seq)[0] is not None or (b.release_date and str(b.release_date)[:10] > cutoff)
+        ]
     return kept, id_updates
 
 
@@ -329,8 +334,9 @@ async def sync_one_series(
         edition_preference=series_row["edition_preference"],
         first_sync=series_row["last_synced_at"] is None,
     )
+    ctx.listing_asins = {b.asin for b, _ in fetched if b.asin}
     async with get_write_lock():
-        ctx.bump("duplicates_folded", await reconcile_owned_duplicates(conn, info))
+        ctx.bump("duplicates_folded", await reconcile_owned_duplicates(conn, info, ctx.listing_asins))
         for book, seq in fetched:
             result = await upsert_upstream_book(conn, info, book, seq, ctx)
             if book.cover_url and result.action != "merged":

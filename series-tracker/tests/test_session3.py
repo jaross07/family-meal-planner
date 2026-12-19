@@ -686,8 +686,9 @@ async def test_tba_placeholder_never_unreleases_a_book(tmp_path: Path) -> None:
     assert got[ids["Owned"]]["release_date"] is None  # "Sabotage": owned books never take a placeholder
 
 
-async def test_omnibus_numbered_like_a_volume_goes_to_review(tmp_path: Path) -> None:
-    """Audible numbers the first Covenant omnibus "2"; its subtitle lists the volumes."""
+async def test_different_title_at_an_owned_number_goes_to_review(tmp_path: Path) -> None:
+    """A different title at a number the family owns (a retitled re-release, or an omnibus numbered
+    like a volume) goes to Needs review; a contents-list subtitle never matches a volume."""
     cfg = settings(tmp_path)
     ids = await seed(cfg.db_path, "Stephen R. Donaldson", "Thomas Covenant", [
         {"title": "Lord Foul's Bane", "sequence": "1", "asin": "C1"},
@@ -725,3 +726,139 @@ def test_series_ref_choice_prefers_publication_order() -> None:
     assert _pick_series_ref(refs, "Riftwar Cycle") == "B0D"
     assert _pick_series_ref(list(reversed(refs)), "Riftwar Cycle") == "B0D"
     assert _pick_series_ref(refs, "The Empire Trilogy") == "B05"
+
+
+# -- full review fixes ----------------------------------------------------------------------------
+
+
+async def test_abs_sync_records_every_series_of_an_item(tmp_path: Path) -> None:
+    from backend.sync_abs import sync_abs_library
+
+    item = {"id": "li_daughter", "relPath": "Feist/Daughter", "addedAt": 1700000000000,
+            "media": {"metadata": {"title": "Daughter of the Empire", "authorName": "Raymond E. Feist", "asin": "OWN5"}}}
+
+    def member(series_id: str, name: str, seq: str) -> dict[str, Any]:
+        return {"id": series_id, "name": name, "books": [{"id": "li_daughter", "media": {"metadata": {
+            "title": "Daughter of the Empire", "authors": [{"id": "aut_feist", "name": "Raymond E. Feist"}],
+            "series": [{"id": "ser_empire", "name": "The Empire Trilogy", "sequence": "1"},
+                       {"id": "ser_pub", "name": "Riftwar Cycle [Publication Order]", "sequence": "5"}]}}}]}
+
+    series_payload = [member("ser_empire", "The Empire Trilogy", "1"),
+                      member("ser_pub", "Riftwar Cycle [Publication Order]", "5")]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/items"):
+            return _json({"results": [item], "total": 1, "limit": 500, "page": 0})
+        if path.endswith("/series"):
+            return _json({"results": series_payload, "total": 2, "limit": 500, "page": 0})
+        if path.endswith("/api/me"):
+            return _json({"id": "usr", "username": "Ross", "mediaProgress": []})
+        if path.endswith("/api/me/items-in-progress"):
+            return _json({"libraryItems": []})
+        return _json({}, 404)
+
+    from cryptography.fernet import Fernet
+
+    db = tmp_path / "abs.db"
+    cfg = Settings(_env_file=None, ABS_URL="https://abs.local", ABS_API_TOKEN="tok", ABS_LIBRARY_ID="lib",
+                   SETTINGS_ENCRYPTION_KEY=Fernet.generate_key().decode(), SQLITE_DB_PATH=str(db))
+    await sync_abs_library(db_path=db, settings=cfg, transport=httpx.MockTransport(handler))
+    members = await rows(db, "SELECT s.title, bs.sequence_num, bs.is_primary, bs.source FROM book_series bs "
+                             "JOIN series s ON s.id = bs.series_id ORDER BY bs.is_primary DESC")
+    assert [(m["title"], m["sequence_num"], m["is_primary"]) for m in members] == [
+        ("The Empire Trilogy", 1.0, 1), ("Riftwar Cycle [Publication Order]", 5.0, 0)]
+    # A rerun rebuilds the secondary memberships instead of piling them up.
+    await sync_abs_library(db_path=db, settings=cfg, transport=httpx.MockTransport(handler))
+    assert len(await rows(db, "SELECT * FROM book_series")) == 2
+
+
+async def test_repeated_title_in_listing_is_not_a_cross_series_match(tmp_path: Path) -> None:
+    """Cultivating Chaos #1 and #2 are both titled "Cultivating Chaos"; #1 is shelved elsewhere.
+    Listings are normally processed in order (so #1 links first); this checks #2 on its own."""
+    from backend.matcher import MatchContext, SeriesInfo, upsert_upstream_book
+    from backend.providers.models import ProviderBook
+
+    cfg = settings(tmp_path)
+    ids = await seed(cfg.db_path, "William D. Arand", "Cultivating Chaos Books", [
+        {"title": "Cultivating Chaos", "sequence": "1", "asin": "CC1"}])
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("INSERT INTO series (id, title, normalized_title, author_id) "
+                           "VALUES ('cc', 'Cultivating Chaos', 'cultivating chaos', ?)", (ids["author"],))
+        info = SeriesInfo("cc", "Cultivating Chaos", ids["author"], "full_series", "standard", False)
+        ctx = MatchContext(today=TODAY, listing_asins={"CC1", "CC2"})
+        result = await upsert_upstream_book(
+            conn, info, ProviderBook(source_provider="audible", title="Cultivating Chaos", asin="CC2"), "2", ctx)
+        await conn.commit()
+    assert result.action == "inserted"
+    missing = await rows(cfg.db_path, "SELECT asin, sequence FROM v_missing_books")
+    assert [(m["asin"], m["sequence"]) for m in missing] == [("CC2", "2")]
+
+
+async def test_folded_duplicate_alerts_are_never_delivered(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    ids = await _riftwar_db(cfg)
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute(
+            """INSERT INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num, asin,
+                   source_provider, ownership_status) VALUES ('dup', ?, ?, 'Daughter of the Empire',
+                   'daughter of the empire', '5', 5.0, 'R5', 'audible', 'missing')""", (ids["rift"], ids["author"]))
+        await conn.execute(
+            """INSERT INTO notifications_log (id, book_id, series_id, event_type, dedupe_key, delivery_status, payload)
+               VALUES ('n1', 'dup', ?, 'new_announcement', 'new:dup', 'queued', '{}')""", (ids["rift"],))
+        await conn.commit()
+    await sync_catalog(settings=cfg, transport=router(riftwar_catalogue()), provider_kwargs=NO_LIMIT, today=TODAY,
+                       series_ids=[ids["rift"]], fetch_covers=False)
+    note = (await rows(cfg.db_path, "SELECT * FROM notifications_log WHERE id = 'n1'"))[0]
+    assert note["delivery_status"] == "suppressed" and note["book_id"] == ids["Daughter of the Empire"]
+    # Search finds the book under every series it is in.
+    hits = await rows(cfg.db_path, "SELECT entity_id FROM search_fts WHERE search_fts MATCH 'riftwar' "
+                                   "AND entity_type = 'book'")
+    assert ids["Daughter of the Empire"] in {h["entity_id"] for h in hits}
+
+
+def test_strict_titles_must_carry_the_same_numbers() -> None:
+    from backend.matcher import strict_title_ratio, title_numbers
+
+    assert strict_title_ratio("Cradle Book 4", "Cradle Book 3") == 0.0
+    assert strict_title_ratio("Mother of Learning Arc 2", "Mother of Learning Arc 1") == 0.0
+    assert strict_title_ratio("Threads of Destiny: Volume 2", "Threads of Destiny: Volume 1") == 0.0
+    assert strict_title_ratio("Cultivating Chaos 3", "Cultivating Chaos") == 0.0
+    assert strict_title_ratio("Magician's End Part 3", "Magician's End") == 0.0
+    assert title_numbers("Completionist Chronicles Series # 1, Ritualist") == frozenset()
+    assert strict_title_ratio("Daughter of the Empire", "Daughter of the Empire (Unabridged)") >= 0.9
+
+
+async def test_cross_series_never_merges_a_different_number(tmp_path: Path) -> None:
+    """Owned "Cradle Book 3" shelved elsewhere must not absorb Audible's "Cradle Book 4"."""
+    cfg = settings(tmp_path)
+    ids = await seed(cfg.db_path, "Will Wight", "Cradle Shelf", [{"title": "Cradle Book 3", "sequence": "1", "asin": "OWN3"}])
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("INSERT INTO series (id, title, normalized_title, author_id, audible_series_asin) "
+                           "VALUES ('cr', 'Cradle', 'cradle', ?, 'CRS')", (ids["author"],))
+        await conn.commit()
+    fake = FakeAudible()
+    kw = dict(series_asin="CRS", series_title="Cradle", author="Will Wight", publisher="Hidden Gnome")
+    fake.add(product("CR4", "Cradle Book 4", "4", **kw))
+    fake.series["CRS"] = ("Cradle", ["CR4"])
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY,
+                       series_ids=["cr"], fetch_covers=False)
+    owned = (await rows(cfg.db_path, "SELECT * FROM books WHERE id = ?", (ids["Cradle Book 3"],)))[0]
+    assert owned["asin"] == "OWN3" and owned["alt_asins_json"] is None
+    assert [r["asin"] for r in await rows(cfg.db_path, "SELECT asin FROM v_missing_books")] == ["CR4"]
+
+
+async def test_unnumbered_announcement_is_kept(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"}])
+    fake = dcc_catalogue()
+    fake.add(product("ANN", "Untitled Next Book", None, release="2027-06-01"))
+    fake.add(product("COLL", "The Dungeon Anarchist's Companion", None, release="2022-01-01"))
+    for asin in ("ANN", "COLL"):
+        fake.products[asin]["relationships"] = [{"asin": "SER", "relationship_to_product": "parent",
+                                                 "relationship_type": "series", "title": "Dungeon Crawler Carl"}]
+    fake.series["SER"][1].extend(["ANN", "COLL"])
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY, fetch_covers=False)
+    titles = {r["title"] for r in await rows(cfg.db_path, "SELECT title FROM books")}
+    assert "Untitled Next Book" in titles and "The Dungeon Anarchist's Companion" not in titles

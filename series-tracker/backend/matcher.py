@@ -143,12 +143,38 @@ def loose_title_ratio(a: str | None, b: str | None, a_subtitle: str | None = Non
     return best
 
 
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+}
+
+
+def title_numbers(title: str | None) -> frozenset[float]:
+    """Every number a title carries ("Cradle Book 4", "Volume Two", "Part III"), after dropping a
+    series-name prefix ("Completionist Chronicles Series # 1, Ritualist" carries none)."""
+    found: set[float] = set()
+    for token in normalize_text(strip_series_prefix(title or "")).split():
+        if re.fullmatch(r"\d+(\.\d+)?", token):
+            found.add(float(token))
+        elif token in _NUMBER_WORDS:
+            found.add(float(_NUMBER_WORDS[token]))
+        else:
+            roman = _roman_to_int(token)
+            if roman is not None:
+                found.add(float(roman))
+    return frozenset(found)
+
+
 def strict_title_ratio(a: str | None, b: str | None) -> float:
     """Title match with no series/position context (an owned book filed under another series).
 
     Full titles are compared, subtitle included, so "Magician: Apprentice" never matches
     "Magician: Master". Only when exactly one side has a subtitle are the main titles compared
-    too ("The Churn: An Expanse Novella" / "The Churn")."""
+    too ("The Churn: An Expanse Novella" / "The Churn"). Titles must carry the same numbers:
+    clean_title drops "Book 4" / "Arc 2", and without a position to compare, "Cradle Book 4"
+    would otherwise match an owned "Cradle Book 3"."""
+    if title_numbers(a) != title_numbers(b):
+        return 0.0
     score = _pair_ratio(clean_title(a, keep_subtitle=True), clean_title(b, keep_subtitle=True))
     if _has_subtitle(a) != _has_subtitle(b):
         score = max(score, _pair_ratio(clean_title(a), clean_title(b)))
@@ -189,6 +215,10 @@ class MatchContext:
     today: date
     suppress_all: bool = False  # whole database was empty at run start
     counts: dict[str, int] = field(default_factory=dict)
+    # ASINs in the upstream listing being matched (set per series by the catalog sync). An owned
+    # book whose own ASIN is listed is that listing entry, so it is never a cross-series match
+    # for a *different* entry with the same title ("Cultivating Chaos" #1 and #2).
+    listing_asins: set[str] = field(default_factory=set)
 
     def bump(self, key: str, n: int = 1) -> None:
         self.counts[key] = self.counts.get(key, 0) + n
@@ -340,6 +370,7 @@ async def find_match(
     seq_num: float | None,
     norm_title: str,
     is_omnibus: bool = False,
+    listing_asins: set[str] | None = None,
 ) -> tuple[aiosqlite.Row | None, str, float]:
     """Return (row, how, score). ``how`` is asin | hardcover | isbn | composite | fuzzy | review | none."""
     if book.asin:
@@ -347,8 +378,9 @@ async def find_match(
         if row is None:
             row = await _fetch_one(
                 conn,
-                "SELECT * FROM books WHERE alt_asins_json IS NOT NULL AND alt_asins_json LIKE ?",
-                (f'%"{book.asin}"%',),
+                "SELECT * FROM books WHERE alt_asins_json IS NOT NULL "
+                "AND EXISTS (SELECT 1 FROM json_each(books.alt_asins_json) WHERE json_each.value = ?)",
+                (book.asin,),
             )
         if row is not None:
             return row, "asin", 1.0
@@ -429,6 +461,9 @@ async def find_match(
     cross: aiosqlite.Row | None = None
     cross_score = 0.0
     for cand in others:
+        own_asins = {a for a in (cand["asin"], *_alt_asins(cand)) if a}
+        if listing_asins and own_asins & (listing_asins - {book.asin}):
+            continue
         score = strict_title_ratio(book.title, cand["title"])
         if score > cross_score:
             cross, cross_score = cand, score
@@ -438,9 +473,10 @@ async def find_match(
     if best is not None and best_score >= FUZZY_REVIEW:
         return best, "review", best_score
     if seq_num is not None:
-        # A different title at a numbered position the family already owns is usually an
-        # omnibus Audible numbers like a volume ("The Chronicles of Thomas Covenant the
-        # Unbeliever" is sequence "2") or a retitled edition: ask instead of listing it missing.
+        # A different title at a numbered position the family already owns is usually the same
+        # book under another title (a retitled re-release, or a listing whose title and subtitle
+        # are swapped) or an omnibus numbered like a volume. Listing it as missing would be wrong
+        # more often than not, so ask instead (Needs review).
         owned_slot = next((c for c in candidates if c["ownership_status"] in ("owned", "owned_via_omnibus")), None)
         if owned_slot is None and not is_omnibus:
             owned_slot = await _fetch_one(
@@ -468,7 +504,7 @@ async def upsert_upstream_book(
     """Merge one upstream title into ``books`` (see module docstring for the precedence)."""
     seq_num, is_omnibus, omni_start, omni_end = parse_sequence(seq_raw)
     norm_title = normalize_text(book.title) or "untitled"
-    row, how, score = await find_match(conn, series, book, seq_num, norm_title, is_omnibus)
+    row, how, score = await find_match(conn, series, book, seq_num, norm_title, is_omnibus, ctx.listing_asins)
 
     if row is not None and how not in ("review", "slot_conflict"):
         await _merge_into(conn, row, series, book, seq_raw, how, ctx)
@@ -535,7 +571,7 @@ async def _insert_book(
     except sqlite3.IntegrityError:
         # Same series/sequence/title as an existing row of another edition (or a review row):
         # keep both by making this normalized title distinct.
-        values[5] = f"{norm_title} {book.edition_type} {book.source_provider}"
+        values[5] = f"{norm_title} {book.edition_type} {book.source_provider} {book_id[:8]}"
         await conn.execute(sql, values)
     return book_id
 
@@ -759,7 +795,10 @@ async def rebuild_search_index(conn: aiosqlite.Connection) -> int:
     await conn.execute(
         """
         INSERT INTO search_fts (entity_type, entity_id, author_name, series_title, book_title, narrator, asin, isbn)
-        SELECT 'book', b.id, a.name, s.title, b.title,
+        SELECT 'book', b.id, a.name,
+               COALESCE((SELECT group_concat(s2.title, ' | ') FROM book_series bs JOIN series s2 ON s2.id = bs.series_id
+                         WHERE bs.book_id = b.id), s.title),
+               b.title,
                (SELECT group_concat(n.name, ' ') FROM book_narrators bn JOIN narrators n ON n.id = bn.narrator_id
                 WHERE bn.book_id = b.id),
                trim(COALESCE(b.asin, '') || ' ' || COALESCE(
@@ -778,7 +817,9 @@ async def rebuild_search_index(conn: aiosqlite.Connection) -> int:
     return int(row["n"]) if row else 0
 
 
-async def reconcile_owned_duplicates(conn: aiosqlite.Connection, series: SeriesInfo) -> int:
+async def reconcile_owned_duplicates(
+    conn: aiosqlite.Connection, series: SeriesInfo, listing_asins: set[str] | None = None
+) -> int:
     """Fold upstream 'missing' rows into an owned row for the same book.
 
     Two ways a duplicate appears: the ABS sync matches new library items only by ABS id, ASIN
@@ -823,6 +864,12 @@ async def reconcile_owned_duplicates(conn: aiosqlite.Connection, series: SeriesI
                 """,
                 (up["author_id"], up["edition_type"], up["is_omnibus"], up["id"], series.id),
             )
+            if listing_asins:
+                # Same guard as find_match: an owned book that is itself another listing entry.
+                elsewhere = [
+                    r for r in elsewhere
+                    if not ({a for a in (r["asin"], *_alt_asins(r)) if a} & (listing_asins - {up["asin"]}))
+                ]
             best = max(elsewhere, key=lambda r: strict_title_ratio(up["title"], r["title"]), default=None)
             if best is None or strict_title_ratio(up["title"], best["title"]) < FUZZY_CROSS_SERIES:
                 continue
@@ -835,7 +882,13 @@ async def _fold_into(conn: aiosqlite.Connection, up: aiosqlite.Row, owned: aiosq
     """Move an upstream duplicate's history, notifications, narrators and memberships onto the
     owned row, delete it, then copy over identifiers the owned row lacks."""
     await conn.execute("UPDATE release_date_history SET book_id = ? WHERE book_id = ?", (owned["id"], up["id"]))
-    await conn.execute("UPDATE notifications_log SET book_id = ? WHERE book_id = ?", (owned["id"], up["id"]))
+    # Alerts raised while the row looked missing ("new book", "date changed") are about a book the
+    # family owns: keep them for history but never deliver them.
+    await conn.execute(
+        "UPDATE notifications_log SET book_id = ?, delivery_status = CASE WHEN delivery_status = 'queued' "
+        "THEN 'suppressed' ELSE delivery_status END WHERE book_id = ?",
+        (owned["id"], up["id"]),
+    )
     await conn.execute(
         "INSERT OR IGNORE INTO book_narrators (book_id, narrator_id) SELECT ?, narrator_id FROM book_narrators WHERE book_id = ?",
         (owned["id"], up["id"]),

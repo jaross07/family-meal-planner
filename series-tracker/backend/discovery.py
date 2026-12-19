@@ -220,41 +220,50 @@ async def scan_followed_narrators(
                 watermark = (narrator["last_scanned_at"] or "")[:10] or None
                 first_scan = watermark is None
                 async with get_write_lock():
-                    for book in books:
-                        if not passes_guardrails(book, cfg.allowed_languages_list) or not book.asin:
-                            continue
-                        released = iso_date(book.release_date)
-                        if watermark and released and released <= watermark:
-                            continue  # only titles released or announced after the last scan
-                        result.books_seen += 1
-                        series_row = await _series_for(conn, book)
-                        if series_row is not None:
-                            info = SeriesInfo(series_row["id"], series_row["title"], series_row["author_id"],
-                                              series_row["tracking_mode"], series_row["edition_preference"],
-                                              series_row["last_synced_at"] is None)
-                            ref = next((r for r in book.series if r.provider_series_id == series_row["audible_series_asin"]), None)
-                            book_id = (await upsert_upstream_book(conn, info, book, ref.sequence if ref else None, ctx)).book_id
-                            result.linked_to_series += 1
-                        else:
-                            book_id = await upsert_standalone(conn, book, ctx)
-                            result.stored_standalone += 1
-                        if book_id is None:
-                            continue
-                        if await queue_event(
-                            conn,
-                            "narrator_new_release",
-                            {"narrator": narrator["name"], "title": book.title, "asin": book.asin,
-                             "release_date": released, "authors": book.authors},
-                            suppressed=first_scan,
-                            book_id=book_id,
-                            narrator_id=narrator["id"],
-                            asin=book.asin,
-                        ):
-                            result.events_queued += 0 if first_scan else 1
-                    await conn.execute(
-                        "UPDATE narrators SET last_scanned_at = ? WHERE id = ?", (_now(), narrator["id"])
-                    )
-                    await conn.commit()
+                    try:
+                        for book in books:
+                            if not passes_guardrails(book, cfg.allowed_languages_list) or not book.asin:
+                                continue
+                            released = iso_date(book.release_date)
+                            if watermark and released and released <= watermark:
+                                continue  # only titles released or announced after the last scan
+                            result.books_seen += 1
+                            series_row = await _series_for(conn, book)
+                            if series_row is not None:
+                                info = SeriesInfo(series_row["id"], series_row["title"], series_row["author_id"],
+                                                  series_row["tracking_mode"], series_row["edition_preference"],
+                                                  series_row["last_synced_at"] is None)
+                                ref = next((r for r in book.series if r.provider_series_id == series_row["audible_series_asin"]), None)
+                                book_id = (await upsert_upstream_book(conn, info, book, ref.sequence if ref else None, ctx)).book_id
+                                result.linked_to_series += 1
+                            else:
+                                book_id = await upsert_standalone(conn, book, ctx)
+                                result.stored_standalone += 1
+                            if book_id is None:
+                                continue
+                            owned = await _one(conn, "SELECT 1 FROM books WHERE id = ? AND ownership_status IN "
+                                                     "('owned', 'owned_via_omnibus', 'pending_ingest')", (book_id,))
+                            if owned is not None:
+                                continue  # already on the shelf: not news
+                            if await queue_event(
+                                conn,
+                                "narrator_new_release",
+                                {"narrator": narrator["name"], "title": book.title, "asin": book.asin,
+                                 "release_date": released, "authors": book.authors},
+                                suppressed=first_scan,
+                                book_id=book_id,
+                                narrator_id=narrator["id"],
+                                asin=book.asin,
+                            ):
+                                result.events_queued += 0 if first_scan else 1
+                        await conn.execute(
+                            "UPDATE narrators SET last_scanned_at = ? WHERE id = ?", (_now(), narrator["id"])
+                        )
+                        await conn.commit()
+                    except Exception as exc:  # one narrator's bad data must not stop the scan
+                        if conn.in_transaction:
+                            await conn.rollback()
+                        result.errors.append(f"{narrator['name']}: {exc}")
     finally:
         await audible.aclose()
     return result
