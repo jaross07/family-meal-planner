@@ -679,7 +679,37 @@ async def test_tba_placeholder_never_unreleases_a_book(tmp_path: Path) -> None:
         cursor = await conn.execute("SELECT * FROM books WHERE id IN ('m', ?) ORDER BY id", (ids["Owned"],))
         books = {r["id"]: r for r in await cursor.fetchall()}
         assert not await capture_release_date(conn, books["m"], "2200-01-01", "audible", ctx, None)
-        assert await capture_release_date(conn, books[ids["Owned"]], "2200-01-01", "audible", ctx, None)
+        assert not await capture_release_date(conn, books[ids["Owned"]], "2200-01-01", "audible", ctx, None)
         await conn.commit()
-    status = {r["id"]: r["release_status"] for r in await rows(cfg.db_path, "SELECT id, release_status FROM books")}
-    assert status["m"] == "released" and status[ids["Owned"]] == "released"
+    got = {r["id"]: r for r in await rows(cfg.db_path, "SELECT id, release_status, release_date FROM books")}
+    assert got["m"]["release_status"] == "released" and got[ids["Owned"]]["release_status"] == "released"
+    assert got[ids["Owned"]]["release_date"] is None  # "Sabotage": owned books never take a placeholder
+
+
+async def test_omnibus_numbered_like_a_volume_goes_to_review(tmp_path: Path) -> None:
+    """Audible numbers the first Covenant omnibus "2"; its subtitle lists the volumes."""
+    cfg = settings(tmp_path)
+    ids = await seed(cfg.db_path, "Stephen R. Donaldson", "Thomas Covenant", [
+        {"title": "Lord Foul's Bane", "sequence": "1", "asin": "C1"},
+        {"title": "The Illearth War", "sequence": "2", "asin": "C2"},
+        {"title": "The Wandering Volume 3"},  # unnumbered, number only in the title
+    ], audible_series_asin="TC")
+    fake = FakeAudible()
+    kw = dict(series_asin="TC", series_title="Thomas Covenant", author="Stephen R. Donaldson", publisher="Recorded")
+    fake.add(product("C1", "Lord Foul's Bane", "1", **kw))
+    fake.add(product("C2", "The Illearth War", "2", **kw))
+    fake.add(product("OMNI", "The Chronicles of Thomas Covenant the Unbeliever", "2",
+                     subtitle="Lord Foul's Bane, The Illearth War, The Power That Preserves", **kw))
+    fake.add(product("C3", "The Power That Preserves", "3", **kw))
+    fake.series["TC"] = ("Thomas Covenant", ["C1", "C2", "OMNI", "C3"])
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY,
+                       fetch_covers=False)
+    illearth = (await rows(cfg.db_path, "SELECT * FROM books WHERE id = ?", (ids["The Illearth War"],)))[0]
+    assert illearth["alt_asins_json"] is None and illearth["match_confidence"] == "exact"
+    omni = (await rows(cfg.db_path, "SELECT * FROM books WHERE asin = 'OMNI'"))[0]
+    assert omni["match_confidence"] == "needs_review"
+    missing = {r["title"] for r in await rows(cfg.db_path, "SELECT title FROM v_missing_books")}
+    # "The Wandering Volume 3" (owned, unnumbered) is Audible's #3.
+    assert missing == set()
+    assert (await rows(cfg.db_path, "SELECT asin FROM books WHERE id = ?",
+                       (ids["The Wandering Volume 3"],)))[0]["asin"] == "C3"

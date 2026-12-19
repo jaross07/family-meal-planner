@@ -66,6 +66,16 @@ def _roman_to_int(token: str) -> int | None:
     return total or None
 
 
+_SERIES_SUBTITLE_RE = re.compile(r"(\b(book|volume|vol|part)\.?\s*\d+|#\s*\d+)", re.IGNORECASE)
+_TITLE_NUMBER_RE = re.compile(r"\b(?:book|volume|vol)\.?\s*(\d+(?:\.\d+)?)\b", re.IGNORECASE)
+
+
+def title_number(title: str | None) -> float | None:
+    """'The Wandering Inn, Volume 2' -> 2.0 (for owned items ABS holds without a sequence)."""
+    match = _TITLE_NUMBER_RE.search(title or "")
+    return float(match.group(1)) if match else None
+
+
 def strip_series_prefix(title: str) -> str:
     match = _SERIES_PREFIX_RE.match(title.strip())
     return match.group("rest") if match else title
@@ -116,7 +126,9 @@ def title_forms(title: str | None, subtitle: str | None = None) -> set[str]:
     forms = {clean_title(title), clean_title(title, keep_subtitle=True)}
     if _has_subtitle(title):
         forms.add(clean_title(strip_series_prefix(title or "").split(":", 1)[1]))
-    if subtitle:
+    if subtitle and _SERIES_SUBTITLE_RE.search(subtitle):
+        # Only "Mistborn, Book 1"-style subtitles name the series; a contents list ("Lord Foul's
+        # Bane, The Illearth War, ...") would otherwise match one of the volumes it contains.
         forms.add(clean_title(subtitle))
     return {f for f in forms if f}
 
@@ -250,6 +262,8 @@ async def capture_release_date(
     old_iso = book["release_date"]
     if new_iso is None or new_iso == old_iso:
         return False
+    if is_tba(new_iso) and book["ownership_status"] in ("owned", "owned_via_omnibus"):
+        return False  # a book in the library is released; a placeholder date is noise
     if is_tba(new_iso) and old_iso and not is_tba(old_iso) and old_iso <= ctx.today.isoformat():
         # A placeholder (Audible uses 2200-01-01 for region-locked or withdrawn listings) never
         # turns an already-released book back into TBA.
@@ -374,6 +388,21 @@ async def find_match(
         """,
         (series.id, key, book.edition_type, 1 if is_omnibus else 0),
     )
+    if seq_num is not None:
+        # Owned items ABS holds without a sequence but with the number in the title
+        # ("The Wandering Inn, Volume 2" for Audible's #2 "Fae and Fare").
+        unnumbered = await _fetch_all(
+            conn,
+            """
+            SELECT b.* FROM books b JOIN book_series bs ON bs.book_id = b.id
+            WHERE bs.series_id = ? AND bs.sequence_num IS NULL AND b.edition_type = ? AND b.is_omnibus = ?
+              AND b.ownership_status IN ('owned', 'pending_ingest')
+            """,
+            (series.id, book.edition_type, 1 if is_omnibus else 0),
+        )
+        for cand in unnumbered:
+            if title_number(cand["title"]) == seq_num:
+                return cand, "title_number", 1.0
     best: aiosqlite.Row | None = None
     best_score = 0.0
     for cand in candidates:
@@ -408,6 +437,24 @@ async def find_match(
 
     if best is not None and best_score >= FUZZY_REVIEW:
         return best, "review", best_score
+    if seq_num is not None:
+        # A different title at a numbered position the family already owns is usually an
+        # omnibus Audible numbers like a volume ("The Chronicles of Thomas Covenant the
+        # Unbeliever" is sequence "2") or a retitled edition: ask instead of listing it missing.
+        owned_slot = next((c for c in candidates if c["ownership_status"] in ("owned", "owned_via_omnibus")), None)
+        if owned_slot is None and not is_omnibus:
+            owned_slot = await _fetch_one(
+                conn,
+                """
+                SELECT b.* FROM books b JOIN book_series bs ON bs.book_id = b.id
+                WHERE bs.series_id = ? AND round(COALESCE(bs.sequence_num, -1.0), 2) = ?
+                  AND b.edition_type = ? AND b.is_omnibus = 0
+                  AND b.ownership_status IN ('owned', 'owned_via_omnibus')
+                """,
+                (series.id, key, book.edition_type),
+            )
+        if owned_slot is not None:
+            return owned_slot, "slot_conflict", best_score
     return None, "none", max(best_score, cross_score)
 
 
@@ -423,12 +470,12 @@ async def upsert_upstream_book(
     norm_title = normalize_text(book.title) or "untitled"
     row, how, score = await find_match(conn, series, book, seq_num, norm_title, is_omnibus)
 
-    if row is not None and how != "review":
+    if row is not None and how not in ("review", "slot_conflict"):
         await _merge_into(conn, row, series, book, seq_raw, how, ctx)
         ctx.bump(f"matched_{how}")
         return UpsertResult(row["id"], "merged", row["match_confidence"])
 
-    confidence = "needs_review" if how == "review" else "exact"
+    confidence = "needs_review" if how in ("review", "slot_conflict") else "exact"
     book_id = await _insert_book(
         conn, series, book, seq_raw, seq_num, is_omnibus, omni_start, omni_end, norm_title, confidence
     )
