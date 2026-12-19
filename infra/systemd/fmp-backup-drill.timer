@@ -1,8 +1,8 @@
 [Unit]
-Description=Run the family-meal-planner restore drill on Sundays at 04:30
+Description=Run the family-meal-planner restore drill on Sundays at 04:30 Pacific
 
 [Timer]
-OnCalendar=Sun *-*-* 04:30:00
+OnCalendar=Sun *-*-* 04:30:00 America/Los_Angeles
 Persistent=true
 
 [Install]

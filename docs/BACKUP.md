@@ -32,7 +32,7 @@ Keep a copy in your password manager. A restore onto a new VM needs it.
    This installs rclone from apt if it is missing, writes
    `/etc/default/fmp-backup` from `infra/fmp-backup.env.example`, and enables
    `fmp-backup.timer` (daily 03:15) and `fmp-backup-drill.timer` (Sundays 04:30).
-   The times are in the VM's time zone (`timedatectl` shows it).
+   The times are Pacific (set in the timer files), whatever the VM's clock is.
 
 2. **Connect rclone to Google Drive.** The VM has no browser, so do the
    sign-in on your laptop:
