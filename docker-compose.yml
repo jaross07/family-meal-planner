@@ -81,14 +81,6 @@ services:
     volumes:
       - ./landing:/usr/share/nginx/html:ro
 
-  complete-series-v2:
-    build:
-      context: ./completeseries
-      args:
-        VITE_GOOGLE_BOOKS_API_KEY: ${VITE_GOOGLE_BOOKS_API_KEY:-}
-    container_name: complete-series-v2
-    restart: unless-stopped
-
   chaptarr:
     image: chaptarr/chaptarr:latest
     container_name: chaptarr
