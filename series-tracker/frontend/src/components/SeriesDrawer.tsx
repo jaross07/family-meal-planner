@@ -1,4 +1,4 @@
-import { Check, EyeOff, Hourglass, Lock, Pencil, RotateCcw, Unlock, X } from "lucide-react";
+import { BellRing, Check, EyeOff, Hourglass, Lock, Pencil, RotateCcw, Unlock, X } from "lucide-react";
 import { useState } from "react";
 import { api, type AuditRow, type Book, type EditionPref, type SeriesDetail, type TrackingMode } from "../api";
 import { useApp } from "../context";
@@ -10,6 +10,7 @@ import { Drawer, Empty, ErrorBox, Field, Loading, Spinner, Tabs, Toggle, useActi
 type Tab = "books" | "settings" | "audit";
 
 export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose: () => void }) {
+  const app = useApp();
   const [tab, setTab] = useState<Tab>("books");
   const { data, error, loading, reload, setData } = useLoad(() => api.get<SeriesDetail>(`/api/series/${seriesId}`), [seriesId]);
 
@@ -21,11 +22,17 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
       subtitle={
         data && (
           <span className="flex flex-wrap items-center gap-2">
-            {data.author_name}
+            <button className="hover:text-stone-100 hover:underline" onClick={() => app.openAuthor(data.author_id)} title="Open author page">
+              {data.author_name}
+            </button>
             <span className="badge bg-stone-800 text-stone-300">{MODE_LABEL[data.tracking_mode]}</span>
             {data.edition_preference !== "standard" && (
               <span className="badge bg-purple-900/60 text-purple-200">{data.edition_preference} edition</span>
             )}
+            <WatchAuthorButton
+              series={data}
+              onChange={(v) => setData({ ...data, author_watch_new_series: v ? 1 : 0 })}
+            />
             {data.mapping_locked ? (
               <span className="badge bg-stone-800 text-stone-300">
                 <Lock className="h-3 w-3" /> locked
@@ -50,6 +57,31 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
       {data && tab === "settings" && <SettingsTab series={data} reload={reload} setSeries={(s) => setData(s)} />}
       {data && tab === "audit" && <AuditTab series={data} />}
     </Drawer>
+  );
+}
+
+/** Follow the author: the nightly check adds their new series and lists their books outside a series. */
+function WatchAuthorButton({ series, onChange }: { series: SeriesDetail; onChange: (v: boolean) => void }) {
+  const app = useApp();
+  const { busy, run } = useAction();
+  const on = !!series.author_watch_new_series;
+  return (
+    <button
+      className={cls("badge", on ? "bg-amber-900/60 text-amber-200" : "bg-stone-800 text-stone-300 hover:bg-stone-700")}
+      disabled={busy !== null}
+      title={on ? "New books and series by this author are picked up automatically. Click to stop." : "Pick up new books and series by this author automatically"}
+      onClick={async () => {
+        const ok = await run("watch", () => api.put("/api/authors/bulk", { ids: [series.author_id], changes: { watch_new_series: !on } }),
+          on ? `Stopped following ${series.author_name}` : `Following ${series.author_name}`);
+        if (ok) {
+          onChange(!on);
+          app.changed();
+        }
+      }}
+    >
+      {busy ? <Spinner className="h-3 w-3" /> : <BellRing className="h-3 w-3" />}
+      {on ? "Following author" : "Follow author"}
+    </button>
   );
 }
 

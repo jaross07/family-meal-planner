@@ -1,4 +1,4 @@
-import { CheckCircle2, Link2Off, Lock, Plus, Search } from "lucide-react";
+import { BellRing, CheckCircle2, Link2Off, Lock, Plus, Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type Series, type TrackingMode } from "../api";
 import { WatchModal } from "../components/WatchModal";
@@ -71,6 +71,16 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
       setSelected(new Set());
       setTick((t) => t + 1);
       app.changed();
+    }
+  }
+
+  async function watchAuthors() {
+    const authorIds = [...new Set((rows ?? []).filter((s) => selected.has(s.id)).map((s) => s.author_id))];
+    const ok = await run("bulk", () => api.put("/api/authors/bulk", { ids: authorIds, changes: { watch_new_series: true } }),
+      `Following ${authorIds.length} author${authorIds.length === 1 ? "" : "s"}`);
+    if (ok) {
+      setSelected(new Set());
+      setTick((t) => t + 1);
     }
   }
 
@@ -159,6 +169,9 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
           <button className="btn btn-sm" disabled={busy !== null} onClick={() => bulk({ is_completed: true }, "Marked completed")}>
             Mark completed
           </button>
+          <button className="btn btn-sm" disabled={busy !== null} onClick={watchAuthors} title="Pick up new books and series by these authors automatically">
+            Follow authors
+          </button>
           <button className="btn btn-sm" disabled={busy !== null} onClick={ignoreAuthors} title="Ignore every series by these authors">
             Ignore authors
           </button>
@@ -212,7 +225,14 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
                     {!s.audible_series_asin && !s.hardcover_series_id ? <Link2Off className="h-3.5 w-3.5 text-orange-400" aria-label="Unlinked upstream" /> : null}
                   </span>
                 </td>
-                <td className="py-2 pr-3 text-stone-400">{s.author_name}</td>
+                <td className="py-2 pr-3 text-stone-400">
+                  <button className="text-left hover:text-stone-200 hover:underline" onClick={() => app.openAuthor(s.author_id)}>
+                    {s.author_name}
+                  </button>
+                  {s.author_watch_new_series ? (
+                    <BellRing className="ml-1.5 inline h-3.5 w-3.5 align-[-2px] text-amber-400" aria-label="Following this author" />
+                  ) : null}
+                </td>
                 <td className={cls("py-2 pr-3", s.tracking_mode === "ignored" ? "text-stone-600" : "text-stone-300")}>{MODE_LABEL[s.tracking_mode]}</td>
                 <td className="py-2 pr-3 text-right tabular-nums">{s.owned_count}</td>
                 <td className={cls("py-2 pr-3 text-right tabular-nums", s.missing_count ? "text-red-300" : "text-stone-600")}>{s.missing_count}</td>

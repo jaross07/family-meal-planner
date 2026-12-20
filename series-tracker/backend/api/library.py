@@ -60,6 +60,7 @@ async def dashboard(conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str,
                (SELECT count(*) FROM series WHERE tracking_mode <> 'ignored') AS series_tracked,
                (SELECT count(*) FROM authors WHERE ignored = 0) AS authors,
                (SELECT count(*) FROM narrators WHERE followed = 1) AS narrators_followed,
+               (SELECT count(*) FROM authors WHERE watch_new_series = 1 AND ignored = 0) AS authors_followed,
                (SELECT count(*) FROM books WHERE ownership_status = 'pending_ingest') AS acquiring,
                (SELECT count(*) FROM notifications_log WHERE delivery_status = 'failed') AS notifications_failed
         """,
@@ -138,7 +139,8 @@ async def list_series(
     return await fetch_all(
         conn,
         f"""
-        SELECT s.id, s.title, s.author_id, a.name AS author_name, s.tracking_mode, s.include_novellas,
+        SELECT s.id, s.title, s.author_id, a.name AS author_name, a.watch_new_series AS author_watch_new_series,
+               s.tracking_mode, s.include_novellas,
                s.edition_preference, s.provider_mode, s.is_completed, s.mapping_locked, s.last_synced_at,
                s.audible_series_asin, s.hardcover_series_id,
                (SELECT count(*) FROM book_series bs JOIN books b ON b.id = bs.book_id
@@ -158,7 +160,8 @@ async def list_series(
 @router.get("/api/series/{series_id}")
 async def get_series(series_id: str, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     series = await fetch_one(
-        conn, "SELECT s.*, a.name AS author_name FROM series s JOIN authors a ON a.id = s.author_id WHERE s.id = ?",
+        conn, "SELECT s.*, a.name AS author_name, a.watch_new_series AS author_watch_new_series "
+        "FROM series s JOIN authors a ON a.id = s.author_id WHERE s.id = ?",
         (series_id,))
     if series is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "series not found")
@@ -550,6 +553,88 @@ async def narrator_releases(limit: int = 50, conn: aiosqlite.Connection = Depend
         """,
         (max(1, min(limit, 200)),),
     )
+
+
+# -- followed authors ---------------------------------------------------------------------------
+
+
+@router.get("/api/authors/followed")
+async def followed_authors(conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    """Authors whose new books and series are picked up by discovery."""
+    return await fetch_all(
+        conn,
+        """
+        SELECT a.id, a.name,
+               (SELECT count(*) FROM series s WHERE s.author_id = a.id AND s.tracking_mode <> 'ignored') AS series_count,
+               (SELECT count(*) FROM books b WHERE b.author_id = a.id
+                  AND b.ownership_status IN ('owned', 'owned_via_omnibus')) AS owned_count
+        FROM authors a WHERE a.watch_new_series = 1 AND a.ignored = 0
+        ORDER BY a.name COLLATE NOCASE
+        """,
+    )
+
+
+@router.get("/api/authors/releases")
+async def author_releases(limit: int = 50, conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    """From Followed Authors: unowned recent and upcoming books by followed authors, in a series
+    or not (a book with no series yet, like an announced standalone, is only listed here)."""
+    return await fetch_all(
+        conn,
+        f"""
+        SELECT {BOOK_COLUMNS}, a.name AS author_name, s.title AS series_title
+        FROM books b
+        JOIN authors a ON a.id = b.author_id AND a.watch_new_series = 1 AND a.ignored = 0
+        LEFT JOIN series s ON s.id = b.series_id
+        WHERE b.ownership_status = 'missing' AND b.match_confidence <> 'needs_review' AND b.is_omnibus = 0
+          AND b.covered_by_edition = 0 AND b.edition_type = 'standard'
+          AND (s.id IS NULL OR s.tracking_mode <> 'ignored')
+          AND (b.release_date IS NULL OR b.release_date >= date('now', '-90 days'))
+        ORDER BY b.release_date IS NULL, b.release_date DESC LIMIT ?
+        """,
+        (max(1, min(limit, 200)),),
+    )
+
+
+@router.get("/api/authors/{author_id}")
+async def get_author(author_id: str, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    """Author page: every series (with counts and tracking mode) and every book, series or not.
+
+    Books come with their primary series; the UI groups them under it. Books with no series
+    (standalones, or announced books Audible has not put in a series yet) have series_id NULL."""
+    author = await fetch_one(
+        conn, "SELECT id, name, watch_new_series, ignored, aliases_json FROM authors WHERE id = ?", (author_id,))
+    if author is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "author not found")
+    author["aliases"] = json.loads(author.pop("aliases_json") or "[]")
+    author["series"] = await fetch_all(
+        conn,
+        """
+        SELECT s.id, s.title, s.tracking_mode, s.edition_preference, s.is_completed, s.last_synced_at,
+               (SELECT count(*) FROM book_series bs JOIN books b ON b.id = bs.book_id
+                 WHERE bs.series_id = s.id AND b.ownership_status IN ('owned', 'owned_via_omnibus')) AS owned_count,
+               (SELECT count(*) FROM v_missing_books m WHERE m.series_id = s.id AND m.release_status = 'released')
+                 AS missing_count,
+               (SELECT count(*) FROM v_missing_books m WHERE m.series_id = s.id AND m.release_status <> 'released')
+                 AS upcoming_count
+        FROM series s WHERE s.author_id = ?
+        ORDER BY s.tracking_mode = 'ignored', s.title COLLATE NOCASE
+        """,
+        (author_id,),
+    )
+    author["books"] = await fetch_all(
+        conn,
+        f"""
+        SELECT {BOOK_COLUMNS}, a.name AS author_name, s.title AS series_title,
+               b.id IN (SELECT id FROM v_missing_books) AS wanted
+        FROM books b JOIN authors a ON a.id = b.author_id
+        LEFT JOIN series s ON s.id = b.series_id
+        WHERE b.author_id = ? AND b.ownership_status <> 'ignored'
+        ORDER BY b.sequence_num IS NULL, b.sequence_num, b.release_date, b.title
+        LIMIT 2000
+        """,
+        (author_id,),
+    )
+    return author
 
 
 # -- watchlist & upstream search ----------------------------------------------------------------

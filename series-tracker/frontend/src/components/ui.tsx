@@ -1,5 +1,5 @@
 import { Loader2, X } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "../api";
 import { cls } from "../util";
 
@@ -128,16 +128,31 @@ export function Empty({ children }: { children: ReactNode }) {
 
 /** Escape closes the top layer only: a modal (capture phase) stops the event before a drawer
  * underneath it sees it. */
-function useEscape(onClose: () => void, top = false) {
+// Escape closes only the top-most drawer or modal (the one opened last), so a series drawer opened
+// from an author drawer, or a modal over a drawer, closes on its own.
+const escapeStack: { current: () => void }[] = [];
+
+function onEscapeKey(e: KeyboardEvent) {
+  if (e.key !== "Escape" || escapeStack.length === 0) return;
+  e.stopImmediatePropagation();
+  escapeStack[escapeStack.length - 1].current();
+}
+
+function useEscape(onClose: () => void) {
+  const ref = useRef(onClose);
+  useLayoutEffect(() => {
+    ref.current = onClose;
+  });
   useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (top) e.stopImmediatePropagation();
-      onClose();
+    const entry = ref;
+    escapeStack.push(entry);
+    if (escapeStack.length === 1) window.addEventListener("keydown", onEscapeKey, true);
+    return () => {
+      const i = escapeStack.lastIndexOf(entry);
+      if (i >= 0) escapeStack.splice(i, 1);
+      if (escapeStack.length === 0) window.removeEventListener("keydown", onEscapeKey, true);
     };
-    window.addEventListener("keydown", h, top);
-    return () => window.removeEventListener("keydown", h, top);
-  }, [onClose, top]);
+  }, []);
 }
 
 export function Drawer({
@@ -179,7 +194,7 @@ export function Drawer({
 }
 
 export function Modal({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
-  useEscape(onClose, true);
+  useEscape(onClose);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />

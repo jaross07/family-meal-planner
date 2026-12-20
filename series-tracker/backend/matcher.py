@@ -175,10 +175,19 @@ def strict_title_ratio(a: str | None, b: str | None) -> float:
     would otherwise match an owned "Cradle Book 3"."""
     if title_numbers(a) != title_numbers(b):
         return 0.0
-    score = _pair_ratio(clean_title(a, keep_subtitle=True), clean_title(b, keep_subtitle=True))
+    score = _ordered_ratio(clean_title(a, keep_subtitle=True), clean_title(b, keep_subtitle=True))
     if _has_subtitle(a) != _has_subtitle(b):
-        score = max(score, _pair_ratio(clean_title(a), clean_title(b)))
+        score = max(score, _ordered_ratio(clean_title(a), clean_title(b)))
     return score
+
+
+def _ordered_ratio(ca: str, cb: str) -> float:
+    """Like :func:`_pair_ratio`, but word order counts. Without a series position to go by, the
+    same words in another order are another book ("Of Sea and Shadow" is Elder Empire: Sea #1,
+    "Of Shadow and Sea" is Elder Empire: Shadow #1)."""
+    if not ca or not cb:
+        return 0.0
+    return max(fuzz.ratio(ca, cb), fuzz.ratio(ca.replace(" ", ""), cb.replace(" ", ""))) / 100.0
 
 
 def iso_date(value: str | None) -> str | None:

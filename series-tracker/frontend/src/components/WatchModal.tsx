@@ -5,7 +5,7 @@ import { useApp } from "../context";
 import { fmtDate } from "../util";
 import { Empty, ErrorBox, Field, Modal, Spinner, Toggle, errorText, useAction } from "./ui";
 
-/** Watchlist: search Audible, then watch a series it shows, or follow an author for new series. */
+/** Watchlist: search Audible, then watch a series it shows, or follow an author for new books and series. */
 export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
   const app = useApp();
   const [q, setQ] = useState("");
@@ -50,7 +50,7 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
 
   async function watchAuthor(name: string) {
     const ok = await run(`a:${name}`, () => api.post("/api/watchlist/author", { name, watch_new_series: newSeries }),
-      newSeries ? `Watching ${name} for new series` : `Added ${name}`);
+      newSeries ? `Following ${name}` : `Added ${name}`);
     if (ok) {
       onAdded();
       app.changed();
@@ -110,7 +110,7 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
             <div>
               <div className="mb-1 flex items-center justify-between">
                 <span className="text-xs font-medium uppercase tracking-wide text-stone-400">Authors</span>
-                <Toggle checked={newSeries} onChange={setNewSeries} label={<span className="text-xs">Alert on new series</span>} />
+                <Toggle checked={newSeries} onChange={setNewSeries} label={<span className="text-xs">Follow (new books and series)</span>} />
               </div>
               <ul className="divide-y divide-stone-800 rounded-md border border-stone-800">
                 {[...authors].map((a) => (

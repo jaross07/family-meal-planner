@@ -176,3 +176,9 @@ export function cls(...parts: (string | false | null | undefined)[]): string {
 export function seqLabel(seq: string | null | undefined): string {
   return seq ? `#${seq}` : "";
 }
+
+/** "Series #3 · Author", or "Author · not in a series" for a followed author's standalone. */
+export function bookContext(b: Pick<Book, "series_title" | "sequence" | "author_name">): string {
+  if (b.series_title) return `${b.series_title} ${seqLabel(b.sequence)}`.trim() + (b.author_name ? ` · ${b.author_name}` : "");
+  return `${b.author_name ?? "Unknown author"} · not in a series`;
+}

@@ -135,6 +135,8 @@ export interface Series {
   title: string;
   author_id: string;
   author_name: string;
+  /** The catalog sync looks for new series by this author (book 1 of a series not tracked yet). */
+  author_watch_new_series: number;
   tracking_mode: TrackingMode;
   include_novellas: number;
   edition_preference: EditionPref;
@@ -164,6 +166,7 @@ export interface Stats {
   series_tracked: number;
   authors: number;
   narrators_followed: number;
+  authors_followed: number;
   acquiring: number;
   notifications_failed: number;
   last_runs: { job_type: string; status: string; started_at: string; finished_at: string | null }[];
@@ -272,6 +275,35 @@ export interface UpNextSeries {
         action: "listen" | "get" | "wait";
       }
     | null;
+}
+
+export interface FollowedAuthor {
+  id: string;
+  name: string;
+  series_count: number;
+  owned_count: number;
+}
+
+export interface AuthorSeries {
+  id: string;
+  title: string;
+  tracking_mode: TrackingMode;
+  edition_preference: EditionPref;
+  is_completed: number;
+  last_synced_at: string | null;
+  owned_count: number;
+  missing_count: number;
+  upcoming_count: number;
+}
+
+export interface AuthorDetail {
+  id: string;
+  name: string;
+  watch_new_series: number;
+  ignored: number;
+  aliases: string[];
+  series: AuthorSeries[];
+  books: Book[];
 }
 
 export interface Narrator {

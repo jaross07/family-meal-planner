@@ -4,7 +4,7 @@ import { getAll, type Book } from "../api";
 import { Cover, EditionBadge, SlipBadge } from "../components/book";
 import { Empty, ErrorBox, Field, Loading, Modal, useLoad, useToast } from "../components/ui";
 import { useApp } from "../context";
-import { cls, copyText, fmtDate, monthGrid, parseDay, seqLabel, toDayKey } from "../util";
+import { bookContext, cls, copyText, fmtDate, monthGrid, parseDay, toDayKey } from "../util";
 
 const MONTH_FMT = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -87,8 +87,8 @@ export function UpcomingView() {
                   {books.slice(0, 4).map((b) => (
                     <button
                       key={b.id}
-                      onClick={() => b.series_id && app.openSeries(b.series_id)}
-                      title={`${b.title}${b.series_title ? ` (${b.series_title} ${seqLabel(b.sequence)})` : ""} by ${b.author_name}`}
+                      onClick={() => (b.series_id ? app.openSeries(b.series_id) : app.openAuthor(b.author_id))}
+                      title={`${b.title} (${bookContext(b)})`}
                       className={cls(
                         "block w-full truncate rounded px-1 py-0.5 text-left text-[11px]",
                         inMonth ? "bg-amber-900/50 text-amber-100 hover:bg-amber-800/60" : "bg-stone-900 text-stone-600",
@@ -119,12 +119,12 @@ export function UpcomingView() {
                 <li key={b.id}>
                   <button
                     className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-stone-900"
-                    onClick={() => b.series_id && app.openSeries(b.series_id)}
+                    onClick={() => (b.series_id ? app.openSeries(b.series_id) : app.openAuthor(b.author_id))}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm">{b.title}</div>
                       <div className="truncate text-xs text-stone-500">
-                        {b.series_title} {seqLabel(b.sequence)} · {b.author_name}
+                        {bookContext(b)}
                       </div>
                     </div>
                     <EditionBadge book={b} />
@@ -158,10 +158,10 @@ function Pipeline({ books }: { books: Book[] }) {
             return (
               <li key={b.id} className="flex items-center gap-2 px-3 py-2">
                 <Cover book={b} size="sm" />
-                <button className="min-w-0 flex-1 text-left" onClick={() => b.series_id && app.openSeries(b.series_id)}>
+                <button className="min-w-0 flex-1 text-left" onClick={() => (b.series_id ? app.openSeries(b.series_id) : app.openAuthor(b.author_id))}>
                   <div className="truncate text-sm hover:text-amber-400">{b.title}</div>
                   <div className="truncate text-xs text-stone-500">
-                    {b.series_title} {seqLabel(b.sequence)} · {b.author_name}
+                    {bookContext(b)}
                   </div>
                 </button>
                 <div className="flex shrink-0 flex-col items-end gap-1">

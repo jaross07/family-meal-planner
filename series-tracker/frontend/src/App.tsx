@@ -11,13 +11,15 @@ import { AppCtx } from "./context";
 import { cls } from "./util";
 import { HygieneView } from "./views/Hygiene";
 import { MissingView } from "./views/Missing";
+import { AuthorsView } from "./views/Authors";
+import { AuthorDrawer } from "./components/AuthorDrawer";
 import { NarratorsView } from "./views/Narrators";
 import { SeriesListView } from "./views/SeriesList";
 import { UpNextView } from "./views/UpNext";
 import { UpcomingView } from "./views/Upcoming";
 
-type View = "missing" | "upcoming" | "up-next" | "series" | "narrators" | "hygiene";
-const VIEWS: View[] = ["missing", "upcoming", "up-next", "series", "narrators", "hygiene"];
+type View = "missing" | "upcoming" | "up-next" | "series" | "authors" | "narrators" | "hygiene";
+const VIEWS: View[] = ["missing", "upcoming", "up-next", "series", "authors", "narrators", "hygiene"];
 const PROFILE_KEY = "series-tracker.profile";
 
 function viewFromHash(): View {
@@ -31,6 +33,8 @@ export default function App() {
   const [viewKey, setViewKey] = useState(0);
   const [initialQuery, setInitialQuery] = useState("");
   const [seriesId, setSeriesId] = useState<string | null>(null);
+  const [authorId, setAuthorId] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<"keys" | "system" | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
@@ -123,16 +127,27 @@ export default function App() {
   const ctx = useMemo(
     () => ({
       openSeries: (id: string) => setSeriesId(id),
+      openAuthor: (id: string) => {
+        setSeriesId(null);
+        setAuthorId(id);
+      },
       openDateHistory: (id: string) => setHistoryId(id),
-      changed: () => void loadStats(),
+      changed: () => {
+        setVersion((v) => v + 1);
+        void loadStats();
+      },
+      version,
       profileId,
     }),
-    [loadStats, profileId],
+    [loadStats, profileId, version],
   );
 
   async function onSearchPick(hit: SearchHit) {
     if (hit.entity_type === "series") setSeriesId(hit.entity_id);
-    else if (hit.entity_type === "author") go("series", hit.author_name ?? "");
+    else if (hit.entity_type === "author") {
+      setSeriesId(null);
+      setAuthorId(hit.entity_id);
+    }
     else if (hit.entity_type === "narrator") go("narrators", hit.narrator ?? "");
     else if (hit.series_title) {
       // A book: open the series it belongs to.
@@ -152,6 +167,7 @@ export default function App() {
     { id: "upcoming", label: "Upcoming", count: stats ? stats.upcoming + stats.tba : undefined, tone: "text-amber-300" },
     { id: "up-next", label: "Up Next" },
     { id: "series", label: "Series", count: stats?.series_tracked },
+    { id: "authors", label: "Authors", count: stats?.authors_followed },
     { id: "narrators", label: "Narrators", count: stats?.narrators_followed },
     { id: "hygiene", label: "Hygiene" },
   ];
@@ -240,11 +256,13 @@ export default function App() {
           {view === "upcoming" && <UpcomingView />}
           {view === "up-next" && <UpNextView />}
           {view === "series" && <SeriesListView initialQuery={initialQuery} />}
+          {view === "authors" && <AuthorsView />}
           {view === "narrators" && <NarratorsView initialQuery={initialQuery} />}
           {view === "hygiene" && <HygieneView />}
         </main>
       </div>
 
+      {authorId && <AuthorDrawer authorId={authorId} onClose={() => setAuthorId(null)} />}
       {seriesId && <SeriesDrawer seriesId={seriesId} onClose={() => setSeriesId(null)} />}
       {historyId && <DateHistoryModal bookId={historyId} onClose={() => setHistoryId(null)} />}
       {settingsTab && <SettingsDrawer initialTab={settingsTab} onClose={() => setSettingsTab(null)} onProfilesChanged={loadProfiles} />}
