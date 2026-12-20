@@ -2,12 +2,12 @@ import { BookAudio } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup } from "./api";
 import { DateHistoryModal } from "./components/DateHistory";
-import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton, ThemeButton } from "./components/Header";
+import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton } from "./components/Header";
 import { SeriesDrawer } from "./components/SeriesDrawer";
 import { SettingsDrawer } from "./components/SettingsDrawer";
+import { ThemePicker } from "./components/ThemePicker";
 import { errorText, useToast } from "./components/ui";
 import { AppCtx } from "./context";
-import { applyTheme, loadTheme, resolvedMode, saveTheme, type ThemePrefs } from "./theme";
 import { cls } from "./util";
 import { HygieneView } from "./views/Hygiene";
 import { MissingView } from "./views/Missing";
@@ -32,7 +32,7 @@ export default function App() {
   const [initialQuery, setInitialQuery] = useState("");
   const [seriesId, setSeriesId] = useState<string | null>(null);
   const [historyId, setHistoryId] = useState<string | null>(null);
-  const [settingsTab, setSettingsTab] = useState<"keys" | "system" | "appearance" | null>(null);
+  const [settingsTab, setSettingsTab] = useState<"keys" | "system" | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [providers, setProviders] = useState<ProviderHealth[]>([]);
   const [backup, setBackup] = useState<BackupStatus | null>(null);
@@ -43,18 +43,7 @@ export default function App() {
   const [profileId, setProfileId] = useState<string | null>(null);
   const [offline, setOffline] = useState<string | null>(null);
   const wasRunning = useRef<string[]>([]);
-  const [theme, setThemeState] = useState<ThemePrefs>(loadTheme);
-  const setTheme = useCallback((t: ThemePrefs) => {
-    saveTheme(t);
-    setThemeState(t);
-  }, []);
-  useEffect(() => {
-    if (theme.mode !== "system") return;
-    const mq = window.matchMedia("(prefers-color-scheme: light)");
-    const onChange = () => applyTheme(theme);
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, [theme]);
+
 
   useEffect(() => {
     const onHash = () => setView(viewFromHash());
@@ -137,10 +126,8 @@ export default function App() {
       openDateHistory: (id: string) => setHistoryId(id),
       changed: () => void loadStats(),
       profileId,
-      theme,
-      setTheme,
     }),
-    [loadStats, profileId, theme, setTheme],
+    [loadStats, profileId],
   );
 
   async function onSearchPick(hit: SearchHit) {
@@ -182,10 +169,7 @@ export default function App() {
             <div className="ml-auto flex items-center gap-2">
               <ProfileSwitcher profiles={profiles} value={profileId} onChange={setProfileId} />
               <ScanButton running={health?.jobs.running.includes("abs_sync") ?? false} onStarted={loadHealth} />
-              <ThemeButton
-                dark={resolvedMode(theme.mode) === "dark"}
-                onClick={() => setTheme({ ...theme, mode: resolvedMode(theme.mode) === "dark" ? "light" : "dark" })}
-              />
+              <ThemePicker />
               <SettingsButton onClick={() => setSettingsTab("keys")} alert={(stats?.notifications_failed ?? 0) > 0} />
             </div>
           </div>
@@ -227,7 +211,7 @@ export default function App() {
           <div
             className={cls(
               "flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-sm",
-              vm.level === "red" ? "border-red-900 bg-red-950/70 text-red-100" : "border-amber-900 bg-amber-950/60 text-amber-100",
+              vm.level === "red" ? "border-red-900 bg-red-950/70 text-red-100" : "border-yellow-900 bg-yellow-950/60 text-yellow-100",
             )}
             role="alert"
           >

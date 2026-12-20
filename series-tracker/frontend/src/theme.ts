@@ -1,48 +1,81 @@
-/** Appearance, kept per browser: light/dark (or follow the system) and an accent colour.
- * index.html applies the saved choice before the first paint, so there is no flash. */
+import { useCallback, useEffect, useState } from "react";
+import options from "./theme-options.json";
 
-export type Mode = "dark" | "light" | "system";
-export type Accent = "amber" | "teal" | "blue" | "violet" | "rose" | "green";
-
-export const ACCENTS: { id: Accent; label: string; swatch: string }[] = [
-  { id: "amber", label: "Amber", swatch: "#f59e0b" },
-  { id: "teal", label: "Teal", swatch: "#14b8a6" },
-  { id: "blue", label: "Blue", swatch: "#3b82f6" },
-  { id: "violet", label: "Violet", swatch: "#8b5cf6" },
-  { id: "rose", label: "Rose", swatch: "#f43f5e" },
-  { id: "green", label: "Green", swatch: "#10b981" },
-];
-
-const KEY = "series-tracker.theme";
-
-export interface ThemePrefs {
+/** The look is kept per browser, in localStorage; index.html applies it before the first paint. */
+export type Mode = "system" | "light" | "dark";
+export interface Theme {
   mode: Mode;
-  accent: Accent;
+  accent: string;
+  neutral: string;
 }
 
-export function loadTheme(): ThemePrefs {
+export const ACCENTS: { id: string; label: string }[] = options.accents;
+export const NEUTRALS: { id: string; label: string }[] = options.neutrals;
+export const STORAGE_KEY = "series-tracker.theme";
+export const DEFAULT_THEME: Theme = { mode: "dark", accent: ACCENTS[0].id, neutral: NEUTRALS[0].id };
+
+/** Whatever is stored, a usable theme: unknown or missing parts fall back to the default. */
+export function parseTheme(raw: string | null): Theme {
+  let v: Partial<Record<keyof Theme, unknown>> = {};
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    const mode: Mode = ["dark", "light", "system"].includes(raw.mode) ? raw.mode : "dark";
-    const accent: Accent = ACCENTS.some((a) => a.id === raw.accent) ? raw.accent : "amber";
-    return { mode, accent };
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    if (parsed && typeof parsed === "object") v = parsed as typeof v;
   } catch {
-    return { mode: "dark", accent: "amber" };
+    /* not JSON: use the default */
+  }
+  const pick = (value: unknown, list: { id: string }[], fallback: string) =>
+    typeof value === "string" && list.some((o) => o.id === value) ? value : fallback;
+  return {
+    mode: v.mode === "light" || v.mode === "dark" || v.mode === "system" ? v.mode : DEFAULT_THEME.mode,
+    accent: pick(v.accent, ACCENTS, DEFAULT_THEME.accent),
+    neutral: pick(v.neutral, NEUTRALS, DEFAULT_THEME.neutral),
+  };
+}
+
+export const resolveMode = (mode: Mode, prefersDark: boolean): "light" | "dark" =>
+  mode === "system" ? (prefersDark ? "dark" : "light") : mode;
+
+const darkQuery = () => window.matchMedia("(prefers-color-scheme: dark)");
+
+function apply(t: Theme) {
+  const el = document.documentElement;
+  el.dataset.mode = resolveMode(t.mode, darkQuery().matches);
+  el.dataset.accent = t.accent;
+  el.dataset.neutral = t.neutral;
+}
+
+function load(): Theme {
+  try {
+    return parseTheme(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return DEFAULT_THEME;
   }
 }
 
-export function resolvedMode(mode: Mode): "dark" | "light" {
-  if (mode !== "system") return mode;
-  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-}
+export function useTheme() {
+  const [theme, setTheme] = useState<Theme>(load);
 
-export function applyTheme(prefs: ThemePrefs): void {
-  const root = document.documentElement;
-  root.dataset.theme = resolvedMode(prefs.mode);
-  root.dataset.accent = prefs.accent;
-}
+  useEffect(() => {
+    apply(theme);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(theme));
+    } catch {
+      /* private window: the choice lasts until the tab closes */
+    }
+    if (theme.mode !== "system") return;
+    const q = darkQuery();
+    const follow = () => apply(theme);
+    q.addEventListener("change", follow);
+    return () => q.removeEventListener("change", follow);
+  }, [theme]);
 
-export function saveTheme(prefs: ThemePrefs): void {
-  localStorage.setItem(KEY, JSON.stringify(prefs));
-  applyTheme(prefs);
+  // Another tab changed the look.
+  useEffect(() => {
+    const h = (e: StorageEvent) => e.key === STORAGE_KEY && setTheme(parseTheme(e.newValue));
+    window.addEventListener("storage", h);
+    return () => window.removeEventListener("storage", h);
+  }, []);
+
+  const update = useCallback((patch: Partial<Theme>) => setTheme((t) => ({ ...t, ...patch })), []);
+  return { theme, update };
 }

@@ -1,4 +1,4 @@
-import { BookAudio, BookOpen, Library, Loader2, Mic, Moon, ScanLine, Search, Settings, Sun, User } from "lucide-react";
+import { BookAudio, BookOpen, Library, Loader2, Mic, ScanLine, Search, Settings, User } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type VmBackup } from "../api";
 import { cls, relativeAge } from "../util";
@@ -17,12 +17,12 @@ const PROVIDER_LABEL: Record<string, string> = {
 const DOT = {
   healthy: "bg-emerald-500",
   ok: "bg-emerald-500",
-  degraded: "bg-amber-500",
+  degraded: "bg-yellow-500",
   broken: "bg-red-500",
   red: "bg-red-500",
   unknown: "bg-stone-500",
   green: "bg-emerald-500",
-  amber: "bg-amber-500",
+  amber: "bg-yellow-500",
 } as const;
 
 function vmTitle(vm: VmBackup): string {
@@ -243,10 +243,3 @@ export function SettingsButton({ onClick, alert }: { onClick: () => void; alert:
   );
 }
 
-export function ThemeButton({ dark, onClick }: { dark: boolean; onClick: () => void }) {
-  return (
-    <button className="btn" onClick={onClick} aria-label={dark ? "Switch to light mode" : "Switch to dark mode"} title={dark ? "Light mode" : "Dark mode"}>
-      {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-    </button>
-  );
-}

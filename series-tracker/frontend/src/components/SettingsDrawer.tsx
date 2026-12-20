@@ -2,11 +2,10 @@ import { Download, KeyRound, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, Tras
 import { useState } from "react";
 import { api, type BackupStatus, type NotificationRow, type Profile, type SettingMeta, type VmBackup, type VmJob } from "../api";
 import { useApp } from "../context";
-import { ACCENTS, type Mode } from "../theme";
 import { cls, fmtTimestamp, relativeAge } from "../util";
 import { Drawer, Empty, ErrorBox, Field, Loading, Section, Spinner, Tabs, errorText, useAction, useLoad, useToast } from "./ui";
 
-type Tab = "keys" | "profiles" | "notifications" | "system" | "appearance";
+type Tab = "keys" | "profiles" | "notifications" | "system";
 
 export function SettingsDrawer({ onClose, onProfilesChanged, initialTab = "keys" }: {
   onClose: () => void;
@@ -24,10 +23,8 @@ export function SettingsDrawer({ onClose, onProfilesChanged, initialTab = "keys"
           { id: "profiles", label: "Profiles" },
           { id: "notifications", label: "Notifications" },
           { id: "system", label: "Jobs & backups" },
-          { id: "appearance", label: "Appearance" },
         ]}
       />
-      {tab === "appearance" && <AppearancePanel />}
       {tab === "keys" && <KeysPanel />}
       {tab === "profiles" && <ProfilesPanel onChanged={onProfilesChanged} />}
       {tab === "notifications" && <NotificationsPanel />}
@@ -37,46 +34,6 @@ export function SettingsDrawer({ onClose, onProfilesChanged, initialTab = "keys"
 }
 
 const SOURCE_LABEL = { db: "Saved here", env: "From .env", none: "Not set" } as const;
-
-// -- appearance -------------------------------------------------------------------------------------
-
-function AppearancePanel() {
-  const { theme, setTheme } = useApp();
-  const modes: { id: Mode; label: string }[] = [
-    { id: "dark", label: "Dark" },
-    { id: "light", label: "Light" },
-    { id: "system", label: "Match system" },
-  ];
-  return (
-    <div>
-      <Section title="Mode">
-        <div className="flex gap-1">
-          {modes.map((m) => (
-            <button key={m.id} className={cls("btn btn-sm", theme.mode === m.id && "btn-primary")} onClick={() => setTheme({ ...theme, mode: m.id })}>
-              {m.label}
-            </button>
-          ))}
-        </div>
-      </Section>
-      <Section title="Accent colour">
-        <div className="flex flex-wrap gap-2">
-          {ACCENTS.map((a) => (
-            <button
-              key={a.id}
-              className={cls("btn", theme.accent === a.id && "ring-2 ring-amber-500 ring-offset-2 ring-offset-stone-950")}
-              onClick={() => setTheme({ ...theme, accent: a.id })}
-              aria-pressed={theme.accent === a.id}
-            >
-              <span className="h-4 w-4 rounded-full" style={{ background: a.swatch }} />
-              {a.label}
-            </button>
-          ))}
-        </div>
-        <p className="mt-3 text-xs text-stone-500">Saved in this browser, so each person can pick their own.</p>
-      </Section>
-    </div>
-  );
-}
 
 // -- keys -------------------------------------------------------------------------------------------
 
@@ -419,7 +376,7 @@ const JOBS: { id: string; label: string; help: string }[] = [
 
 const VM_LEVEL = {
   green: ["OK", "bg-emerald-900/60 text-emerald-200"],
-  amber: ["Warning", "bg-amber-900/60 text-amber-200"],
+  amber: ["Warning", "bg-yellow-900/60 text-yellow-200"],
   red: ["Needs attention", "bg-red-900/60 text-red-200"],
   unknown: ["Not run yet", "bg-stone-800 text-stone-400"],
 } as const;
@@ -440,7 +397,7 @@ function VmJobCard({ title, job }: { title: string; job: VmJob | null }) {
       </div>
       {job.message && <div className="mt-1 text-sm text-stone-300">{job.message}</div>}
       {job.alerts.length > 0 && (
-        <ul className={cls("mt-1 list-disc pl-5 text-xs", job.level === "red" ? "text-red-200" : "text-amber-200")}>
+        <ul className={cls("mt-1 list-disc pl-5 text-xs", job.level === "red" ? "text-red-200" : "text-yellow-200")}>
           {job.alerts.map((a, i) => (
             <li key={i}>{a}</li>
           ))}
