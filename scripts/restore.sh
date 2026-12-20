@@ -10,20 +10,33 @@
 # (default: every part present in the backup).
 # When $BACKUP_DIR/DATE is missing and OFFSITE_DEST is set, the folder is
 # fetched from off-site first.
-set -euo pipefail
+set -Eeuo pipefail
 
 COMPOSE_DIR="${COMPOSE_DIR:-$HOME/family-meal-planner}"
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
 MEALIE_VOLUME="${MEALIE_VOLUME:-family-meal-planner_mealie-data}"
 OFFSITE_DEST="${OFFSITE_DEST:-}"
 PG_IMAGE="${PG_IMAGE:-postgres:16}"
+STATUS_DIR="${STATUS_DIR:-$BACKUP_DIR/status}"    # drill.json for the series tracker
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export FMP_STARTED_AT FMP_STAMP=""
+FMP_STARTED_AT="$(date -u +%FT%TZ)"
+DRILL=0
 
 log() { echo "[$(date '+%F %T')] $*"; }
-die() { log "ERROR: $*"; exit 1; }
+drill_status() { # status message; only the drill reports to the tracker
+  [ "$DRILL" = 1 ] || return 0
+  python3 "$SCRIPT_DIR/write_backup_status.py" "$STATUS_DIR" drill "$1" "$2" \
+    || log "could not write status file in $STATUS_DIR"
+}
+die() {
+  log "ERROR: $*"
+  drill_status failed "Restore drill failed: $*. See: journalctl -u fmp-backup-drill.service"
+  exit 1
+}
 
 usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
-DRILL=0
 YES=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -46,6 +59,7 @@ if [ -z "$DATE" ]; then
   [ -n "$DATE" ] || die "no backups found"
 fi
 [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "DATE must look like 2026-12-18"
+FMP_STAMP="$DATE"
 
 SRC="$BACKUP_DIR/$DATE"
 if [ ! -d "$SRC" ]; then
@@ -77,6 +91,7 @@ done
 
 # ---------------------------------------------------------------- drill
 if [ "$DRILL" = 1 ]; then
+  trap 'die "unexpected error at line $LINENO"' ERR
   CID=""
   cleanup() { [ -n "$CID" ] && docker rm -f "$CID" >/dev/null 2>&1 || true; }
   trap cleanup EXIT
@@ -119,6 +134,7 @@ if [ "$DRILL" = 1 ]; then
     esac
   done
   log "drill passed for $DATE"
+  drill_status ok "Restore drill passed for the $DATE backup."
   exit 0
 fi
 
