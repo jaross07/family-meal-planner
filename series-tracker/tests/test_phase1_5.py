@@ -258,7 +258,7 @@ async def test_missing_api_lists_the_book_under_the_tracked_series(tmp_path: Pat
     cfg = settings(tmp_path)
     ids = await _two_series_book(cfg, "ignored", "full_series")
     await init_db(cfg.db_path)
-    app = create_app(cfg, start_scheduler=False)
+    app = create_app(cfg.model_copy(update={"LOGIN_REQUIRED": False}), start_scheduler=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
         missing = (await client.get("/api/books/missing")).json()
         assert [(b["series_id"], b["series_title"], b["sequence"]) for b in missing] == [

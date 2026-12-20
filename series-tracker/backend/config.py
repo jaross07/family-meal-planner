@@ -60,6 +60,11 @@ class Settings(BaseSettings):
     CF_ACCESS_AUD: str = ""
     CF_ACCESS_TEAM_DOMAIN: str = ""
     API_WRITE_SECRET: str = ""
+    # Sign-in page (backend/login.py): people sign in with their Audiobookshelf account.
+    LOGIN_REQUIRED: bool = True
+    LOGIN_ALLOWED_TYPES: str = "root,admin,user"  # ABS user types that may sign in (not guest)
+    LOGIN_ALLOWED_USERS: str = ""  # optional comma list of ABS usernames; empty = any allowed type
+    LOGIN_SESSION_DAYS: int = Field(default=30, ge=1, le=365)
 
     # Storage & runtime
     BACKUP_RETENTION_DAYS: int = Field(default=14, ge=1)
@@ -106,6 +111,14 @@ class Settings(BaseSettings):
     @property
     def allowed_languages_list(self) -> list[str]:
         return [lang.strip().lower() for lang in self.ALLOWED_LANGUAGES.split(",") if lang.strip()]
+
+    @property
+    def login_allowed_types(self) -> set[str]:
+        return {t.strip().lower() for t in self.LOGIN_ALLOWED_TYPES.split(",") if t.strip()}
+
+    @property
+    def login_allowed_users(self) -> set[str]:
+        return {u.strip().lower() for u in self.LOGIN_ALLOWED_USERS.split(",") if u.strip()}
 
     @property
     def has_abs_credentials(self) -> bool:

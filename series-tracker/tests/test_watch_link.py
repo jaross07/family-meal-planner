@@ -58,7 +58,8 @@ def lifesteal() -> FakeAudible:
 
 async def _client(cfg, fake: FakeAudible):
     await init_db(cfg.db_path)
-    app = create_app(cfg, start_scheduler=False, transport=router(fake, covers=False))
+    app = create_app(cfg.model_copy(update={"LOGIN_REQUIRED": False}), start_scheduler=False,
+                     transport=router(fake, covers=False))
     return app, httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://tracker")
 
 
@@ -186,7 +187,7 @@ def with_search(fake: FakeAudible) -> FakeAudible:
 
 async def _post(cfg, transport, link: str) -> httpx.Response:
     await init_db(cfg.db_path)
-    app = create_app(cfg, start_scheduler=False, transport=transport)
+    app = create_app(cfg.model_copy(update={"LOGIN_REQUIRED": False}), start_scheduler=False, transport=transport)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://tracker") as client:
         resp = await client.post("/api/watchlist/link", json={"link": link}, headers=WRITE)
         await asyncio.gather(*app.state.background)
