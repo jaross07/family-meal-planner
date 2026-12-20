@@ -201,7 +201,7 @@ export interface BackupStatus {
 export type VmLevel = "unknown" | "green" | "amber" | "red";
 
 export interface VmJob {
-  kind: "backup" | "drill";
+  kind: "backup" | "drill" | "seedbox" | "seedbox-drill";
   present: boolean;
   level: VmLevel;
   status?: string | null;
@@ -214,14 +214,25 @@ export interface VmJob {
   host?: string | null;
   local_bytes?: number | null;
   offsite?: { status?: string; total_bytes?: number; warn_bytes?: number; max_bytes?: number; pruned_for_cap: string[] };
+  seedbox?: { databases?: number; media_files?: number; media_bytes?: number; bucket_bytes?: number };
 }
 
-/** The VM's nightly backup and Sunday restore drill (status files from docs/BACKUP.md). */
+export const VM_JOBS = [
+  ["backup", "Nightly backup"],
+  ["drill", "Sunday restore drill"],
+  ["seedbox", "Seedbox backup"],
+  ["seedbox-drill", "Seedbox restore drill"],
+] as const;
+
+/** Backup status files: the VM (docs/BACKUP.md) and, when set up, the seedbox (docs/SEEDBOX_BACKUP.md). */
 export interface VmBackup {
   configured: boolean;
   level: VmLevel;
   backup: VmJob | null;
   drill: VmJob | null;
+  /** The Whatbox seedbox backup; null when it isn't set up. */
+  seedbox?: VmJob | null;
+  "seedbox-drill"?: VmJob | null;
   error?: string;
 }
 

@@ -1,6 +1,6 @@
 import { BookAudio } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup } from "./api";
+import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
 import { DateHistoryModal } from "./components/DateHistory";
 import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton } from "./components/Header";
 import { SeriesDrawer } from "./components/SeriesDrawer";
@@ -215,10 +215,10 @@ export default function App() {
             )}
             role="alert"
           >
-            <span className="font-medium">{vm.level === "red" ? "VM backup needs attention." : "VM backup warning."}</span>
+            <span className="font-medium">{vm.level === "red" ? "Backups need attention." : "Backup warning."}</span>
             <span>
               {vm.error ??
-                [vm.backup, vm.drill]
+                VM_JOBS.map(([k]) => vm[k])
                   .filter((j) => j && (j.level === "red" || j.level === "amber"))
                   .map((j) => j!.alerts[0] ?? j!.message)
                   .join(" ")}

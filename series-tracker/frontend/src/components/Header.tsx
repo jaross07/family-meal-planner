@@ -1,6 +1,6 @@
 import { BookAudio, BookOpen, Library, Loader2, Mic, ScanLine, Search, Settings, User } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type VmBackup } from "../api";
+import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type VmBackup, VM_JOBS } from "../api";
 import { cls, relativeAge } from "../util";
 import { errorText, useToast } from "./ui";
 
@@ -27,11 +27,10 @@ const DOT = {
 
 function vmTitle(vm: VmBackup): string {
   if (vm.error) return vm.error;
-  return (["backup", "drill"] as const)
-    .map((k) => {
+  return VM_JOBS
+    .map(([k, name]) => {
       const j = vm[k];
       if (!j) return "";
-      const name = k === "backup" ? "Nightly backup" : "Restore drill";
       return `${name}: ${j.message ?? j.level}${j.finished_at ? ` (${relativeAge(j.finished_at)})` : ""}`;
     })
     .filter(Boolean)
@@ -76,7 +75,7 @@ export function HealthBar({ providers, backup, vm, app, onVmClick }: {
       )}
       {vm?.configured && (
         <button className="inline-flex items-center gap-1 hover:text-stone-200" title={vmTitle(vm)} onClick={onVmClick}>
-          <span className={cls("h-2 w-2 rounded-full", DOT[vm.level])} /> VM backup
+          <span className={cls("h-2 w-2 rounded-full", DOT[vm.level])} /> Backups
         </button>
       )}
       {app && !app.database.ok && (

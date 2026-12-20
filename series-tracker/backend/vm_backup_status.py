@@ -6,7 +6,8 @@ its health bar and as an alert instead of push notifications.
 
 Judging follows the writer's rules: red when a run failed, the backup is more than 36 hours old
 (a missed night) or the drill more than 8 days old; amber when a run reported a warning; green
-otherwise. A missing file means that job has not run yet.
+otherwise. A missing file means that job has not run yet; for the optional seedbox files
+(docs/SEEDBOX_BACKUP.md) it means the seedbox backup isn't set up, and they are left out.
 """
 
 from __future__ import annotations
@@ -16,7 +17,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-MAX_AGE = {"backup": timedelta(hours=36), "drill": timedelta(days=8)}
+MAX_AGE = {
+    "backup": timedelta(hours=36),
+    "drill": timedelta(days=8),
+    # The Whatbox seedbox backup (docs/SEEDBOX_BACKUP.md): same schema and rules, but optional,
+    # so a missing file means "not set up" and is left out rather than shown.
+    "seedbox": timedelta(hours=36),
+    "seedbox-drill": timedelta(days=8),
+}
+OPTIONAL = ("seedbox", "seedbox-drill")
 MAX_FILE_BYTES = 64 * 1024
 LEVELS = ("unknown", "green", "amber", "red")
 
@@ -79,6 +88,10 @@ def judge(kind: str, data: dict[str, Any] | None, now: datetime, error: str | No
                           if isinstance(offsite.get(k), (int, str))}
         pruned = offsite.get("pruned_for_cap")
         out["offsite"]["pruned_for_cap"] = [str(p)[:40] for p in pruned][:20] if isinstance(pruned, list) else []
+    if kind == "seedbox" and isinstance(data.get("seedbox"), dict):
+        box = data["seedbox"]
+        out["seedbox"] = {k: box.get(k) for k in ("databases", "media_files", "media_bytes", "bucket_bytes")
+                          if isinstance(box.get(k), int)}
     return out
 
 
@@ -101,15 +114,18 @@ def _read(path: Path) -> tuple[dict[str, Any] | None, str | None]:
 def vm_backup_status(status_dir: str, now: datetime | None = None) -> dict[str, Any]:
     """Both files judged, plus the worst level. ``configured`` False when no folder is set."""
     if not status_dir:
-        return {"configured": False, "level": "unknown", "backup": None, "drill": None}
+        return {"configured": False, "level": "unknown", **{k: None for k in MAX_AGE}}
     folder = Path(status_dir)
     now = now or datetime.now(timezone.utc)
     if not folder.is_dir():
-        return {"configured": True, "level": "red", "backup": None, "drill": None,
+        return {"configured": True, "level": "red", **{k: None for k in MAX_AGE},
                 "error": "The backup status folder isn't mounted."}
-    jobs = {}
-    for kind in ("backup", "drill"):
+    jobs: dict[str, Any] = {}
+    for kind in MAX_AGE:
         data, error = _read(folder / f"{kind}.json")
+        if kind in OPTIONAL and data is None and error is None:
+            jobs[kind] = None  # not set up
+            continue
         jobs[kind] = judge(kind, data, now, error)
-    level = max((j["level"] for j in jobs.values()), key=LEVELS.index)
+    level = max((j["level"] for j in jobs.values() if j), key=LEVELS.index)
     return {"configured": True, "level": level, **jobs}
