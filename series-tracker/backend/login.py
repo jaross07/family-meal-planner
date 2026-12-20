@@ -165,6 +165,8 @@ def _cookie_secure(request: Request) -> bool:
 async def _recheck(request: Request, conn: aiosqlite.Connection, token_hash: str, user: SessionUser) -> SessionUser | None:
     """Ask ABS (with the server token) whether the user still exists, is active and allowed.
     Returns the refreshed user, None when the session must end, or the same user if ABS can't say."""
+    if get_write_lock().locked():
+        return user  # a sync is writing; never make a page wait for it, check on a later request
     cfg = await effective_settings(conn, request.app.state.settings)
     if not (cfg.ABS_URL and cfg.ABS_API_TOKEN):
         return user

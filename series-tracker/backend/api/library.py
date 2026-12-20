@@ -56,6 +56,16 @@ WANTED_COLUMNS = BOOK_COLUMNS.replace(
     "b.sequence, b.series_id,", "m.wanted_sequence AS sequence, m.wanted_series_id AS series_id,", 1)
 assert WANTED_COLUMNS != BOOK_COLUMNS
 
+# Wanted counts per series, computed once and joined (as ``wc``): v_missing_books picks each book's
+# series in a subquery, so a per-series correlated count would evaluate the view once per series.
+WANTED_COUNTS = """
+    LEFT JOIN (SELECT wanted_series_id AS series_id,
+                      sum(release_status = 'released') AS missing_count,
+                      sum(release_status <> 'released') AS upcoming_count
+               FROM v_missing_books WHERE wanted_series_id IS NOT NULL GROUP BY wanted_series_id) wc
+      ON wc.series_id = s.id
+"""
+
 
 # -- dashboard & search -------------------------------------------------------------------------
 
@@ -145,7 +155,7 @@ async def list_series(
         clauses.append("s.tracking_mode = ?")
         params.append(tracking_mode)
     if has_missing is not None:
-        clauses.append(("" if has_missing else "NOT ") + "EXISTS (SELECT 1 FROM v_missing_books m WHERE m.wanted_series_id = s.id)")
+        clauses.append(("" if has_missing else "NOT ") + "COALESCE(wc.missing_count + wc.upcoming_count, 0) > 0")
     if unlinked:
         clauses.append("s.audible_series_asin IS NULL AND s.hardcover_series_id IS NULL")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -158,11 +168,9 @@ async def list_series(
                s.audible_series_asin, s.hardcover_series_id,
                (SELECT count(*) FROM book_series bs JOIN books b ON b.id = bs.book_id
                  WHERE bs.series_id = s.id AND b.ownership_status IN ('owned', 'owned_via_omnibus')) AS owned_count,
-               (SELECT count(*) FROM v_missing_books m WHERE m.wanted_series_id = s.id AND m.release_status = 'released')
-                 AS missing_count,
-               (SELECT count(*) FROM v_missing_books m WHERE m.wanted_series_id = s.id AND m.release_status <> 'released')
-                 AS upcoming_count
+               COALESCE(wc.missing_count, 0) AS missing_count, COALESCE(wc.upcoming_count, 0) AS upcoming_count
         FROM series s JOIN authors a ON a.id = s.author_id
+        {WANTED_COUNTS}
         {where}
         ORDER BY a.name, s.title LIMIT ? OFFSET ?
         """,
@@ -621,15 +629,14 @@ async def get_author(author_id: str, conn: aiosqlite.Connection = Depends(get_co
     author["aliases"] = json.loads(author.pop("aliases_json") or "[]")
     author["series"] = await fetch_all(
         conn,
-        """
+        f"""
         SELECT s.id, s.title, s.tracking_mode, s.edition_preference, s.is_completed, s.last_synced_at,
                (SELECT count(*) FROM book_series bs JOIN books b ON b.id = bs.book_id
                  WHERE bs.series_id = s.id AND b.ownership_status IN ('owned', 'owned_via_omnibus')) AS owned_count,
-               (SELECT count(*) FROM v_missing_books m WHERE m.wanted_series_id = s.id AND m.release_status = 'released')
-                 AS missing_count,
-               (SELECT count(*) FROM v_missing_books m WHERE m.wanted_series_id = s.id AND m.release_status <> 'released')
-                 AS upcoming_count
-        FROM series s WHERE s.author_id = ?
+               COALESCE(wc.missing_count, 0) AS missing_count, COALESCE(wc.upcoming_count, 0) AS upcoming_count
+        FROM series s
+        {WANTED_COUNTS}
+        WHERE s.author_id = ?
         ORDER BY s.tracking_mode = 'ignored', s.title COLLATE NOCASE
         """,
         (author_id,),
