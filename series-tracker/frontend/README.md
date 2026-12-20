@@ -29,7 +29,8 @@ React 19 + Vite + Tailwind 4 + Lucide, TypeScript. It talks only to the Session 
   `/home/ubuntu/backups/status:/backup-status:ro`). Red or amber shows a banner on every page;
   details are under Settings → Jobs & backups. This replaces phone alerts for backups. The
   seedbox backup's `seedbox.json` and `seedbox-drill.json` (docs/SEEDBOX_BACKUP.md) in the same
-  folder are shown the same way once they exist; until then they're hidden.
+  folder are shown the same way once they exist; until then they're hidden. So is the VM's
+  auto-deploy (`deploy.json`, docs/DEPLOY.md): a failed deploy shows a red banner.
 
 Ownership rule shown in the UI: owning the other edition counts as owning the book
 ("Owned (other edition)"); a dramatization split into parts counts only when every part is

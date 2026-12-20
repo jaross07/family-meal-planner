@@ -105,6 +105,8 @@ Each run writes a small JSON file to `STATUS_DIR` (default
 
 - `backup.json`, written by every nightly backup
 - `drill.json`, written by every `restore.sh --drill`
+- `deploy.json`, written by `scripts/auto-deploy.sh` when it deploys or a deploy fails
+  ([DEPLOY.md](DEPLOY.md)); same format, `kind` `deploy`, `stamp` the commit, no age limit
 
 The series tracker reads these and shows backup health. Format (schema 1):
 

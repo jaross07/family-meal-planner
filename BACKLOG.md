@@ -73,16 +73,47 @@ Nothing yet.
 
 ## Series tracker
 
+Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
+
 ### Monitor / follow up
+
+- **Confirm the first VM run filled in.** Fresh database on the VM (Justin's choice,
+  2026-12-20): the first ABS sync starts a minute after startup and the first catalog sync
+  after 30 minutes. Check the Missing and Series lists look like the laptop test (about 656
+  series) by the next day. (2026-12-20)
+- **Confirm auto-deploy works.** After the next merge to main, `cat ~/backups/status/deploy.json`
+  should show the new commit within about 15 minutes, and Settings → Jobs & backups in the
+  tracker should list "Auto-deploy from GitHub". (2026-12-20)
+- **Run the one-time tracker restore check** in docs/DEPLOY.md once the first nightly
+  snapshot exists (after 03:00 Pacific). (2026-12-20)
 
 - **Check the seedbox backup status appears in the tracker** once it is
   deployed. The UI reads `seedbox.json` and `seedbox-drill.json` from the
-  mounted `~/backups/status` folder (Session 5, commit 7adefae); Session 6's
-  compose file must mount that folder. (2026-12-20)
+  mounted `~/backups/status` folder (Session 5, commit 7adefae); the Session 6
+  compose service mounts it. (2026-12-20)
 
 ### To do
 
 Nothing yet.
+
+### Enhancements / ideas
+
+Nothing yet.
+
+## Oracle VM (deploys and Cloudflare)
+
+Docs: [docs/DEPLOY.md](docs/DEPLOY.md).
+
+### Monitor / follow up
+
+Nothing yet.
+
+### To do
+
+- **Remove the leftover Chaptarr route and Access app.** Chaptarr was removed in PR 1, but
+  the tunnel still routes `chaptarr.nobleshrew.com` to `http://chaptarr:8789` and the
+  "chaptarr" Access application (with a Bypass on `/api*`) still exists. Delete both in
+  Cloudflare. (2026-12-20)
 
 ### Enhancements / ideas
 

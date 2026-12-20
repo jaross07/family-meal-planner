@@ -1,0 +1,12 @@
+[Unit]
+Description=family-meal-planner auto-deploy (pull main from GitHub, rebuild when it changed)
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+ExecStart=/home/ubuntu/family-meal-planner/scripts/auto-deploy.sh
+Nice=10
+TimeoutStartSec=45min

@@ -9,7 +9,7 @@
 | narrator_scan     | Mon 06:00       |
 | digest            | DIGEST_CRON     |
 | flush             | every 15 min    |
-| backup            | daily 03:30     |
+| backup            | daily 03:00     |
 | backup_verify     | Sun 04:00       |
 
 Each job runs at most once at a time (``max_instances=1``), missed runs are coalesced, and a
@@ -102,7 +102,8 @@ def build_scheduler(cfg: Settings, runner: JobRunner,
     add("narrator_scan", CronTrigger(day_of_week="mon", hour=6, minute=0, timezone=tz))
     add("digest", cron_trigger(cfg.DIGEST_CRON, timezone=tz))
     add("flush", IntervalTrigger(minutes=15, timezone=tz))
-    add("backup", CronTrigger(hour=3, minute=30, timezone=tz))
+    # 03:00 so the VM backup at 03:15 (scripts/backup.sh) copies tonight's snapshot, not last night's.
+    add("backup", CronTrigger(hour=3, minute=0, timezone=tz))
     add("backup_verify", CronTrigger(day_of_week="sun", hour=4, minute=0, timezone=tz))
     return scheduler
 

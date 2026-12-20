@@ -231,7 +231,11 @@ export default function App() {
             )}
             role="alert"
           >
-            <span className="font-medium">{vm.level === "red" ? "Backups need attention." : "Backup warning."}</span>
+            <span className="font-medium">
+              {!vm.error && VM_JOBS.every(([k]) => k === "deploy" || !vm[k] || (vm[k]!.level !== "red" && vm[k]!.level !== "amber"))
+                ? "Auto-deploy needs attention."
+                : vm.level === "red" ? "Backups need attention." : "Backup warning."}
+            </span>
             <span>
               {vm.error ??
                 VM_JOBS.map(([k]) => vm[k])

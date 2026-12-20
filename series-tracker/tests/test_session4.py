@@ -455,7 +455,7 @@ def test_scheduler_has_every_job(tmp_path: Path) -> None:
     assert set(jobs) == {"abs_sync", "health", "catalog_sync", "release_check", "narrator_scan", "digest", "flush",
                          "backup", "backup_verify"}
     assert "day_of_week='sun'" in str(jobs["digest"].trigger) and "hour='8'" in str(jobs["digest"].trigger)
-    assert "hour='3', minute='30'" in str(jobs["backup"].trigger)
+    assert "hour='3', minute='0'" in str(jobs["backup"].trigger)
 
 
 # -- calendar, hygiene, health ------------------------------------------------------------------
