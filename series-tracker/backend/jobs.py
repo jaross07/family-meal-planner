@@ -28,6 +28,7 @@ from backend.health import run_health_checks
 from backend.matcher import refresh_release_status
 from backend.settings_store import effective_settings
 from backend.sync_abs import sync_abs_library
+from backend.watch_link import refresh_standalones
 
 logger = logging.getLogger(__name__)
 
@@ -105,13 +106,15 @@ async def job_health(cfg: Settings) -> dict[str, Any]:
 async def job_catalog_sync(cfg: Settings) -> dict[str, Any]:
     eff = await resolve_settings(cfg)
     result = await sync_catalog(db_path=eff.db_path, settings=eff, today=local_today(eff))
+    standalones = await refresh_standalones(db_path=eff.db_path, settings=eff, today=local_today(eff))
     discovery = await discover_new_series(db_path=eff.db_path, settings=eff, today=local_today(eff))
-    if discovery.new_series_ids:
+    new_series = list(dict.fromkeys([*standalones.new_series_ids, *discovery.new_series_ids]))
+    if new_series:
         # Fill in a newly found series now rather than tomorrow, so it isn't listed with book 1 only.
-        await sync_catalog(db_path=eff.db_path, settings=eff, today=local_today(eff),
-                           series_ids=discovery.new_series_ids)
+        await sync_catalog(db_path=eff.db_path, settings=eff, today=local_today(eff), series_ids=new_series)
     return {"status": result.status, "series": result.series_processed, "failed": result.series_failed,
-            "new_missing": result.new_missing, "discovery": _plain(discovery)}
+            "new_missing": result.new_missing, "discovery": _plain(discovery),
+            "standalones": _plain(standalones)}
 
 
 async def job_narrator_scan(cfg: Settings) -> dict[str, Any]:
@@ -141,7 +144,7 @@ async def job_release_check(cfg: Settings, today: date | None = None) -> dict[st
             if await queue_event(
                 conn, "released_today",
                 {"book_id": row["id"], "title": row["title"], "series": row["series_title"],
-                 "sequence": row["sequence"], "release_date": row["release_date"]},
+                 "sequence": row["sequence"], "release_date": row["release_date"], "author": row["author_name"]},
                 book_id=row["id"], series_id=row["series_id"], release_date=row["release_date"],
             ):
                 queued += 1

@@ -119,6 +119,8 @@ export interface Book {
   slip_count: number;
   narrators: string | null;
   covered_by_edition?: number;
+  /** A book in no series tracked on its own (added from a link). */
+  watched?: number;
   // list endpoints
   series_title?: string | null;
   author_name?: string;
@@ -275,6 +277,17 @@ export interface UpNextSeries {
         action: "listen" | "get" | "wait";
       }
     | null;
+}
+
+export interface WatchLinkResult {
+  asin: string;
+  kind: "series" | "book";
+  book_id: string | null;
+  author_id: string | null;
+  title: string;
+  series_id: string | null;
+  series_title: string | null;
+  owned: boolean;
 }
 
 export interface FollowedAuthor {

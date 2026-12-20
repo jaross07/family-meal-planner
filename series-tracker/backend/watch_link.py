@@ -1,0 +1,172 @@
+"""Track a book from a pasted link, and keep series-less wanted books up to date.
+
+* :func:`asin_from_link` reads the Audible ID from an Audible or Amazon product link (any region)
+  or a bare ASIN.
+* :func:`watch_book` looks the ASIN up on Audible. A book in a series starts tracking that series
+  (the caller fills it in with a one-series catalog sync); a book in no series is stored
+  series-less with ``watched = 1``, which makes it wanted (migration 008) without following its
+  author.
+* :func:`refresh_standalones` runs with the nightly catalog job: series-less wanted books (watched
+  ones and followed authors' announcements) get their release dates refreshed, and a book Audible
+  has since put in a series moves into it, the series being tracked from then on.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import aiosqlite
+import httpx
+
+from backend.config import Settings, get_settings
+from backend.db import get_write_lock, init_db, open_db
+from backend.discovery import add_watch_series, upsert_standalone
+from backend.matcher import MatchContext, SeriesInfo, capture_release_date, upsert_upstream_book
+from backend.providers.audible import AudibleProvider
+from backend.providers.models import ProviderBook
+
+_ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
+_HOST_RE = re.compile(r"(^|\.)(audible|amazon)\.[a-z]{2,3}(\.[a-z]{2})?$")
+# Path segments that come right before the ID: /pd/<slug>/<ASIN>, /pd/<ASIN>, /dp/<ASIN>,
+# /gp/product/<ASIN>, /ac/<ASIN>.
+_MARKERS = {"pd", "dp", "product", "ac"}
+
+
+class LinkError(ValueError):
+    """The text is not an Audible/Amazon link or ASIN we can read."""
+
+
+def asin_from_link(text: str) -> str:
+    raw = (text or "").strip()
+    if _ASIN_RE.match(raw.upper()) and raw.isalnum():
+        return raw.upper()
+    url = raw if "://" in raw else f"https://{raw}"
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if not _HOST_RE.search(host):
+        raise LinkError("Paste an Audible or Amazon link, or an Audible book ID like B0HW9GV2SG.")
+    for key in ("asin", "ASIN"):
+        for value in parse_qs(parts.query).get(key, []):
+            if _ASIN_RE.match(value.upper()):
+                return value.upper()
+    segments = [s for s in parts.path.split("/") if s]
+    markers = [i for i, seg in enumerate(segments) if seg.lower() in _MARKERS]
+    tail = segments[markers[0] + 1:] if markers else segments
+    candidates = [seg.upper() for seg in tail if _ASIN_RE.match(seg.upper()) and any(c.isdigit() for c in seg)]
+    if not candidates:
+        raise LinkError("That link has no book ID in it. Open the book's own page and copy that link.")
+    return candidates[-1]
+
+
+@dataclass
+class WatchResult:
+    kind: str  # series | book
+    book_id: str | None
+    author_id: str | None
+    title: str
+    series_id: str | None = None
+    series_title: str | None = None
+    owned: bool = False
+
+
+async def _one(conn: aiosqlite.Connection, sql: str, params: tuple[Any, ...]) -> aiosqlite.Row | None:
+    cursor = await conn.execute(sql, params)
+    row = await cursor.fetchone()
+    await cursor.close()
+    return row
+
+
+async def _place_in_series(conn: aiosqlite.Connection, book: ProviderBook, ctx: MatchContext) -> tuple[str, str, str]:
+    """Track the book's (primary) series and put the book in it. Returns (series_id, title, book_id)."""
+    ref = book.primary_series
+    assert ref is not None and ref.name
+    series_id = await add_watch_series(conn, ref.name, book.authors[0], ref.provider_series_id)
+    row = await _one(conn, "SELECT * FROM series WHERE id = ?", (series_id,))
+    assert row is not None
+    info = SeriesInfo(series_id, row["title"], row["author_id"], row["tracking_mode"], row["edition_preference"],
+                      row["last_synced_at"] is None)
+    upserted = await upsert_upstream_book(conn, info, book, ref.sequence, ctx)
+    return series_id, row["title"], upserted.book_id
+
+
+NOT_ON_AUDIBLE = ("Audible doesn't list an audiobook with that ID. For a Kindle or print page, open the "
+                  "Audible edition and paste that link instead.")
+
+
+async def watch_book(conn: aiosqlite.Connection, book: ProviderBook, today: date) -> WatchResult:
+    """Start tracking a looked-up book (the caller holds the write lock and commits)."""
+    if not book.authors:
+        raise LookupError("Audible lists no author for that book, so it can't be tracked.")
+    ctx = MatchContext(today=today)
+    if book.primary_series is not None and book.primary_series.name:
+        series_id, series_title, book_id = await _place_in_series(conn, book, ctx)
+        row = await _one(conn, "SELECT author_id, ownership_status FROM books WHERE id = ?", (book_id,))
+        return WatchResult("series", book_id, row["author_id"] if row else None, book.title, series_id, series_title,
+                           owned=bool(row) and row["ownership_status"] in ("owned", "owned_via_omnibus"))
+    book_id = await upsert_standalone(conn, book, ctx)
+    if book_id is None:
+        raise LookupError("Audible lists no author for that book, so it can't be tracked.")
+    await conn.execute("UPDATE books SET watched = 1 WHERE id = ?", (book_id,))
+    row = await _one(conn, "SELECT author_id, ownership_status FROM books WHERE id = ?", (book_id,))
+    assert row is not None
+    return WatchResult("book", book_id, row["author_id"], book.title,
+                       owned=row["ownership_status"] in ("owned", "owned_via_omnibus"))
+
+
+@dataclass
+class RefreshResult:
+    checked: int = 0
+    dates_changed: int = 0
+    moved_to_series: int = 0
+    new_series_ids: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+async def refresh_standalones(
+    db_path: str | Path | None = None,
+    settings: Settings | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    provider_kwargs: dict[str, Any] | None = None,
+    today: date | None = None,
+) -> RefreshResult:
+    """Release dates and late series assignment for wanted books that are in no series."""
+    cfg = settings or get_settings()
+    target = db_path or cfg.db_path
+    await init_db(target)
+    result = RefreshResult()
+    ctx = MatchContext(today=today or date.today())
+    audible = AudibleProvider(regions=cfg.audible_regions_list, transport=transport, **(provider_kwargs or {}))
+    try:
+        async with open_db(target) as conn:
+            cursor = await conn.execute(
+                "SELECT asin FROM v_missing_books WHERE series_id IS NULL AND asin IS NOT NULL")
+            asins = [r["asin"] for r in await cursor.fetchall()]
+            await cursor.close()
+            if not asins:
+                return result
+            try:
+                products = await audible.get_products(asins)
+            except Exception as exc:  # a provider outage must not fail the catalog job
+                result.errors.append(str(exc))
+                return result
+            async with get_write_lock():
+                for asin, book in products.items():
+                    row = await _one(conn, "SELECT * FROM books WHERE asin = ? AND series_id IS NULL", (asin,))
+                    if row is None:
+                        continue
+                    result.checked += 1
+                    if book.primary_series is not None and book.primary_series.name and book.authors:
+                        series_id, _, _ = await _place_in_series(conn, book, ctx)
+                        result.moved_to_series += 1
+                        result.new_series_ids.append(series_id)
+                    elif await capture_release_date(conn, row, book.release_date, book.source_provider, ctx, None):
+                        result.dates_changed += 1
+                await conn.commit()
+    finally:
+        await audible.aclose()
+    return result

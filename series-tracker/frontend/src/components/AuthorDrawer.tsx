@@ -1,4 +1,4 @@
-import { BellOff, BellRing, ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
+import { BellOff, BellRing, ChevronDown, ChevronRight, ExternalLink, Eye, EyeOff } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, type AuthorDetail, type AuthorSeries, type Book, type TrackingMode } from "../api";
 import { useApp } from "../context";
@@ -47,6 +47,12 @@ export function AuthorDrawer({ authorId, onClose }: { authorId: string; onClose:
     const ok = await run(s.id, () => api.put("/api/series/bulk", { ids: [s.id], changes: { tracking_mode: mode } }),
       `${s.title}: ${MODE_LABEL[mode].toLowerCase()}`);
     if (ok) app.changed(); // reloads this page too: missing and upcoming counts depend on the mode
+  }
+
+  async function watchBook(b: Book) {
+    const ok = await run(b.id, () => api.put(`/api/books/${b.id}/watch`, { watched: !b.watched }),
+      b.watched ? `Stopped watching ${b.title}` : `Watching ${b.title}`);
+    if (ok) app.changed();
   }
 
   function toggle(id: string) {
@@ -133,8 +139,11 @@ export function AuthorDrawer({ authorId, onClose }: { authorId: string; onClose:
         {standalone.length > 0 && (
           <li>
             <div className="px-5 pb-1 pt-3 text-sm font-medium">Not in a series</div>
-            <p className="px-5 pb-1 text-xs text-stone-500">Standalones, and announced books Audible hasn't put in a series yet.</p>
-            <BookRows books={standalone} />
+            <p className="px-5 pb-1 text-xs text-stone-500">
+              Standalones, and announced books Audible hasn't put in a series yet.{" "}
+              {following ? "Unowned ones are tracked while you follow the author." : "Watch one to track it without following the author."}
+            </p>
+            <BookRows books={standalone} onWatch={following ? undefined : watchBook} busy={busy} />
           </li>
         )}
       </ul>
@@ -142,7 +151,7 @@ export function AuthorDrawer({ authorId, onClose }: { authorId: string; onClose:
   );
 }
 
-function BookRows({ books }: { books: Book[] }) {
+function BookRows({ books, onWatch, busy }: { books: Book[]; onWatch?: (b: Book) => void; busy?: string | null }) {
   if (books.length === 0) return <p className="px-11 pb-3 text-xs text-stone-500">No books stored yet. The nightly sync fills them in.</p>;
   return (
     <ul className="pb-2">
@@ -157,6 +166,12 @@ function BookRows({ books }: { books: Book[] }) {
             {b.narrators && <span className="block truncate text-xs text-stone-500">{b.narrators}</span>}
           </span>
           <StateBadge book={b} />
+          {onWatch && b.ownership_status === "missing" && (
+            <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => onWatch(b)}
+              title={b.watched ? "Stop tracking this book" : "Track this book"} aria-pressed={!!b.watched}>
+              {busy === b.id ? <Spinner className="h-3.5 w-3.5" /> : b.watched ? <Eye className="h-3.5 w-3.5 text-amber-400" /> : <EyeOff className="h-3.5 w-3.5" />}
+            </button>
+          )}
           <span className="w-24 shrink-0 text-right text-xs text-stone-400">{fmtDate(b.release_date)}</span>
           <CopyButton book={b} />
         </li>

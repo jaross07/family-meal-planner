@@ -1,8 +1,9 @@
-import { BellOff, BellRing, PenLine, Plus } from "lucide-react";
+import { BellOff, BellRing, Link2, PenLine, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { api, type Book, type FollowedAuthor } from "../api";
 import { Cover, CopyButton, EditionBadge } from "../components/book";
 import { Empty, ErrorBox, Loading, Spinner, useAction, useLoad } from "../components/ui";
+import { WatchModal } from "../components/WatchModal";
 import { useApp } from "../context";
 import { fmtDate, seqLabel } from "../util";
 
@@ -12,6 +13,7 @@ export function AuthorsView() {
   const list = useLoad(() => api.get<FollowedAuthor[]>("/api/authors/followed"), []);
   const releases = useLoad(() => api.get<Book[]>("/api/authors/releases", { limit: 100 }), []);
   const [name, setName] = useState("");
+  const [byLink, setByLink] = useState(false);
   const { busy, run } = useAction();
 
   async function follow(e: FormEvent) {
@@ -47,6 +49,11 @@ export function AuthorsView() {
             {busy === "add" ? <Spinner className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />} Follow
           </button>
         </form>
+        <div className="flex justify-end border-b border-stone-800 px-3 py-2">
+          <button className="btn btn-sm" onClick={() => setByLink(true)}>
+            <Link2 className="h-3.5 w-3.5" /> Track a book by link
+          </button>
+        </div>
         <p className="border-b border-stone-800 px-3 py-2 text-xs text-stone-500">
           Every night the tracker checks Audible for each followed author. A new series is added to your series list, and a
           book that isn't in a series yet is listed here until Audible gives it one.
@@ -102,6 +109,7 @@ export function AuthorsView() {
           ))}
         </ul>
       </div>
+      {byLink && <WatchModal onClose={() => setByLink(false)} onAdded={() => { list.reload(); releases.reload(); }} />}
     </div>
   );
 }

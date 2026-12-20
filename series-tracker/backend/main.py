@@ -55,6 +55,7 @@ def create_app(
                   docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
     app.state.settings = cfg
     app.state.transport = transport
+    app.state.background = set()  # one-off tasks started by API calls (kept referenced until done)
     app.state.jwks = JWKSCache(transport)
     app.state.runner = JobRunner(cfg)
     app.state.scheduler = None
