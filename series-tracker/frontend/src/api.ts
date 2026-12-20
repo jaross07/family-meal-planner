@@ -279,6 +279,15 @@ export interface UpNextSeries {
     | null;
 }
 
+/** A link matched by title alone comes back for confirmation instead of being tracked. */
+export interface WatchLinkConfirm {
+  kind: "confirm";
+  asin: string;
+  title: string;
+  authors: string[];
+  series_title: string | null;
+}
+
 export interface WatchLinkResult {
   asin: string;
   kind: "series" | "book";

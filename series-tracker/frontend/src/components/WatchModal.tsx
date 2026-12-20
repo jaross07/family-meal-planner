@@ -1,6 +1,6 @@
 import { Eye, Link2, Search, UserPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { api, type UpstreamHit, type WatchLinkResult } from "../api";
+import { api, type UpstreamHit, type WatchLinkConfirm, type WatchLinkResult } from "../api";
 import { useApp } from "../context";
 import { fmtDate } from "../util";
 import { Empty, ErrorBox, Field, Modal, Spinner, Toggle, errorText, useAction, useToast } from "./ui";
@@ -19,14 +19,20 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
   const [link, setLink] = useState("");
   const [linkError, setLinkError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [confirm, setConfirm] = useState<WatchLinkConfirm | null>(null);
 
-  async function addLink(e: FormEvent) {
-    e.preventDefault();
-    if (!link.trim()) return;
+  async function addLink(e: FormEvent | null, value = link.trim()) {
+    e?.preventDefault();
+    if (!value) return;
     setAdding(true);
     setLinkError(null);
+    setConfirm(null);
     try {
-      const r = await api.post<WatchLinkResult>("/api/watchlist/link", { link: link.trim() });
+      const r = await api.post<WatchLinkResult | WatchLinkConfirm>("/api/watchlist/link", { link: value });
+      if (r.kind === "confirm") {
+        setConfirm(r);
+        return;
+      }
       onAdded();
       app.changed();
       if (r.owned) toast(`You already own ${r.title}.`);
@@ -108,6 +114,18 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
           </div>
         </Field>
         {linkError && <ErrorBox error={linkError} />}
+        {confirm && (
+          <div className="flex items-center gap-2 rounded-md border border-stone-700 bg-stone-900 px-3 py-2 text-sm">
+            <span className="min-w-0 flex-1">
+              Is this the book? <b>{confirm.title}</b> by {confirm.authors.join(", ") || "unknown author"}
+              {confirm.series_title && <> ({confirm.series_title})</>}
+            </span>
+            <button type="button" className="btn btn-sm btn-primary" disabled={adding} onClick={() => addLink(null, confirm.asin)}>
+              Track it
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => setConfirm(null)}>No</button>
+          </div>
+        )}
       </form>
       <form className="mb-4 space-y-3" onSubmit={search}>
         <Field label="Search Audible">

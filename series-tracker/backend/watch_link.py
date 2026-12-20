@@ -138,10 +138,12 @@ NOT_FOUND_ELSEWHERE = ("Couldn't find the audiobook of that book on Audible. Pas
 async def resolve_link(
     link: ParsedLink, audible: AudibleProvider, hardcover_key: str = "",
     transport: httpx.AsyncBaseTransport | None = None,
-) -> ProviderBook | None:
-    """The Audible product a link points to, or None. Raises LinkError for setup or page problems."""
+) -> tuple[ProviderBook | None, bool]:
+    """(the Audible product a link points to or None, sure). ``sure`` is False when the match was
+    made by title alone (no author known): the caller asks before tracking it, since a common
+    title can belong to someone else's book. Raises LinkError for setup or page problems."""
     if link.kind == "asin":
-        return await audible.get_product(link.value)
+        return await audible.get_product(link.value), True
     if link.kind == "hardcover":
         if not hardcover_key:
             raise LinkError("Hardcover links need the Hardcover API key. Add it under Settings > Keys.")
@@ -154,10 +156,10 @@ async def resolve_link(
             raise LookupError("Hardcover has no book at that link.")
         found = await audible.get_product(book.asin) if book.asin else None
         if found is not None and found.edition_type == "standard" and part_info(found.title) == (None, None):
-            return found
+            return found, True
         # No audio edition on Hardcover, or its newest one is a dramatized/split release: look for
         # the regular edition, keeping Hardcover's own pick if Audible has nothing better.
-        return await find_on_audible(audible, book.title, book.authors) or found
+        return (await find_on_audible(audible, book.title, book.authors) or found), bool(book.authors)
     goodreads = GoodreadsProvider(transport=transport)
     try:
         page = await goodreads.get_book(link.value)
@@ -166,9 +168,9 @@ async def resolve_link(
     finally:
         await goodreads.aclose()
     if page is not None:
-        return await find_on_audible(audible, page.title, page.authors)
+        return await find_on_audible(audible, page.title, page.authors), bool(page.authors)
     if link.title_hint:
-        return await find_on_audible(audible, link.title_hint, [])
+        return await find_on_audible(audible, link.title_hint, []), False
     raise LinkError("Goodreads didn't let the tracker read that page. Paste the Audible link instead.")
 
 
@@ -203,8 +205,8 @@ async def _place_in_series(conn: aiosqlite.Connection, book: ProviderBook, ctx: 
     return series_id, row["title"], upserted.book_id
 
 
-NOT_ON_AUDIBLE = ("Audible doesn't list an audiobook with that ID. For a Kindle or print page, open the "
-                  "Audible edition and paste that link instead.")
+NOT_ON_AUDIBLE = ("Audible doesn't list an audiobook with that ID. For a Kindle or print page, or an ISBN, "
+                  "open the Audible edition and paste that link instead.")
 
 
 async def watch_book(conn: aiosqlite.Connection, book: ProviderBook, today: date) -> WatchResult:

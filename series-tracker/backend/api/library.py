@@ -14,7 +14,7 @@ from typing import Any, Literal
 import aiosqlite
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.api.deps import base_settings, current_settings, fetch_all, fetch_one, get_conn, page, require_row
@@ -689,7 +689,7 @@ class WatchLinkIn(BaseModel):
 
 @router.post("/api/watchlist/link", status_code=status.HTTP_201_CREATED)
 async def watch_link(body: WatchLinkIn, request: Request, actor: Actor = Depends(require_actor),
-                     conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+                     conn: aiosqlite.Connection = Depends(get_conn)) -> Any:
     """Track a book from a pasted Audible/Amazon link: its series, or the book alone if it has none."""
     try:
         link = parse_link(body.link)
@@ -699,7 +699,7 @@ async def watch_link(body: WatchLinkIn, request: Request, actor: Actor = Depends
     audible = AudibleProvider(regions=cfg.audible_regions_list or ["us"], transport=request.app.state.transport)
     try:
         # Outside the write lock: these are network calls.
-        book = await resolve_link(link, audible, cfg.HARDCOVER_API_KEY, request.app.state.transport)
+        book, sure = await resolve_link(link, audible, cfg.HARDCOVER_API_KEY, request.app.state.transport)
     except LinkError as exc:
         raise HTTPException(422, str(exc)) from exc
     except LookupError as exc:
@@ -712,6 +712,10 @@ async def watch_link(body: WatchLinkIn, request: Request, actor: Actor = Depends
     if book is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_ON_AUDIBLE if link.kind == "asin" else NOT_FOUND_ELSEWHERE)
     asin = book.asin or link.value
+    if not sure:
+        # Matched by title alone: show it and let the user confirm (the UI re-sends the ASIN).
+        return JSONResponse({"kind": "confirm", "asin": asin, "title": book.title, "authors": book.authors,
+                             "series_title": book.primary_series.name if book.primary_series else None})
     async with get_write_lock():
         try:
             found = await watch_book(conn, book, local_today(cfg))

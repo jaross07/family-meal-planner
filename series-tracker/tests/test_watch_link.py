@@ -229,8 +229,11 @@ async def test_goodreads_blocked_falls_back_to_the_link_title(tmp_path: Path) ->
     cfg = make_settings(tmp_path)
     resp = await _post(cfg, lookup_router(with_search(lifesteal()), None, (403, "denied")),
                        "https://www.goodreads.com/book/show/218591717-overworld")
-    assert resp.status_code == 201, resp.text
-    assert resp.json()["asin"] == "B0FAKE0001"
+    # Matched by title alone (no author known): shown for confirmation, nothing tracked yet.
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"kind": "confirm", "asin": "B0FAKE0001", "title": "Overworld", "authors": ["Will Wight"],
+                           "series_title": None}
+    assert await rows(cfg.db_path, "SELECT * FROM books") == []
     nothing = await _post(cfg, lookup_router(with_search(lifesteal()), None, (403, "denied")),
                           "https://www.goodreads.com/book/show/1-some-other-book")
     assert nothing.status_code == 404 and "Audible" in nothing.json()["detail"]

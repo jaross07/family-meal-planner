@@ -47,6 +47,8 @@ def create_app(
         try:
             yield
         finally:
+            for task in list(app.state.background):  # one-off syncs started by API calls
+                task.cancel()
             scheduler = getattr(app.state, "scheduler", None)
             if scheduler is not None and scheduler.running:
                 scheduler.shutdown(wait=False)
