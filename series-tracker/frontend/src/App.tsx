@@ -11,13 +11,14 @@ import { AppCtx } from "./context";
 import { cls } from "./util";
 import { HygieneView } from "./views/Hygiene";
 import { MissingView } from "./views/Missing";
+import { AuthorsView } from "./views/Authors";
 import { NarratorsView } from "./views/Narrators";
 import { SeriesListView } from "./views/SeriesList";
 import { UpNextView } from "./views/UpNext";
 import { UpcomingView } from "./views/Upcoming";
 
-type View = "missing" | "upcoming" | "up-next" | "series" | "narrators" | "hygiene";
-const VIEWS: View[] = ["missing", "upcoming", "up-next", "series", "narrators", "hygiene"];
+type View = "missing" | "upcoming" | "up-next" | "series" | "authors" | "narrators" | "hygiene";
+const VIEWS: View[] = ["missing", "upcoming", "up-next", "series", "authors", "narrators", "hygiene"];
 const PROFILE_KEY = "series-tracker.profile";
 
 function viewFromHash(): View {
@@ -152,6 +153,7 @@ export default function App() {
     { id: "upcoming", label: "Upcoming", count: stats ? stats.upcoming + stats.tba : undefined, tone: "text-amber-300" },
     { id: "up-next", label: "Up Next" },
     { id: "series", label: "Series", count: stats?.series_tracked },
+    { id: "authors", label: "Authors", count: stats?.authors_followed },
     { id: "narrators", label: "Narrators", count: stats?.narrators_followed },
     { id: "hygiene", label: "Hygiene" },
   ];
@@ -240,6 +242,7 @@ export default function App() {
           {view === "upcoming" && <UpcomingView />}
           {view === "up-next" && <UpNextView />}
           {view === "series" && <SeriesListView initialQuery={initialQuery} />}
+          {view === "authors" && <AuthorsView />}
           {view === "narrators" && <NarratorsView initialQuery={initialQuery} />}
           {view === "hygiene" && <HygieneView />}
         </main>

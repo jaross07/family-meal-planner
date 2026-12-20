@@ -57,7 +57,7 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
   );
 }
 
-/** Follow the author: the nightly catalog sync adds any new series they start. */
+/** Follow the author: the nightly check adds their new series and lists their books outside a series. */
 function WatchAuthorButton({ series, onChange }: { series: SeriesDetail; onChange: (v: boolean) => void }) {
   const app = useApp();
   const { busy, run } = useAction();
@@ -66,10 +66,10 @@ function WatchAuthorButton({ series, onChange }: { series: SeriesDetail; onChang
     <button
       className={cls("badge", on ? "bg-amber-900/60 text-amber-200" : "bg-stone-800 text-stone-300 hover:bg-stone-700")}
       disabled={busy !== null}
-      title={on ? "New series by this author are added automatically. Click to stop." : "Add new series by this author automatically"}
+      title={on ? "New books and series by this author are picked up automatically. Click to stop." : "Pick up new books and series by this author automatically"}
       onClick={async () => {
         const ok = await run("watch", () => api.put("/api/authors/bulk", { ids: [series.author_id], changes: { watch_new_series: !on } }),
-          on ? `Stopped watching ${series.author_name}` : `Watching ${series.author_name} for new series`);
+          on ? `Stopped following ${series.author_name}` : `Following ${series.author_name}`);
         if (ok) {
           onChange(!on);
           app.changed();
@@ -77,7 +77,7 @@ function WatchAuthorButton({ series, onChange }: { series: SeriesDetail; onChang
       }}
     >
       {busy ? <Spinner className="h-3 w-3" /> : <BellRing className="h-3 w-3" />}
-      {on ? "Watching for new series" : "Watch for new series"}
+      {on ? "Following author" : "Follow author"}
     </button>
   );
 }

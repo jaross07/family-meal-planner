@@ -108,6 +108,8 @@ def _book_label(p: dict[str, Any]) -> str:
     series, seq = p.get("series"), p.get("sequence")
     if series:
         return f"{title} ({series}{' #' + str(seq) if seq else ''})"
+    if p.get("author"):
+        return f"{title} by {p['author']}"  # a followed author's book outside any series
     return title
 
 

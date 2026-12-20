@@ -7,8 +7,11 @@
   Titles in a series we already track are merged into it (so they can become Missing); everything
   else is stored series-less, which keeps it out of Missing and in the "From Followed Narrators"
   panel. One ``narrator_new_release`` per narrator/title, suppressed on a narrator's first scan.
-* **Series #1 discovery**: for authors with ``watch_new_series = 1``, an Audible search sorted by
-  release date finds book 1 of a series we do not know yet. The series is created (the next catalog
+* **Followed authors**: for authors with ``watch_new_series = 1``, an Audible search sorted by
+  release date finds book 1 of a series we do not know yet, and recent or upcoming books that are in
+  no series at all (stored series-less, shown under "From followed authors", one
+  ``new_announcement`` each). Dramatized and split editions never count as a new book or series.
+  For a new series, the series is created (the next catalog
   sync fills in the rest) and ``new_series_launch`` is queued, suppressed for launches older than
   ``recent_days`` so turning the watch on does not alert on an author's whole back catalogue.
 """
@@ -27,14 +30,17 @@ import httpx
 
 from backend.config import Settings, get_settings
 from backend.db import get_write_lock, init_db, open_db
+from backend.edition_coverage import part_info
 from backend.events import queue_event
 from backend.matcher import (
+    FUZZY_CROSS_SERIES,
     MatchContext,
     SeriesInfo,
     capture_release_date,
     classify_release,
     iso_date,
     link_narrators,
+    strict_title_ratio,
     upsert_upstream_book,
 )
 from backend.normalize import normalize_text, parse_sequence
@@ -276,8 +282,48 @@ async def scan_followed_narrators(
 class DiscoveryResult:
     authors_checked: int = 0
     series_created: int = 0
+    standalone_added: int = 0
     alerts: int = 0
     errors: list[str] = field(default_factory=list)
+
+
+async def _author_standalone(
+    conn: aiosqlite.Connection, book: ProviderBook, author: aiosqlite.Row, ctx: MatchContext,
+    result: DiscoveryResult,
+) -> None:
+    """A recent or upcoming book by a followed author that Audible has not put in a series (yet).
+
+    It is stored series-less, so it stays out of Missing and shows under "From followed authors".
+    Once Audible gives it a series, the series is found like any other (book 1 here, or the
+    catalog sync of a tracked series) and the row moves into it by its ASIN."""
+    if not book.asin:
+        return
+    existed = await _one(conn, "SELECT 1 FROM books WHERE asin = ?", (book.asin,))
+    if existed is None:
+        # Already on the shelf under another title form or filed in a series of the family's own
+        # (ABS rows often have no ASIN): not a new book.
+        owned = await _all(
+            conn, "SELECT title FROM books WHERE author_id = ? AND edition_type = 'standard' "
+                  "AND ownership_status IN ('owned', 'owned_via_omnibus', 'pending_ingest')", (author["id"],))
+        if any(strict_title_ratio(book.title, r["title"]) >= FUZZY_CROSS_SERIES for r in owned):
+            return
+    book_id = await upsert_standalone(conn, book, ctx)
+    if book_id is None:
+        return
+    if existed is None:
+        result.standalone_added += 1
+    row = await _one(conn, "SELECT * FROM books WHERE id = ?", (book_id,))
+    if row is None or row["ownership_status"] != "missing" or row["series_id"] is not None:
+        return  # owned already, or a book of a series the catalog sync looks after
+    if await queue_event(
+        conn,
+        "new_announcement",
+        {"book_id": book_id, "title": book.title, "author": author["name"], "series": None,
+         "release_date": iso_date(book.release_date)},
+        suppressed=False,
+        book_id=book_id,
+    ):
+        result.alerts += 1
 
 
 async def discover_new_series(
@@ -317,29 +363,45 @@ async def discover_new_series(
                             continue
                         if not passes_guardrails(book, cfg.allowed_languages_list):
                             continue
+                        if book.edition_type != "standard" or part_info(book.title) != (None, None):
+                            # A dramatized or split release ("Year One (2 of 3) [Dramatized
+                            # Adaptation]") is an edition of a book, not a new book or series.
+                            continue
+                        released = iso_date(book.release_date)
+                        recent = released is None or released >= cutoff
                         ref = next((r for r in book.series if parse_sequence(r.sequence)[0] == 1.0
                                     and not parse_sequence(r.sequence)[1]), None)
                         if ref is None or not ref.name:
+                            if not book.series and recent:
+                                await _author_standalone(conn, book, author, ctx, result)
                             continue
                         if ref.provider_series_id in known_asins or normalize_text(ref.name) in known_titles:
                             continue
                         series_id = await add_watch_series(conn, ref.name, author["name"], ref.provider_series_id)
                         known_asins.add(ref.provider_series_id)
                         known_titles.add(normalize_text(ref.name))
+                        # A book announced earlier without a series (and alerted then) that has now
+                        # been given one moves into it; its series launch is not news again.
+                        announced = book.asin is not None and await _one(
+                            conn,
+                            "SELECT 1 FROM books b JOIN notifications_log n ON n.book_id = b.id "
+                            "AND n.event_type = 'new_announcement' AND n.delivery_status <> 'suppressed' "
+                            "WHERE b.asin = ? AND b.series_id IS NULL",
+                            (book.asin,),
+                        ) is not None
                         info = SeriesInfo(series_id, ref.name, author["id"], "full_series", "standard", True)
                         upserted = await upsert_upstream_book(conn, info, book, ref.sequence, ctx)
                         result.series_created += 1
-                        released = iso_date(book.release_date)
-                        recent = released is None or released >= cutoff
+                        alert = recent and not announced
                         if await queue_event(
                             conn,
                             "new_series_launch",
                             {"series": ref.name, "author": author["name"], "book_id": upserted.book_id,
                              "title": book.title, "release_date": released},
-                            suppressed=not recent,
+                            suppressed=not alert,
                             book_id=upserted.book_id,
                             series_id=series_id,
-                        ) and recent:
+                        ) and alert:
                             result.alerts += 1
                     await conn.commit()
     finally:

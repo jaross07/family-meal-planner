@@ -77,7 +77,7 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
   async function watchAuthors() {
     const authorIds = [...new Set((rows ?? []).filter((s) => selected.has(s.id)).map((s) => s.author_id))];
     const ok = await run("bulk", () => api.put("/api/authors/bulk", { ids: authorIds, changes: { watch_new_series: true } }),
-      `Watching ${authorIds.length} author${authorIds.length === 1 ? "" : "s"} for new series`);
+      `Following ${authorIds.length} author${authorIds.length === 1 ? "" : "s"}`);
     if (ok) {
       setSelected(new Set());
       setTick((t) => t + 1);
@@ -169,8 +169,8 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
           <button className="btn btn-sm" disabled={busy !== null} onClick={() => bulk({ is_completed: true }, "Marked completed")}>
             Mark completed
           </button>
-          <button className="btn btn-sm" disabled={busy !== null} onClick={watchAuthors} title="Add new series by these authors automatically">
-            Watch authors
+          <button className="btn btn-sm" disabled={busy !== null} onClick={watchAuthors} title="Pick up new books and series by these authors automatically">
+            Follow authors
           </button>
           <button className="btn btn-sm" disabled={busy !== null} onClick={ignoreAuthors} title="Ignore every series by these authors">
             Ignore authors
@@ -228,7 +228,7 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
                 <td className="py-2 pr-3 text-stone-400">
                   {s.author_name}
                   {s.author_watch_new_series ? (
-                    <BellRing className="ml-1.5 inline h-3.5 w-3.5 align-[-2px] text-amber-400" aria-label="Watching for new series" />
+                    <BellRing className="ml-1.5 inline h-3.5 w-3.5 align-[-2px] text-amber-400" aria-label="Following this author" />
                   ) : null}
                 </td>
                 <td className={cls("py-2 pr-3", s.tracking_mode === "ignored" ? "text-stone-600" : "text-stone-300")}>{MODE_LABEL[s.tracking_mode]}</td>

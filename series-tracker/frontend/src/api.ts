@@ -166,6 +166,7 @@ export interface Stats {
   series_tracked: number;
   authors: number;
   narrators_followed: number;
+  authors_followed: number;
   acquiring: number;
   notifications_failed: number;
   last_runs: { job_type: string; status: string; started_at: string; finished_at: string | null }[];
@@ -274,6 +275,13 @@ export interface UpNextSeries {
         action: "listen" | "get" | "wait";
       }
     | null;
+}
+
+export interface FollowedAuthor {
+  id: string;
+  name: string;
+  series_count: number;
+  owned_count: number;
 }
 
 export interface Narrator {

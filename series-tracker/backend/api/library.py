@@ -60,6 +60,7 @@ async def dashboard(conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str,
                (SELECT count(*) FROM series WHERE tracking_mode <> 'ignored') AS series_tracked,
                (SELECT count(*) FROM authors WHERE ignored = 0) AS authors,
                (SELECT count(*) FROM narrators WHERE followed = 1) AS narrators_followed,
+               (SELECT count(*) FROM authors WHERE watch_new_series = 1 AND ignored = 0) AS authors_followed,
                (SELECT count(*) FROM books WHERE ownership_status = 'pending_ingest') AS acquiring,
                (SELECT count(*) FROM notifications_log WHERE delivery_status = 'failed') AS notifications_failed
         """,
@@ -549,6 +550,46 @@ async def narrator_releases(limit: int = 50, conn: aiosqlite.Connection = Depend
           AND b.covered_by_edition = 0
           AND (b.release_date IS NULL OR b.release_date >= date('now', '-90 days'))
         ORDER BY b.release_date DESC LIMIT ?
+        """,
+        (max(1, min(limit, 200)),),
+    )
+
+
+# -- followed authors ---------------------------------------------------------------------------
+
+
+@router.get("/api/authors/followed")
+async def followed_authors(conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    """Authors whose new books and series are picked up by discovery."""
+    return await fetch_all(
+        conn,
+        """
+        SELECT a.id, a.name,
+               (SELECT count(*) FROM series s WHERE s.author_id = a.id AND s.tracking_mode <> 'ignored') AS series_count,
+               (SELECT count(*) FROM books b WHERE b.author_id = a.id
+                  AND b.ownership_status IN ('owned', 'owned_via_omnibus')) AS owned_count
+        FROM authors a WHERE a.watch_new_series = 1 AND a.ignored = 0
+        ORDER BY a.name COLLATE NOCASE
+        """,
+    )
+
+
+@router.get("/api/authors/releases")
+async def author_releases(limit: int = 50, conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    """From Followed Authors: unowned recent and upcoming books by followed authors, in a series
+    or not (a book with no series yet, like an announced standalone, is only listed here)."""
+    return await fetch_all(
+        conn,
+        f"""
+        SELECT {BOOK_COLUMNS}, a.name AS author_name, s.title AS series_title
+        FROM books b
+        JOIN authors a ON a.id = b.author_id AND a.watch_new_series = 1 AND a.ignored = 0
+        LEFT JOIN series s ON s.id = b.series_id
+        WHERE b.ownership_status = 'missing' AND b.match_confidence <> 'needs_review' AND b.is_omnibus = 0
+          AND b.covered_by_edition = 0 AND b.edition_type = 'standard'
+          AND (s.id IS NULL OR s.tracking_mode <> 'ignored')
+          AND (b.release_date IS NULL OR b.release_date >= date('now', '-90 days'))
+        ORDER BY b.release_date IS NULL, b.release_date DESC LIMIT ?
         """,
         (max(1, min(limit, 200)),),
     )
