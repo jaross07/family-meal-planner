@@ -27,7 +27,7 @@ from backend.jobs import local_today
 from backend.normalize import normalize_text
 from backend.providers.audible import AudibleProvider
 from backend.providers.base import ProviderError
-from backend.watch_link import NOT_ON_AUDIBLE, LinkError, asin_from_link, watch_book
+from backend.watch_link import NOT_FOUND_ELSEWHERE, NOT_ON_AUDIBLE, LinkError, parse_link, resolve_link, watch_book
 
 router = APIRouter()
 
@@ -685,19 +685,26 @@ async def watch_link(body: WatchLinkIn, request: Request, actor: Actor = Depends
                      conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     """Track a book from a pasted Audible/Amazon link: its series, or the book alone if it has none."""
     try:
-        asin = asin_from_link(body.link)
+        link = parse_link(body.link)
     except LinkError as exc:
         raise HTTPException(422, str(exc)) from exc
     cfg = await current_settings(request, conn)
     audible = AudibleProvider(regions=cfg.audible_regions_list or ["us"], transport=request.app.state.transport)
     try:
-        book = await audible.get_product(asin)  # outside the write lock: it is a network call
+        # Outside the write lock: these are network calls.
+        book = await resolve_link(link, audible, cfg.HARDCOVER_API_KEY, request.app.state.transport)
+    except LinkError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except (ProviderError, httpx.HTTPError) as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Audible lookup failed; try again later") from exc
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"{getattr(exc, 'provider', 'Lookup').title()} lookup failed; "
+                            "try again later") from exc
     finally:
         await audible.aclose()
     if book is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_ON_AUDIBLE)
+        raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_ON_AUDIBLE if link.kind == "asin" else NOT_FOUND_ELSEWHERE)
+    asin = book.asin or link.value
     async with get_write_lock():
         try:
             found = await watch_book(conn, book, local_today(cfg))

@@ -30,7 +30,7 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
       onAdded();
       app.changed();
       if (r.owned) toast(`You already own ${r.title}.`);
-      else if (r.kind === "series") toast(`Tracking ${r.series_title}. Its books are being filled in now.`);
+      else if (r.kind === "series") toast(`Found ${r.title}. Tracking ${r.series_title}; its books are being filled in now.`);
       else toast(`Watching ${r.title}. It isn't in a series, so it's tracked on its own.`);
       if (r.kind === "series" && r.series_id) app.openSeries(r.series_id);
       else if (r.author_id) app.openAuthor(r.author_id);
@@ -98,10 +98,10 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
   return (
     <Modal title="Track a book, series or author" onClose={onClose}>
       <form className="mb-4 space-y-2 border-b border-stone-800 pb-4" onSubmit={addLink}>
-        <Field label="Paste a link" hint="An Audible or Amazon audiobook page, or an Audible ID. A book in a series tracks the whole series; otherwise the book is tracked on its own.">
+        <Field label="Paste a link" hint="An Audible, Amazon, Hardcover or Goodreads book page, or an Audible ID. A book in a series tracks the whole series; otherwise the book is tracked on its own.">
           <div className="flex gap-2">
             <input className="input flex-1" value={link} onChange={(e) => setLink(e.target.value)} maxLength={2000}
-              placeholder="https://www.audible.com/pd/..." autoFocus aria-label="Audible or Amazon link" />
+              placeholder="https://www.audible.com/pd/..." autoFocus aria-label="Book link" />
             <button className="btn btn-primary" disabled={adding || !link.trim()}>
               {adding ? <Spinner /> : <Link2 className="h-4 w-4" />} Track
             </button>

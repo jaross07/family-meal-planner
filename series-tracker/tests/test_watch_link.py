@@ -131,3 +131,114 @@ async def test_nightly_refresh_moves_a_watched_book_into_its_new_series(tmp_path
         cur = await conn.execute("SELECT count(*) FROM v_missing_books WHERE asin = 'B0FAKE0001'")
         assert (await cur.fetchone())[0] == 1
         await cur.close()
+
+
+# -- Hardcover and Goodreads links ----------------------------------------------------------------
+
+from backend.watch_link import parse_link  # noqa: E402
+
+GOODREADS_PAGE = """<html><head><meta property="og:title" content="Overworld">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Book","name":"Overworld (Overworld, #1)",
+"author":[{"@type":"Person","name":"Will Wight"}],"isbn":"9781234567897"}</script></head></html>"""
+
+
+@pytest.mark.parametrize("text, kind, value", [
+    ("https://hardcover.app/books/overworld", "hardcover", "overworld"),
+    ("https://hardcover.app/books/1-lifesteal-volume-5/editions/123", "hardcover", "1-lifesteal-volume-5"),
+    ("https://www.goodreads.com/book/show/218591717-overworld", "goodreads", "218591717"),
+    ("https://www.goodreads.com/en/book/show/218591717.Overworld", "goodreads", "218591717"),
+    (LIFESTEAL, "asin", "B0HW9GV2SG"),
+])
+def test_parse_link(text: str, kind: str, value: str) -> None:
+    link = parse_link(text)
+    assert (link.kind, link.value) == (kind, value)
+
+
+def test_parse_link_refuses_non_book_pages() -> None:
+    for text in ("https://hardcover.app/authors/will-wight", "https://www.goodreads.com/author/show/123.Will"):
+        with pytest.raises(LinkError):
+            parse_link(text)
+
+
+def lookup_router(fake: FakeAudible, hardcover_book: dict | None, goodreads: tuple[int, str]) -> httpx.MockTransport:
+    audible = router(fake, covers=False)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        if host == "api.hardcover.app":
+            return httpx.Response(200, json={"data": {"books": [hardcover_book] if hardcover_book else []}})
+        if host.endswith("goodreads.com"):
+            return httpx.Response(goodreads[0], text=goodreads[1])
+        return audible.handle_request(request)
+
+    return httpx.MockTransport(handle)
+
+
+def with_search(fake: FakeAudible) -> FakeAudible:
+    def search(params: dict[str, str]) -> list[dict]:
+        words = (params.get("keywords") or "").lower()
+        return [p for p in fake.products.values() if p["title"].lower().split(" (")[0].split(":")[0] in words]
+    fake.search_results = search
+    fake.add(product("B0DRAMA001", "Overworld [Dramatized Adaptation]", None, author="Will Wight",
+                     release="2027-05-01", publisher="GraphicAudio"))
+    return fake
+
+
+async def _post(cfg, transport, link: str) -> httpx.Response:
+    await init_db(cfg.db_path)
+    app = create_app(cfg, start_scheduler=False, transport=transport)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://tracker") as client:
+        resp = await client.post("/api/watchlist/link", json={"link": link}, headers=WRITE)
+        await asyncio.gather(*app.state.background)
+    return resp
+
+
+async def test_hardcover_link_uses_the_audio_edition_asin(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path, HARDCOVER_API_KEY="hc-key")
+    hc = {"id": 9, "title": "1% Lifesteal 5", "contributions": [{"author": {"name": "Robert Blaise"}, "contribution": None}],
+          "editions": [{"id": 1, "asin": "B0HW9GV2SG", "edition_format": "Audible"}]}
+    resp = await _post(cfg, lookup_router(lifesteal(), hc, (404, "")), "https://hardcover.app/books/1-lifesteal-5")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["asin"] == "B0HW9GV2SG" and resp.json()["kind"] == "series"
+
+
+async def test_hardcover_link_without_audio_edition_searches_audible(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path, HARDCOVER_API_KEY="hc-key")
+    hc = {"id": 9, "title": "Overworld", "contributions": [{"author": {"name": "Will Wight"}, "contribution": None}],
+          "editions": []}
+    resp = await _post(cfg, lookup_router(with_search(lifesteal()), hc, (404, "")), "https://hardcover.app/books/overworld")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["asin"] == "B0FAKE0001" and resp.json()["kind"] == "book"  # not the dramatized one
+
+
+async def test_hardcover_link_needs_the_key(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    resp = await _post(cfg, lookup_router(lifesteal(), None, (404, "")), "https://hardcover.app/books/overworld")
+    assert resp.status_code == 422 and "Hardcover" in resp.json()["detail"]
+
+
+async def test_goodreads_link_reads_the_page(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    resp = await _post(cfg, lookup_router(with_search(lifesteal()), None, (200, GOODREADS_PAGE)),
+                       "https://www.goodreads.com/book/show/218591717-overworld")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["asin"] == "B0FAKE0001"
+
+
+async def test_goodreads_blocked_falls_back_to_the_link_title(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    resp = await _post(cfg, lookup_router(with_search(lifesteal()), None, (403, "denied")),
+                       "https://www.goodreads.com/book/show/218591717-overworld")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["asin"] == "B0FAKE0001"
+    nothing = await _post(cfg, lookup_router(with_search(lifesteal()), None, (403, "denied")),
+                          "https://www.goodreads.com/book/show/1-some-other-book")
+    assert nothing.status_code == 404 and "Audible" in nothing.json()["detail"]
+
+
+def test_goodreads_page_title_drops_the_series_suffix() -> None:
+    from backend.providers.goodreads import parse_page
+    page = parse_page(GOODREADS_PAGE)
+    assert page is not None and page.title == "Overworld" and page.authors == ["Will Wight"]
+    assert parse_page('<meta property="og:title" content="Cradle: Volume One (Cradle, #1-3)">').title == "Cradle: Volume One"
+    assert parse_page("<html></html>") is None

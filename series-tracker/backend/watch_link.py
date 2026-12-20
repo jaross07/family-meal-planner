@@ -1,7 +1,9 @@
 """Track a book from a pasted link, and keep series-less wanted books up to date.
 
 * :func:`asin_from_link` reads the Audible ID from an Audible or Amazon product link (any region)
-  or a bare ASIN.
+  or a bare ASIN. :func:`resolve_link` also takes Hardcover and Goodreads book links: Hardcover's
+  audio edition gives the ASIN when it has one; otherwise (and for Goodreads, read from its page)
+  the book is found on Audible by title and author.
 * :func:`watch_book` looks the ASIN up on Audible. A book in a series starts tracking that series
   (the caller fills it in with a one-series catalog sync); a book in no series is stored
   series-less with ``watched = 1``, which makes it wanted (migration 008) without following its
@@ -26,12 +28,26 @@ import httpx
 from backend.config import Settings, get_settings
 from backend.db import get_write_lock, init_db, open_db
 from backend.discovery import add_watch_series, upsert_standalone
-from backend.matcher import MatchContext, SeriesInfo, capture_release_date, upsert_upstream_book
+from backend.edition_coverage import part_info
+from backend.matcher import (
+    FUZZY_CROSS_SERIES,
+    MatchContext,
+    SeriesInfo,
+    capture_release_date,
+    strict_title_ratio,
+    upsert_upstream_book,
+)
+from backend.normalize import normalize_text
 from backend.providers.audible import AudibleProvider
+from backend.providers.base import ProviderError
+from backend.providers.goodreads import GoodreadsProvider
+from backend.providers.hardcover import HardcoverProvider
 from backend.providers.models import ProviderBook
 
 _ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
 _HOST_RE = re.compile(r"(^|\.)(audible|amazon)\.[a-z]{2,3}(\.[a-z]{2})?$")
+_HARDCOVER_RE = re.compile(r"^/books/([a-z0-9][a-z0-9-]*)", re.I)
+_GOODREADS_RE = re.compile(r"^/(?:[a-z]{2}/)?book/show/(\d+)(?:[-.]([^/?#]+))?", re.I)
 # Path segments that come right before the ID: /pd/<slug>/<ASIN>, /pd/<ASIN>, /dp/<ASIN>,
 # /gp/product/<ASIN>, /ac/<ASIN>.
 _MARKERS = {"pd", "dp", "product", "ac"}
@@ -61,6 +77,98 @@ def asin_from_link(text: str) -> str:
     if not candidates:
         raise LinkError("That link has no book ID in it. Open the book's own page and copy that link.")
     return candidates[-1]
+
+
+@dataclass
+class ParsedLink:
+    kind: str  # asin | hardcover | goodreads
+    value: str  # ASIN, Hardcover slug or Goodreads book id
+    title_hint: str | None = None  # Goodreads: the title words in the link
+
+
+def parse_link(text: str) -> ParsedLink:
+    raw = (text or "").strip()
+    url = raw if "://" in raw else f"https://{raw}"
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host in ("hardcover.app", "www.hardcover.app"):
+        match = _HARDCOVER_RE.match(parts.path)
+        if not match:
+            raise LinkError("That Hardcover link isn't a book page. Open the book and copy its link.")
+        return ParsedLink("hardcover", match.group(1).lower())
+    if host in ("goodreads.com", "www.goodreads.com", "m.goodreads.com"):
+        match = _GOODREADS_RE.match(parts.path)
+        if not match:
+            raise LinkError("That Goodreads link isn't a book page. Open the book and copy its link.")
+        hint = re.sub(r"[_\-]+", " ", match.group(2) or "").strip() or None
+        return ParsedLink("goodreads", match.group(1), hint)
+    return ParsedLink("asin", asin_from_link(raw))
+
+
+def _best_audible_hit(hits: list[ProviderBook], title: str, authors: list[str]) -> ProviderBook | None:
+    """The standard, complete edition whose title matches (word order counts) by one of the authors."""
+    wanted = {normalize_text(a) for a in authors if a}
+    best: ProviderBook | None = None
+    best_score = 0.0
+    for hit in hits:
+        if wanted and not wanted & {normalize_text(a) for a in hit.authors}:
+            continue
+        if hit.edition_type != "standard" or part_info(hit.title) != (None, None):
+            continue
+        score = strict_title_ratio(hit.title, title)
+        if score > best_score:
+            best, best_score = hit, score
+    return best if best is not None and best_score >= FUZZY_CROSS_SERIES else None
+
+
+async def find_on_audible(audible: AudibleProvider, title: str, authors: list[str]) -> ProviderBook | None:
+    hits = await audible.search(keywords=title, author=authors[0] if authors else None)
+    hit = _best_audible_hit(hits, title, authors)
+    if hit is None and authors:
+        hit = _best_audible_hit(await audible.search(keywords=f"{title} {authors[0]}"), title, authors)
+    if hit is None or not hit.asin:
+        return None
+    return await audible.get_product(hit.asin) or hit
+
+
+NOT_FOUND_ELSEWHERE = ("Couldn't find the audiobook of that book on Audible. Paste the Audible link "
+                       "instead.")
+
+
+async def resolve_link(
+    link: ParsedLink, audible: AudibleProvider, hardcover_key: str = "",
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> ProviderBook | None:
+    """The Audible product a link points to, or None. Raises LinkError for setup or page problems."""
+    if link.kind == "asin":
+        return await audible.get_product(link.value)
+    if link.kind == "hardcover":
+        if not hardcover_key:
+            raise LinkError("Hardcover links need the Hardcover API key. Add it under Settings > Keys.")
+        hardcover = HardcoverProvider(hardcover_key, transport=transport)
+        try:
+            book = await hardcover.get_book_by_slug(link.value)
+        finally:
+            await hardcover.aclose()
+        if book is None:
+            raise LookupError("Hardcover has no book at that link.")
+        if book.asin:
+            found = await audible.get_product(book.asin)
+            if found is not None:
+                return found
+        return await find_on_audible(audible, book.title, book.authors)
+    goodreads = GoodreadsProvider(transport=transport)
+    try:
+        page = await goodreads.get_book(link.value)
+    except ProviderError:
+        page = None  # Goodreads often refuses automated requests: fall back to the link's own words
+    finally:
+        await goodreads.aclose()
+    if page is not None:
+        return await find_on_audible(audible, page.title, page.authors)
+    if link.title_hint:
+        return await find_on_audible(audible, link.title_hint, [])
+    raise LinkError("Goodreads didn't let the tracker read that page. Paste the Audible link instead.")
 
 
 @dataclass
