@@ -80,31 +80,64 @@ Keep a copy in your password manager. A restore onto a new VM needs it.
   `r2-crypt`) wrapping `r2:fmp-backups/family-meal-planner`, then set
   `OFFSITE_DEST=r2-crypt:` and `OFFSITE_CHECK=cryptcheck`. Store the crypt
   passwords in your password manager: without them the R2 copy is useless.
-- **Get told when it fails.** Make a free check at healthchecks.io (daily,
-  grace 2 hours) and set `HEALTHCHECK_URL` to its ping URL. The script pings
-  `/start`, then the URL on success or `/fail` on any error.
 
-## Size limits and alerts
+## Size limits
 
 After each copy the script adds up what is in R2 and:
 
-- past `OFFSITE_WARN_GB` (default 4) sends a warning;
+- past `OFFSITE_WARN_GB` (default 4) records a warning;
 - if tonight's copy would push it past `OFFSITE_MAX_GB` (default 8), deletes the
   oldest R2 nights first, never going below `OFFSITE_MIN_KEEP` (default 7)
-  nights, and tells you it did;
+  nights, and records a warning saying so;
 - if even that is not enough, deletes nothing, skips the R2 copy, keeps the
-  local one, and alerts. The run counts as failed.
+  local one, and records a failure.
 
-Alerts go to your phone through [ntfy](https://ntfy.sh), free with no account:
+Warnings and failures show up in the status files below and in the journal as
+`ALERT:` lines.
 
-1. Install the ntfy app and subscribe to a topic with a hard-to-guess name,
-   such as `fmp-backup-` plus a few random words. Anyone who knows the name can
-   read it, so make it long; alerts carry sizes and dates, nothing secret.
-2. In `/etc/default/fmp-backup` set `NOTIFY_URL=https://ntfy.sh/<your-topic>`.
-3. Test: `curl -d "test from the VM" https://ntfy.sh/<your-topic>`
+## Status files
 
-Backup failures and failed Sunday restore drills alert the same way. Without
-`NOTIFY_URL` the alerts still land in the journal as `ALERT:` lines.
+Each run writes a small JSON file to `STATUS_DIR` (default
+`~/backups/status/`), replaced atomically:
+
+- `backup.json`, written by every nightly backup
+- `drill.json`, written by every `restore.sh --drill`
+
+The series tracker reads these and shows backup health. Format (schema 1):
+
+```jsonc
+{
+  "schema": 1,
+  "kind": "backup",                     // or "drill"
+  "status": "ok",                       // "ok" | "warning" | "failed"
+  "message": "Backup completed.",       // one line for people
+  "alerts": [],                         // warning/failure details, newest run only
+  "started_at": "2026-12-20T11:15:02Z", // UTC
+  "finished_at": "2026-12-20T11:15:11Z",
+  "last_success_at": "2026-12-20T11:15:11Z", // kept across failed runs
+  "stamp": "2026-12-20",                // backup folder (drill: the one tested)
+  "host": "family-planner-vnic",
+  "local":   { "path": "/home/ubuntu/backups/2026-12-20", "bytes": 46137344 },   // backup only
+  "offsite": { "dest": "r2:fmp-backups/family-meal-planner",
+               "status": "ok",          // "ok" | "skipped" | "failed" | "disabled"
+               "total_bytes": 1342177280, "warn_bytes": 4000000000,
+               "max_bytes": 8000000000, "pruned_for_cap": [] }                    // backup only
+}
+```
+
+How a reader should judge it:
+
+- **red** if `status` is `failed`, or `backup.json` `finished_at` is more than
+  36 hours old (a missed night), or `drill.json` is more than 8 days old;
+- **amber** if `status` is `warning`;
+- otherwise **green**.
+
+A missing file means that job has never run since this was installed.
+
+To read it from a container, mount the folder read-only, for example
+`- /home/ubuntu/backups/status:/backup-status:ro`. Mount the folder, not the
+file: the file is replaced on each run, and a single-file bind mount would
+keep showing the old one.
 
 ## Checking on it
 
@@ -112,6 +145,7 @@ Backup failures and failed Sunday restore drills alert the same way. Without
 systemctl list-timers 'fmp-backup*'         # next and last runs
 journalctl -u fmp-backup.service --since today
 ls ~/backups
+cat ~/backups/status/*.json                 # what the tracker shows
 rclone lsd r2:fmp-backups/family-meal-planner
 ```
 

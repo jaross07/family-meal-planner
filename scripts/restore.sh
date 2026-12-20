@@ -17,17 +17,21 @@ BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
 MEALIE_VOLUME="${MEALIE_VOLUME:-family-meal-planner_mealie-data}"
 OFFSITE_DEST="${OFFSITE_DEST:-}"
 PG_IMAGE="${PG_IMAGE:-postgres:16}"
-NOTIFY_URL="${NOTIFY_URL:-}"
+STATUS_DIR="${STATUS_DIR:-$BACKUP_DIR/status}"    # drill.json for the series tracker
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export FMP_STARTED_AT FMP_STAMP=""
+FMP_STARTED_AT="$(date -u +%FT%TZ)"
 DRILL=0
 
 log() { echo "[$(date '+%F %T')] $*"; }
-notify() { # title message; only the unattended drill alerts
-  [ "$DRILL" = 1 ] && [ -n "$NOTIFY_URL" ] || return 0
-  curl -fsS -m 10 --retry 3 -o /dev/null -H "Title: $1" -H "Tags: warning" -d "$2" "$NOTIFY_URL" || log "notify failed"
+drill_status() { # status message; only the drill reports to the tracker
+  [ "$DRILL" = 1 ] || return 0
+  python3 "$SCRIPT_DIR/write_backup_status.py" "$STATUS_DIR" drill "$1" "$2" \
+    || log "could not write status file in $STATUS_DIR"
 }
 die() {
   log "ERROR: $*"
-  notify "Restore drill FAILED" "$(hostname): $*. See: journalctl -u fmp-backup-drill.service"
+  drill_status failed "Restore drill failed: $*. See: journalctl -u fmp-backup-drill.service"
   exit 1
 }
 
@@ -55,6 +59,7 @@ if [ -z "$DATE" ]; then
   [ -n "$DATE" ] || die "no backups found"
 fi
 [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "DATE must look like 2026-12-18"
+FMP_STAMP="$DATE"
 
 SRC="$BACKUP_DIR/$DATE"
 if [ ! -d "$SRC" ]; then
@@ -129,6 +134,7 @@ if [ "$DRILL" = 1 ]; then
     esac
   done
   log "drill passed for $DATE"
+  drill_status ok "Restore drill passed for the $DATE backup."
   exit 0
 fi
 

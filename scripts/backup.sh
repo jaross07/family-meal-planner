@@ -30,29 +30,33 @@ OFFSITE_CHECK="${OFFSITE_CHECK:-check}"           # use cryptcheck if OFFSITE_DE
 OFFSITE_WARN_GB="${OFFSITE_WARN_GB:-4}"           # warn when off-site total passes this
 OFFSITE_MAX_GB="${OFFSITE_MAX_GB:-8}"             # never let off-site total pass this
 OFFSITE_MIN_KEEP="${OFFSITE_MIN_KEEP:-7}"         # nightly folders the size cap may not prune below
-NOTIFY_URL="${NOTIFY_URL:-}"                      # optional ntfy topic URL for alerts, e.g. https://ntfy.sh/<random>
-HEALTHCHECK_URL="${HEALTHCHECK_URL:-}"            # optional healthchecks.io-style ping URL
+STATUS_DIR="${STATUS_DIR:-$BACKUP_DIR/status}"    # backup.json for the series tracker; see docs/BACKUP.md
 STAMP="${STAMP:-$(date +%F)}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 log() { echo "[$(date '+%F %T')] $*"; }
 
-ping_health() {
-  [ -n "$HEALTHCHECK_URL" ] || return 0
-  curl -fsS -m 10 --retry 3 -o /dev/null "${HEALTHCHECK_URL}$1" || log "healthcheck ping failed"
+# Status file fields, filled in as the run goes (see write_backup_status.py).
+export FMP_STARTED_AT FMP_STAMP="$STAMP" FMP_ALERTS="" FMP_LOCAL_PATH="" FMP_LOCAL_BYTES="" \
+  FMP_OFFSITE_DEST="$OFFSITE_DEST" FMP_OFFSITE_STATUS="disabled" FMP_OFFSITE_TOTAL_BYTES="" \
+  FMP_OFFSITE_WARN_BYTES="" FMP_OFFSITE_MAX_BYTES="" FMP_OFFSITE_PRUNED=""
+FMP_STARTED_AT="$(date -u +%FT%TZ)"
+
+alert() { # message: logged, and shown by the tracker
+  log "ALERT: $1"
+  FMP_ALERTS+="$1"$'\n'
 }
 
-notify() { # title message
-  log "ALERT: $1: $2"
-  [ -n "$NOTIFY_URL" ] || return 0
-  curl -fsS -m 10 --retry 3 -o /dev/null -H "Title: $1" -H "Tags: floppy_disk" \
-    -d "$2" "$NOTIFY_URL" || log "notify failed"
+write_status() { # status message
+  python3 "$SCRIPT_DIR/write_backup_status.py" "$STATUS_DIR" backup "$1" "$2" \
+    || log "could not write status file in $STATUS_DIR"
 }
 
 on_error() {
   local rc=$?
   log "BACKUP FAILED (exit $rc) at line ${BASH_LINENO[0]}"
-  notify "Backup FAILED" "$(hostname) backup exited $rc. See: journalctl -u fmp-backup.service"
-  ping_health /fail
+  [ "$FMP_OFFSITE_STATUS" = copying ] && FMP_OFFSITE_STATUS=failed
+  write_status failed "Backup failed (exit $rc at line ${BASH_LINENO[0]}). See: journalctl -u fmp-backup.service"
   exit "$rc"
 }
 trap on_error ERR
@@ -65,7 +69,6 @@ if ! flock -n 9; then
 fi
 
 cd "$COMPOSE_DIR"
-ping_health /start
 
 OUT="$BACKUP_DIR/$STAMP"
 WORK="$OUT.partial"
@@ -116,6 +119,8 @@ for f in "$WORK"/*.gz; do gzip -t "$f"; done
 rm -rf "$OUT"
 mv "$WORK" "$OUT"
 log "local backup written to $OUT ($(du -sh "$OUT" | cut -f1))"
+FMP_LOCAL_PATH="$OUT"
+FMP_LOCAL_BYTES="$(du -sb "$OUT" | cut -f1)"
 
 # Local retention. The second find clears flat files left by the old layout.
 find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??' -mtime +"$RETENTION_DAYS" -exec rm -rf {} +
@@ -134,7 +139,9 @@ if [ -n "$OFFSITE_DEST" ]; then
   DEST="${OFFSITE_DEST%/}"
   MAX_BYTES="$(awk -v g="$OFFSITE_MAX_GB" 'BEGIN { printf "%d", g * 1e9 }')"
   WARN_BYTES="$(awk -v g="$OFFSITE_WARN_GB" 'BEGIN { printf "%d", g * 1e9 }')"
-  TODAY_BYTES="$(du -sb "$OUT" | cut -f1)"
+  TODAY_BYTES="$FMP_LOCAL_BYTES"
+  FMP_OFFSITE_WARN_BYTES="$WARN_BYTES"
+  FMP_OFFSITE_MAX_BYTES="$MAX_BYTES"
 
   # Size cap: make room before copying, oldest first, keeping OFFSITE_MIN_KEEP.
   mapfile -t OLDER < <(remote_usage | { grep -v "^$STAMP " || true; })
@@ -150,22 +157,27 @@ if [ -n "$OFFSITE_DEST" ]; then
     i=$(( i + 1 ))
   done
   if (( USED + TODAY_BYTES > MAX_BYTES )); then
-    notify "Backup NOT copied off-site" "Off-site holds $(gb "$START_USED") GB; tonight's $(gb "$TODAY_BYTES") GB would pass the ${OFFSITE_MAX_GB} GB cap even keeping only ${OFFSITE_MIN_KEEP} days, so nothing was deleted or copied. Local copy is fine. Raise OFFSITE_MAX_GB or lower OFFSITE_MIN_KEEP in /etc/default/fmp-backup."
-    ping_health /fail
+    FMP_OFFSITE_STATUS=skipped
+    FMP_OFFSITE_TOTAL_BYTES="$START_USED"
+    alert "Not copied off-site: off-site holds $(gb "$START_USED") GB; tonight's $(gb "$TODAY_BYTES") GB would pass the ${OFFSITE_MAX_GB} GB cap even keeping only ${OFFSITE_MIN_KEEP} days, so nothing was deleted or copied. Local copy is fine. Raise OFFSITE_MAX_GB or lower OFFSITE_MIN_KEEP in /etc/default/fmp-backup."
+    write_status failed "Local backup OK, but it was not copied off-site: the size cap was reached."
     exit 1
   fi
   if (( ${#PRUNED[@]} > 0 )); then
     for d in "${PRUNED[@]}"; do
       log "size cap: pruning off-site $d"
       rclone purge "$DEST/$d"
+      FMP_OFFSITE_PRUNED+="$d"$'\n'
     done
-    notify "Backup size cap reached" "Deleted ${#PRUNED[@]} oldest off-site backups (${PRUNED[0]} to ${PRUNED[-1]}) to stay under ${OFFSITE_MAX_GB} GB. Backups are growing; check recipe photos."
+    alert "Size cap reached: deleted ${#PRUNED[@]} oldest off-site backups (${PRUNED[0]} to ${PRUNED[-1]}) to stay under ${OFFSITE_MAX_GB} GB. Backups are growing; check recipe photos."
   fi
 
+  FMP_OFFSITE_STATUS=copying
   log "copying to $DEST/$STAMP"
   rclone copy --retries 5 "$OUT" "$DEST/$STAMP"
   rclone "$OFFSITE_CHECK" --one-way "$OUT" "$DEST/$STAMP"
   log "off-site copy verified"
+  FMP_OFFSITE_STATUS=ok
 
   # Prune by the date in the folder name, not file times, and only after
   # today's copy is verified, so the newest folder always survives.
@@ -180,13 +192,18 @@ if [ -n "$OFFSITE_DEST" ]; then
 
   TOTAL=0
   while read -r _ bytes; do TOTAL=$(( TOTAL + bytes )); done < <(remote_usage)
+  FMP_OFFSITE_TOTAL_BYTES="$TOTAL"
   log "off-site total: $(gb "$TOTAL") GB (warn at ${OFFSITE_WARN_GB}, cap ${OFFSITE_MAX_GB})"
   if (( TOTAL > WARN_BYTES )); then
-    notify "Backup storage warning" "Off-site backups are at $(gb "$TOTAL") GB (warning at ${OFFSITE_WARN_GB} GB, cap ${OFFSITE_MAX_GB} GB, R2 free tier 10 GB)."
+    alert "Off-site backups are at $(gb "$TOTAL") GB (warning at ${OFFSITE_WARN_GB} GB, cap ${OFFSITE_MAX_GB} GB, R2 free tier 10 GB)."
   fi
 else
   log "OFFSITE_DEST not set, backup is local only"
 fi
 
-ping_health ""
 log "backup completed: $STAMP"
+if [ -n "$FMP_ALERTS" ]; then
+  write_status warning "Backup completed with warnings."
+else
+  write_status ok "Backup completed."
+fi
