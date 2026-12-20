@@ -8,7 +8,7 @@ on the seedbox, and the R2 key stays on the VM.
 
 | What | How |
 | --- | --- |
-| Jellyfin, Emby, Audiobookshelf, Seerr, Sonarr, Radarr, Prowlarr, qBittorrent, SABnzbd, Syncthing, Libation, `~/Scripts`, `~/bin`, `~/cron` | settings files, rsynced; list in `infra/seedbox/paths.txt` |
+| Jellyfin, Audiobookshelf, Seerr, Sonarr, Radarr, Prowlarr, qBittorrent, SABnzbd, Syncthing, Libation, `~/Scripts`, `~/bin`, `~/cron` | settings files, rsynced; list in `infra/seedbox/paths.txt` |
 | Their SQLite databases | copied with SQLite's online backup API while the apps run, so the copy is consistent |
 | Crontab | `crontab -l` |
 | Every file under `~/media` | a list of size + path (`media-files.tsv`), plus a per-folder summary |
@@ -16,8 +16,9 @@ on the seedbox, and the R2 key stays on the VM.
 **Left out** (`infra/seedbox/exclude.txt`): caches, logs, transcodes, cover art
 and artwork the apps download again (Jellyfin `metadata/library`, *arr
 `MediaCover`), the apps' own backup zips (we take our own database copies),
-Emby's program files, Seerr's app code and `node_modules`, Sonarr/Radarr
-`logs.db`.
+Seerr's app code and `node_modules`, Sonarr/Radarr
+`logs.db`. Emby (`~/EmbyNET`) is not backed up: it is being retired in
+favour of Jellyfin.
 
 **Media is not in this backup.** Video (about 10 TB) can be downloaded again;
 `media-files.tsv` says exactly what was there. Audiobooks and podcasts are
@@ -140,7 +141,6 @@ How each app is stopped on Whatbox:
 - Audiobookshelf: `cd ~/audiobookshelf_pure && podman-compose down` (and `up -d` after).
 - Seerr: `pkill -f seerr/dist/index.js` (cron restarts it within 5 minutes,
   so restore promptly or comment out its crontab line while you work).
-- Emby: `pkill -f EmbyServer` (same cron note).
 
 Add `--delete` to the first rsync only to make the seedbox folder match the
 backup exactly, which also removes files the backup left out on purpose
@@ -149,7 +149,7 @@ backup exactly, which also removes files the backup left out on purpose
 ### Rebuild a lost seedbox
 
 1. Reinstall the apps on the new box (Whatbox control panel, plus
-   `~/audiobookshelf_pure`, `~/seerr` and Emby as in the MediaServer repo),
+   `~/audiobookshelf_pure` and `~/seerr` as in the MediaServer repo),
    start each once, then stop them.
 2. Add the backup key: `ssh-copy-id -i ~/.ssh/whatbox_backup.pub luckycap33@<new host>`
    from the VM, and update `SEEDBOX_HOST` in `/etc/default/fmp-seedbox-backup`.
@@ -164,7 +164,7 @@ On 2026-12-20, against a local stand-in seedbox (a second user over ssh on
 localhost, with the same folder layout, WAL-mode databases and a process
 writing to one database throughout), and a local folder standing in for R2:
 the excludes dropped caches, cover art, logs, the apps' own backup zips,
-Emby's program files and Seerr's app code; the database being written to
+and Seerr's app code; the database being written to
 came across with its uncheckpointed WAL rows and passed `integrity_check`; a
 damaged database was reported as a warning while everything else was saved;
 an unreachable seedbox and a missing repository each failed with a clear

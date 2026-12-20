@@ -27,7 +27,7 @@ Logs/
 *.tmp
 *.pid
 
-# Jellyfin / Emby: downloaded artwork and program files
+# Jellyfin: downloaded artwork
 metadata/library/
 metadata/People/
 metadata/Studio/
@@ -38,9 +38,6 @@ metadata/views/
 data/subtitles/
 data/attachments/
 data/keyframes/
-EmbyNET/system/
-EmbyNET/programdata/metadata/
-EmbyNET/programdata/cache/
 
 # Sonarr / Radarr / Prowlarr: cover art and their own backup zips
 MediaCover/

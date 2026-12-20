@@ -9,9 +9,6 @@
 .config/jellyfin
 .local/share/jellyfin
 
-# Emby (older install in ~/EmbyNET; program files are excluded)
-EmbyNET
-
 # Audiobookshelf: database, settings, per-book metadata and covers
 audiobookshelf_pure/config
 audiobookshelf_pure/metadata
