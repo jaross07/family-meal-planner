@@ -91,6 +91,13 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   deployed. The UI reads `seedbox.json` and `seedbox-drill.json` from the
   mounted `~/backups/status` folder (Session 5, commit 7adefae); the Session 6
   compose service mounts it. (2026-12-20)
+- **Check followed authors on the VM.** Will Wight and Drew Hayes are followed in the laptop
+  test only; follow them on the VM (Authors tab) and check that Overworld (Mar 23, 2027) and
+  Unconventional Classes show under From Followed Authors and on Upcoming after the next
+  nightly catalog sync (PR 11). (2026-12-20)
+- **Watch Goodreads links.** Track a book by link reads Goodreads pages without an API
+  (PR 15); Goodreads can start blocking it at any time. If links stop matching, the tracker
+  falls back to the title in the link and asks to confirm. (2026-12-20)
 
 ### To do
 
@@ -98,7 +105,21 @@ Nothing yet.
 
 ### Enhancements / ideas
 
-Nothing yet.
+- **Following a misspelled author adds an empty author.** The Authors tab's "Follow an
+  author by name" creates the author if the name is unknown; a typo leaves an author with no
+  books that discovery searches every night. Could look the name up on Audible first.
+  (2026-12-20)
+- **A pasted link for an owned book can add a second series name.** If Audible names the
+  series differently from Audiobookshelf, tracking the link adds Audible's series next to
+  the ABS one. (2026-12-20)
+- **Matcher leftovers from Session 3:** a book loses its old series link when its main
+  series changes; the ABS sync doesn't move an existing book to a corrected author; a book
+  whose main series is ignored stays hidden even if another of its series is tracked.
+  (2026-12-19)
+- **MyAnonamouse search of wanted books** (Justin, 2026-12-19): daily scan of recent
+  uploads plus a slow rolling search, audiobooks only, read-only via the allowed Torrent
+  Search endpoint with its own mam_id. Details in project memory
+  (series-tracker-followups.md). (2026-12-19)
 
 ## Oracle VM (deploys and Cloudflare)
 
