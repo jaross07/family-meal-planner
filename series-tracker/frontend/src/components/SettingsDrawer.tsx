@@ -415,7 +415,12 @@ function VmJobCard({ title, job }: { title: string; job: VmJob | null }) {
         {job.offsite?.status && (
           <>
             {" "}· off-site {job.offsite.status}
-            {job.offsite.total_bytes !== undefined && <>, {gb(job.offsite.total_bytes)} of {gb(job.offsite.max_bytes)} cap</>}
+            {job.offsite.total_bytes !== undefined && (
+              <>
+                , {gb(job.offsite.total_bytes)}
+                {job.offsite.max_bytes !== undefined ? <> of {gb(job.offsite.max_bytes)} cap</> : " stored"}
+              </>
+            )}
           </>
         )}
       </div>

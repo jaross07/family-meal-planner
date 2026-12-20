@@ -83,10 +83,13 @@ def test_vm_backup_status_levels(tmp_path: Path) -> None:
 
     _write(tmp_path, "drill")
     assert vm_backup_status(str(tmp_path), NOW)["seedbox"] is None  # not set up: hidden, not red
-    _write(tmp_path, "seedbox", seedbox={"databases": 3, "media_files": 10, "media_bytes": 5, "bucket_bytes": 9})
+    _write(tmp_path, "seedbox", seedbox={"databases": 3, "media_files": 10, "media_bytes": 5, "bucket_bytes": 9},
+           offsite={"dest": "rclone:r2:x", "status": "ok", "total_bytes": 4, "warn_bytes": 3, "max_bytes": None,
+                    "pruned_for_cap": []})
     _write(tmp_path, "seedbox-drill", finished_at="2026-12-01T00:00:00Z")
     both = vm_backup_status(str(tmp_path), NOW)
     assert both["seedbox"]["level"] == "green" and both["seedbox"]["seedbox"]["databases"] == 3
+    assert both["seedbox"]["offsite"] == {"status": "ok", "total_bytes": 4, "warn_bytes": 3, "pruned_for_cap": []}
     assert both["seedbox-drill"]["level"] == "red" and both["level"] == "red"
     (tmp_path / "seedbox-drill.json").unlink()
 

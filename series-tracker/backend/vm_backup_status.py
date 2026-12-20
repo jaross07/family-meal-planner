@@ -80,10 +80,11 @@ def judge(kind: str, data: dict[str, Any] | None, now: datetime, error: str | No
         "stamp": _text(data.get("stamp"), 20),
         "host": _text(data.get("host"), 100),
     }
-    if kind == "backup":
-        offsite = data.get("offsite") if isinstance(data.get("offsite"), dict) else {}
-        local = data.get("local") if isinstance(data.get("local"), dict) else {}
+    if isinstance(data.get("local"), dict):
+        local = data["local"]
         out["local_bytes"] = local.get("bytes") if isinstance(local.get("bytes"), int) else None
+    if isinstance(data.get("offsite"), dict):  # backup.json and seedbox.json
+        offsite = data["offsite"]
         out["offsite"] = {k: offsite.get(k) for k in ("status", "total_bytes", "warn_bytes", "max_bytes")
                           if isinstance(offsite.get(k), (int, str))}
         pruned = offsite.get("pruned_for_cap")
