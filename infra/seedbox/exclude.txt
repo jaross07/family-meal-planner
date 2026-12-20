@@ -27,7 +27,8 @@ Logs/
 *.tmp
 *.pid
 
-# Jellyfin: downloaded artwork
+# Jellyfin: downloaded artwork (all of it is fetched again on a library scan)
+jellyfin/data/metadata/
 metadata/library/
 metadata/People/
 metadata/Studio/

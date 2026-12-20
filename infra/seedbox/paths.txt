@@ -5,9 +5,9 @@
 # SQLite databases under these paths are copied with a consistent snapshot
 # (scripts/seedbox_snapshot_dbs.py), not straight off the live file.
 
-# Jellyfin (Whatbox app): settings, users, watch history, plugins
+# Jellyfin (Whatbox app): settings, users, watch history, plugins.
+# (~/.local/share/jellyfin only holds transcodes, so it is not listed.)
 .config/jellyfin
-.local/share/jellyfin
 
 # Audiobookshelf: database, settings, per-book metadata and covers
 audiobookshelf_pure/config

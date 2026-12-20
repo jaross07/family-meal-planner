@@ -14,7 +14,7 @@ on the seedbox, and the R2 key stays on the VM.
 | Every file under `~/media` | a list of size + path (`media-files.tsv`), plus a per-folder summary |
 
 **Left out** (`infra/seedbox/exclude.txt`): caches, logs, transcodes, cover art
-and artwork the apps download again (Jellyfin `metadata/library`, *arr
+and artwork the apps download again (Jellyfin `data/metadata`, *arr
 `MediaCover`), the apps' own backup zips (we take our own database copies),
 Seerr's app code and `node_modules`, Sonarr/Radarr
 `logs.db`. Emby (`~/EmbyNET`) is not backed up: it is being retired in
@@ -77,7 +77,7 @@ and `drill.json` (docs/BACKUP.md, "Status files"), with `kind` `seedbox` or
 ```jsonc
 "offsite": { "dest": "rclone:r2:fmp-backups/seedbox", "status": "ok",
              "total_bytes": 412000000,      // size of the seedbox repository
-             "warn_bytes": 2000000000, "max_bytes": null, "pruned_for_cap": [] },
+             "warn_bytes": 3000000000, "max_bytes": null, "pruned_for_cap": [] },
 "seedbox": { "databases": 9,                // databases copied tonight
              "media_files": 48210, "media_bytes": 12400000000000,
              "bucket_bytes": 1890000000,    // whole R2 bucket, VM backups included
@@ -88,7 +88,7 @@ Judge them like the VM ones: red if `failed`, or `seedbox.json` is more than
 36 hours old, or `seedbox-drill.json` more than 8 days old; amber if
 `warning`. Warnings include: a database that could not be copied tonight
 (older nights still have it), the seedbox repository past `SEEDBOX_WARN_GB`
-(2 GB), or the whole bucket past `BUCKET_WARN_GB` (9 GB of the 10 GB free).
+(3 GB), or the whole bucket past `BUCKET_WARN_GB` (9 GB of the 10 GB free).
 
 ## Checking on it
 
