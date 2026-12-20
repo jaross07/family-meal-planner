@@ -132,6 +132,24 @@ log "copying settings"
 SRCS=()
 for p in "${PRESENT[@]}"; do SRCS+=("$SEEDBOX_HOST:$p"); done
 mkdir -p "$MIRROR_DIR/files" "$MIRROR_DIR/databases" "$MIRROR_DIR/extra"
+# rsync --delete only reaches the paths it copies, so first drop anything in
+# the mirror that is no longer one of them (a path removed from paths.txt).
+python3 - "$MIRROR_DIR/files" "${PRESENT[@]}" <<'PY'
+import os, shutil, sys
+root, keep = sys.argv[1], [p.strip("/") for p in sys.argv[2:]]
+def walk(rel):
+    for name in os.listdir(os.path.join(root, rel)):
+        r = os.path.join(rel, name) if rel else name
+        if any(k == r for k in keep):
+            continue
+        full = os.path.join(root, r)
+        if any(k.startswith(r + "/") for k in keep) and os.path.isdir(full) and not os.path.islink(full):
+            walk(r)
+        else:
+            print(f"[mirror] removing {r} (no longer backed up)")
+            shutil.rmtree(full) if os.path.isdir(full) and not os.path.islink(full) else os.remove(full)
+walk("")
+PY
 rsync_pull "$MIRROR_DIR/files/" --relative --exclude-from="$EXCLUDE_FILE" "${SRCS[@]}"
 
 log "copying database snapshots"
