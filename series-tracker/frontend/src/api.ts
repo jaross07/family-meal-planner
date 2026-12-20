@@ -44,7 +44,9 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
   try {
     resp = await fetch(withQuery(path, query), init);
   } catch {
-    throw new ApiError(0, "Can't reach the series tracker. Check your connection.");
+    // Also what an expired Cloudflare Access session looks like: the redirect to the login
+    // page is cross-origin, so fetch fails outright.
+    throw new ApiError(0, "Can't reach the series tracker, or your sign-in expired. Reload the page.");
   }
   // Cloudflare Access answers an expired session with a redirect to its login page.
   if (resp.redirected && !resp.url.startsWith(window.location.origin)) {

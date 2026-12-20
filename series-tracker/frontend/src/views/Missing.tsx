@@ -85,7 +85,8 @@ export function MissingView() {
 
   return (
     <div>
-      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 border-b border-stone-800 bg-stone-950/95 px-4 py-2.5 backdrop-blur">
+      <div className="sticky top-0 z-10">
+      <div className="flex flex-wrap items-center gap-3 border-b border-stone-800 bg-stone-950/95 px-4 py-2.5 backdrop-blur">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2 top-2 h-4 w-4 text-stone-500" />
           <input
@@ -108,7 +109,7 @@ export function MissingView() {
       </div>
 
       {selected.size > 0 && (
-        <div className="sticky top-[49px] z-10 flex items-center gap-2 border-b border-amber-900/60 bg-amber-950/90 px-4 py-2 text-sm">
+        <div className="flex items-center gap-2 border-b border-amber-900/60 bg-amber-950/90 px-4 py-2 text-sm">
           <span className="text-amber-100">{selected.size} selected</span>
           <button className="btn btn-sm" disabled={!!busy} onClick={() => act("acquire", [...selected])}>
             {busy === "acquire" ? <Spinner className="h-3.5 w-3.5" /> : <Hourglass className="h-3.5 w-3.5" />} Mark acquiring
@@ -124,6 +125,8 @@ export function MissingView() {
           </button>
         </div>
       )}
+
+      </div>
 
       {loading && !data && <Loading what="missing books" />}
       {error && <ErrorBox error={error} retry={reload} />}

@@ -95,7 +95,8 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
 
   return (
     <div>
-      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 border-b border-stone-800 bg-stone-950/95 px-4 py-2.5 backdrop-blur">
+      <div className="sticky top-0 z-10">
+      <div className="flex flex-wrap items-center gap-3 border-b border-stone-800 bg-stone-950/95 px-4 py-2.5 backdrop-blur">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2 top-2 h-4 w-4 text-stone-500" />
           <input className="input w-64 pl-8" placeholder="Series or author" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -123,7 +124,7 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
       </div>
 
       {selected.size > 0 && (
-        <div className="sticky top-[49px] z-10 flex flex-wrap items-center gap-2 border-b border-amber-900/60 bg-amber-950/90 px-4 py-2 text-sm">
+        <div className="flex flex-wrap items-center gap-2 border-b border-amber-900/60 bg-amber-950/90 px-4 py-2 text-sm">
           <span className="text-amber-100">{selected.size} selected</span>
           <select
             className="input py-1 text-xs"
@@ -167,6 +168,8 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
           {busy && <Spinner />}
         </div>
       )}
+
+      </div>
 
       {!rows && loading && <Loading what="series" />}
       {error && <ErrorBox error={error} retry={() => setTick((t) => t + 1)} />}

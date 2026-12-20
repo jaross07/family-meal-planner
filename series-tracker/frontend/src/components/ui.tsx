@@ -126,12 +126,18 @@ export function Empty({ children }: { children: ReactNode }) {
   return <div className="p-8 text-center text-sm text-stone-500">{children}</div>;
 }
 
-function useEscape(onClose: () => void) {
+/** Escape closes the top layer only: a modal (capture phase) stops the event before a drawer
+ * underneath it sees it. */
+function useEscape(onClose: () => void, top = false) {
   useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, [onClose]);
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (top) e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", h, top);
+    return () => window.removeEventListener("keydown", h, top);
+  }, [onClose, top]);
 }
 
 export function Drawer({
@@ -173,7 +179,7 @@ export function Drawer({
 }
 
 export function Modal({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
-  useEscape(onClose);
+  useEscape(onClose, true);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />

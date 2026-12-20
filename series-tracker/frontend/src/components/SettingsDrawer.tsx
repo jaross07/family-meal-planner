@@ -331,6 +331,7 @@ function PrefRow({ meta, onSaved, kind, placeholder, hint }: {
   const dirty = value !== (meta.value ?? "");
   const save = async (v: string) => {
     if (await run("save", () => api.put(`/api/settings/${meta.key}`, { value: v, test: false }), `${meta.key} saved`)) onSaved();
+    else if (kind === "mode") setValue(meta.value ?? "");
   };
   return (
     <Field label={meta.key.replace(/_/g, " ").toLowerCase()} hint={hint ?? meta.description}>

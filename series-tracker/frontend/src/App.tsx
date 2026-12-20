@@ -37,7 +37,8 @@ export default function App() {
   const [backup, setBackup] = useState<BackupStatus | null>(null);
   const [health, setHealth] = useState<AppHealth | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [profileId, setProfileId] = useState<string | null>(() => localStorage.getItem(PROFILE_KEY));
+  // Chosen once the profile list is loaded, so a stale saved id never reaches Up Next.
+  const [profileId, setProfileId] = useState<string | null>(null);
   const [offline, setOffline] = useState<string | null>(null);
   const wasRunning = useRef<string[]>([]);
 
@@ -89,7 +90,8 @@ export default function App() {
       const list = await api.get<Profile[]>("/api/profiles");
       setProfiles(list);
       setProfileId((cur) => {
-        if (cur && list.some((p) => p.id === cur && p.active)) return cur;
+        const want = cur ?? localStorage.getItem(PROFILE_KEY);
+        if (want && list.some((p) => p.id === want && p.active)) return want;
         const fallback = list.find((p) => p.is_default) ?? list[0];
         return fallback ? fallback.id : null;
       });

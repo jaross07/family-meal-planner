@@ -334,6 +334,8 @@ function AuditTab({ series }: { series: SeriesDetail }) {
   if (error) return <ErrorBox error={error} retry={reload} />;
   if (!data?.length) return <Empty>No changes recorded for this series yet.</Empty>;
   return (
+    <>
+    <p className="px-5 pt-3 text-xs text-stone-500">Series changes, plus changes to its books among the 200 most recent book changes.</p>
     <table className="w-full text-sm">
       <thead className="text-left text-xs uppercase tracking-wide text-stone-500">
         <tr className="border-b border-stone-800">
@@ -359,5 +361,6 @@ function AuditTab({ series }: { series: SeriesDetail }) {
         ))}
       </tbody>
     </table>
+    </>
   );
 }
