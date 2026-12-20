@@ -20,9 +20,9 @@ Seerr's app code and `node_modules`, Sonarr/Radarr
 `logs.db`. Emby (`~/EmbyNET`) is not backed up: it is being retired in
 favour of Jellyfin.
 
-**Media is not in this backup.** Video (about 10 TB) can be downloaded again;
-`media-files.tsv` says exactly what was there. Audiobooks and podcasts are
-handled separately.
+**Media is not in this backup.** Video (about 11 TB) and podcasts can be
+downloaded again; `media-files.tsv` says exactly what was there. Audiobooks
+get their own backup to Backblaze B2 in phase 2 (planned, below).
 
 restic encrypts everything and only uploads what changed, so 14 daily + 8
 weekly + 6 monthly snapshots cost little more than one. After each run it
@@ -157,6 +157,37 @@ backup exactly, which also removes files the backup left out on purpose
 4. Download media again. `extra/media-files.tsv` lists every file that was
    there; Sonarr and Radarr, once restored, know their whole library and can
    search for everything that is missing.
+
+## Phase 2 (planned, not built): audiobooks to Backblaze B2
+
+Decided 2026-12-20: back up `~/media/Audiobooks` (about 1.3 TB) to B2; not
+podcasts, not video. Waiting on Justin to open the B2 account.
+
+- **Cost:** about $9 a month at $6.95/TB, growing with the library. Upload is
+  free, and a full restore fits in B2's free download allowance (3x stored).
+- **Who runs it:** the VM, like the settings backup. `rclone sync` reads the
+  seedbox over sftp (the same `whatbox_backup` key) and streams to B2, so
+  nothing is staged on either disk and the B2 key never sits on the shared
+  seedbox. The first copy (1.3 TB) uses about 13% of the VM's free 10 TB a
+  month of outbound traffic; nightly runs after that only send new books.
+- **Encrypted:** through an rclone `crypt` remote, so B2 only sees scrambled
+  names and contents. Both crypt passwords go in the password manager.
+- **Protection against mistakes on the seedbox:** B2 keeps old versions. A
+  bucket lifecycle rule keeps deleted or replaced files for 30 days, so a
+  bad organizer run or an accidental delete can be undone. `--max-delete`
+  stops a night that would remove more than a few dozen files and raises an
+  alert instead.
+- **Key:** a B2 application key limited to this one bucket.
+- **Schedule and status:** nightly after the settings backup, writing
+  `~/backups/status/audiobooks.json` (same format) for the tracker; a monthly
+  check re-reads a sample of files from B2 and compares checksums.
+- **Restore:** `rclone copy` back to `~/media/Audiobooks` (whole library or one
+  author), or to Justin's PC if the seedbox is gone, then rescan in
+  Audiobookshelf. The ABS database from the settings backup keeps progress,
+  bookmarks and collections.
+
+To start phase 2, Justin creates the B2 account and a private bucket (for
+example `nobleshrew-audiobooks`); everything else is scripted.
 
 ## Tested
 
