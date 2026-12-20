@@ -20,7 +20,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 MIRROR_DIR="${MIRROR_DIR:-$HOME/seedbox-mirror}"
 PATHS_FILE="${PATHS_FILE:-$REPO_DIR/infra/seedbox/paths.txt}"
-export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-rclone:r2:fmp-backups/seedbox}"
+# restic talks to R2 with its own S3 client (rclone's restic bridge is
+# rejected by R2). scripts/setup-seedbox-backup.sh writes the repository URL
+# and the R2 key into this file, copied from the "r2" rclone remote.
+RESTIC_ENV_FILE="${RESTIC_ENV_FILE:-$HOME/.config/fmp/seedbox-restic.env}"
+if [ -f "$RESTIC_ENV_FILE" ]; then set -a; . "$RESTIC_ENV_FILE"; set +a; fi
+export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:?no restic repository: run scripts/setup-seedbox-backup.sh}"
 export RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-$HOME/.config/fmp/seedbox-restic.pass}"
 RESTIC_HOST="${RESTIC_HOST:-whatbox}"
 STATUS_DIR="${STATUS_DIR:-$HOME/backups/status}"

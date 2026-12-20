@@ -29,7 +29,12 @@ PATHS_FILE="${PATHS_FILE:-$REPO_DIR/infra/seedbox/paths.txt}"
 EXCLUDE_FILE="${EXCLUDE_FILE:-$REPO_DIR/infra/seedbox/exclude.txt}"
 MEDIA_DIR="${MEDIA_DIR:-media}"                    # relative to the seedbox home
 SNAP_DIR="${SNAP_DIR:-.fmp-backup-snapshots}"      # temporary, relative to the seedbox home
-export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-rclone:r2:fmp-backups/seedbox}"
+# restic talks to R2 with its own S3 client (rclone's restic bridge is
+# rejected by R2). scripts/setup-seedbox-backup.sh writes the repository URL
+# and the R2 key into this file, copied from the "r2" rclone remote.
+RESTIC_ENV_FILE="${RESTIC_ENV_FILE:-$HOME/.config/fmp/seedbox-restic.env}"
+if [ -f "$RESTIC_ENV_FILE" ]; then set -a; . "$RESTIC_ENV_FILE"; set +a; fi
+export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:?no restic repository: run scripts/setup-seedbox-backup.sh}"
 export RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-$HOME/.config/fmp/seedbox-restic.pass}"
 RESTIC_HOST="${RESTIC_HOST:-whatbox}"
 KEEP_DAILY="${KEEP_DAILY:-14}"
@@ -40,11 +45,12 @@ SEEDBOX_WARN_GB="${SEEDBOX_WARN_GB:-3}"            # warn when the seedbox repo 
 BUCKET="${BUCKET:-r2:fmp-backups}"                 # whole bucket, shared with the VM backup
 BUCKET_WARN_GB="${BUCKET_WARN_GB:-9}"              # R2 free tier is 10 GB
 STATUS_DIR="${STATUS_DIR:-$HOME/backups/status}"
+OFFSITE_LABEL="${OFFSITE_LABEL:-r2:fmp-backups/seedbox}"  # shown in the status file
 
 log() { echo "[$(date '+%F %T')] $*"; }
 
 export FMP_STARTED_AT FMP_STAMP FMP_ALERTS="" FMP_LOCAL_PATH="$MIRROR_DIR" FMP_LOCAL_BYTES="" \
-  FMP_OFFSITE_DEST="$RESTIC_REPOSITORY" FMP_OFFSITE_STATUS="disabled" FMP_OFFSITE_TOTAL_BYTES="" \
+  FMP_OFFSITE_DEST="$OFFSITE_LABEL" FMP_OFFSITE_STATUS="disabled" FMP_OFFSITE_TOTAL_BYTES="" \
   FMP_OFFSITE_WARN_BYTES="" FMP_OFFSITE_MAX_BYTES="" FMP_OFFSITE_PRUNED="" \
   FMP_SEEDBOX_DATABASES="" FMP_SEEDBOX_MEDIA_FILES="" FMP_SEEDBOX_MEDIA_BYTES="" \
   FMP_SEEDBOX_BUCKET_BYTES="" FMP_SEEDBOX_SNAPSHOT=""
@@ -94,7 +100,7 @@ for p in "${WANTED[@]}"; do
 done
 
 # Fail early, before touching the seedbox, if R2 or the repository is not reachable.
-FAIL_MSG="Could not open the restic repository $RESTIC_REPOSITORY. Was scripts/setup-seedbox-backup.sh run?"
+FAIL_MSG="Could not open the restic repository in $OFFSITE_LABEL. Was scripts/setup-seedbox-backup.sh run?"
 restic cat config >/dev/null
 
 # 1. Database snapshots on the seedbox. ssh exits 255 when it cannot connect;
@@ -182,7 +188,7 @@ log "mirror is $(du -sh "$MIRROR_DIR" | cut -f1), $FMP_SEEDBOX_DATABASES databas
 gb() { awk -v b="$1" 'BEGIN { printf "%.2f", b / 1e9 }'; }
 FMP_OFFSITE_STATUS=copying
 FAIL_MSG="restic backup to R2 failed."
-log "restic backup to $RESTIC_REPOSITORY"
+log "restic backup to $OFFSITE_LABEL"
 restic backup --host "$RESTIC_HOST" --tag nightly --exclude "$MIRROR_DIR/.lock" --exclude "$MIRROR_DIR/.last-restic.json" \
   --json "$MIRROR_DIR" | tail -n 1 > "$MIRROR_DIR/.last-restic.json"
 FMP_SEEDBOX_SNAPSHOT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("snapshot_id",""))' "$MIRROR_DIR/.last-restic.json" || true)"

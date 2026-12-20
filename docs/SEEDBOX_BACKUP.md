@@ -51,6 +51,14 @@ Needs the `r2` rclone remote from docs/BACKUP.md (already there).
    password once**), creates the restic repository
    `r2:fmp-backups/seedbox`, and enables both timers.
 
+   restic talks to R2 with its own S3 client, because R2 rejects uploads
+   through rclone's restic bridge (`NotImplemented` errors). The script
+   copies the R2 endpoint and key from the `r2` rclone remote into
+   `~/.config/fmp/seedbox-restic.env` (readable only by ubuntu). If the
+   remote's key ever changes, re-run the setup script to refresh it. Re-running
+   it is safe; it also clears a half-created repository left by a failed
+   earlier attempt (only when that repository has no key yet).
+
 2. **Save the restic password** it prints in your password manager. It is also
    in `~/.config/fmp/seedbox-restic.pass` on the VM, but if the VM is lost,
    the backups cannot be read without it.
@@ -95,7 +103,7 @@ Judge them like the VM ones: red if `failed`, or `seedbox.json` is more than
 ```bash
 systemctl list-timers 'fmp-seedbox*'
 journalctl -u fmp-seedbox-backup.service --since today
-set -a; . /etc/default/fmp-seedbox-backup; set +a
+set -a; . /etc/default/fmp-seedbox-backup; . ~/.config/fmp/seedbox-restic.env; set +a
 ./scripts/seedbox-restore.sh list            # snapshots in R2
 restic stats latest --mode raw-data          # what one night holds
 du -sh ~/seedbox-mirror/*/.[!.]* ~/seedbox-mirror/*/* | sort -h | tail   # biggest parts
@@ -111,7 +119,7 @@ Restoring never writes to the seedbox by itself. First get the files onto
 the VM:
 
 ```bash
-set -a; . /etc/default/fmp-seedbox-backup; set +a
+set -a; . /etc/default/fmp-seedbox-backup; . ~/.config/fmp/seedbox-restic.env; set +a
 ./scripts/seedbox-restore.sh list                     # pick a snapshot, or use latest
 ./scripts/seedbox-restore.sh latest ~/seedbox-restore/latest
 ```

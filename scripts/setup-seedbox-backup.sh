@@ -64,7 +64,33 @@ if ! ssh_ok; then
 fi
 ssh_ok && echo "ssh to $SEEDBOX_HOST with the backup key works."
 
-say "restic repository $RESTIC_REPOSITORY"
+say "restic repository r2:${RESTIC_BUCKET:=fmp-backups}/${RESTIC_PREFIX:=seedbox}"
+# restic uses its own S3 client: R2 rejects uploads through rclone's restic
+# bridge ("NotImplemented"). Copy the endpoint and key from the r2 remote.
+: "${RESTIC_ENV_FILE:=$HOME/.config/fmp/seedbox-restic.env}"
+mkdir -p "$(dirname "$RESTIC_ENV_FILE")"
+(umask 077; rclone config dump | python3 -c '
+import json, sys
+bucket, prefix = sys.argv[1], sys.argv[2]
+r = json.load(sys.stdin).get("r2")
+if not r or not r.get("access_key_id") or not r.get("endpoint"):
+    sys.exit("No usable rclone remote named r2 (see docs/BACKUP.md, step 3).")
+endpoint = r["endpoint"].rstrip("/")
+if not endpoint.startswith("http"):
+    endpoint = "https://" + endpoint
+print(f"RESTIC_REPOSITORY=s3:{endpoint}/{bucket}/{prefix}")
+print("AWS_ACCESS_KEY_ID=" + r["access_key_id"])
+print("AWS_SECRET_ACCESS_KEY=" + r["secret_access_key"])
+print("AWS_DEFAULT_REGION=auto")
+' "$RESTIC_BUCKET" "$RESTIC_PREFIX" > "$RESTIC_ENV_FILE.new")
+mv "$RESTIC_ENV_FILE.new" "$RESTIC_ENV_FILE"
+chmod 600 "$RESTIC_ENV_FILE"
+set -a; . "$RESTIC_ENV_FILE"; set +a
+# An older file from the first version of this setup pointed restic at rclone.
+if grep -q '^RESTIC_REPOSITORY=rclone:' "$ENV_FILE"; then
+  sudo sed -i '/^RESTIC_REPOSITORY=rclone:/d' "$ENV_FILE"
+fi
+
 mkdir -p "$(dirname "$RESTIC_PASSWORD_FILE")"
 if [ ! -f "$RESTIC_PASSWORD_FILE" ]; then
   (umask 077; head -c 32 /dev/urandom | base64 | tr -d '\n' > "$RESTIC_PASSWORD_FILE")
@@ -74,6 +100,13 @@ chmod 600 "$RESTIC_PASSWORD_FILE"
 if restic cat config >/dev/null 2>&1; then
   echo "Repository already exists."
 else
+  # A failed earlier init can leave a config file with no key; clear it, but
+  # only when there is no key at all (so a real repository is never touched).
+  if [ -z "$(rclone lsf "r2:$RESTIC_BUCKET/$RESTIC_PREFIX/keys" 2>/dev/null)" ] &&
+     [ -n "$(rclone lsf "r2:$RESTIC_BUCKET/$RESTIC_PREFIX" 2>/dev/null)" ]; then
+    echo "Removing a half-created repository left by an earlier failed attempt."
+    rclone purge "r2:$RESTIC_BUCKET/$RESTIC_PREFIX"
+  fi
   restic init
 fi
 echo
