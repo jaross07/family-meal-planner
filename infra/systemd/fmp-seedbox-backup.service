@@ -1,0 +1,14 @@
+[Unit]
+Description=Nightly backup of the Whatbox seedbox settings to R2
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+EnvironmentFile=-/etc/default/fmp-seedbox-backup
+ExecStart=/home/ubuntu/family-meal-planner/scripts/seedbox-backup.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h

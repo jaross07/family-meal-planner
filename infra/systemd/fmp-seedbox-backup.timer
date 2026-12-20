@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the seedbox settings backup nightly at 04:00 Pacific
+
+[Timer]
+# After the VM backup (03:15), so the two never upload at the same time.
+OnCalendar=*-*-* 04:00:00 America/Los_Angeles
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

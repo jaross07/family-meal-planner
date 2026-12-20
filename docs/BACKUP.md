@@ -5,6 +5,9 @@ VM and copies that folder to a Cloudflare R2 bucket with rclone. Every Sunday,
 `scripts/restore.sh --drill` loads the newest backup into throwaway containers
 to prove it restores. Nothing in the drill touches live data.
 
+The Whatbox seedbox's app settings are backed up separately, also from the
+VM to R2: see [SEEDBOX_BACKUP.md](SEEDBOX_BACKUP.md).
+
 | What | File in each day's folder |
 | --- | --- |
 | Mealie Postgres | `mealie-db.sql.gz` |

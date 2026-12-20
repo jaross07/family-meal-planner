@@ -1,0 +1,14 @@
+[Unit]
+Description=Weekly restore drill of the seedbox backup (restores to a temp folder only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+EnvironmentFile=-/etc/default/fmp-seedbox-backup
+ExecStart=/home/ubuntu/family-meal-planner/scripts/seedbox-restore.sh --drill
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

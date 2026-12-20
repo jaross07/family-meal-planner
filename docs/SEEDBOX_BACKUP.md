@@ -1,0 +1,173 @@
+# Seedbox backup (Whatbox)
+
+The Whatbox seedbox keeps no backups of its own: if its disk fails, everything
+on it is gone. Every night the VM pulls the seedbox apps' settings and
+databases over ssh and stores them in R2 with [restic](https://restic.net),
+next to the VM's own backups (docs/BACKUP.md). Nothing is installed or stored
+on the seedbox, and the R2 key stays on the VM.
+
+| What | How |
+| --- | --- |
+| Jellyfin, Emby, Audiobookshelf, Seerr, Sonarr, Radarr, Prowlarr, qBittorrent, SABnzbd, Syncthing, Libation, `~/Scripts`, `~/bin`, `~/cron` | settings files, rsynced; list in `infra/seedbox/paths.txt` |
+| Their SQLite databases | copied with SQLite's online backup API while the apps run, so the copy is consistent |
+| Crontab | `crontab -l` |
+| Every file under `~/media` | a list of size + path (`media-files.tsv`), plus a per-folder summary |
+
+**Left out** (`infra/seedbox/exclude.txt`): caches, logs, transcodes, cover art
+and artwork the apps download again (Jellyfin `metadata/library`, *arr
+`MediaCover`), the apps' own backup zips (we take our own database copies),
+Emby's program files, Seerr's app code and `node_modules`, Sonarr/Radarr
+`logs.db`.
+
+**Media is not in this backup.** Video (about 10 TB) can be downloaded again;
+`media-files.tsv` says exactly what was there. Audiobooks and podcasts are
+handled separately.
+
+restic encrypts everything and only uploads what changed, so 14 daily + 8
+weekly + 6 monthly snapshots cost little more than one. After each run it
+re-downloads and verifies 5% of the stored data. Each Sunday a drill restores
+the newest snapshot to a temp folder on the VM and checks every database.
+
+| Timer | When (Pacific) | Status file |
+| --- | --- | --- |
+| `fmp-seedbox-backup.timer` | daily 04:00 | `~/backups/status/seedbox.json` |
+| `fmp-seedbox-drill.timer` | Sundays 05:00 | `~/backups/status/seedbox-drill.json` |
+
+## One-time setup on the VM
+
+Needs the `r2` rclone remote from docs/BACKUP.md (already there).
+
+1. **Run the setup script**, in an ssh session to the VM:
+
+   ```bash
+   cd ~/family-meal-planner && git pull
+   ./scripts/setup-seedbox-backup.sh
+   ```
+
+   It installs rsync and restic (0.16 or newer, from GitHub if apt's is
+   older), writes `/etc/default/fmp-seedbox-backup`, makes an ssh key
+   `~/.ssh/whatbox_backup` and adds it to Whatbox (**asks for your Whatbox
+   password once**), creates the restic repository
+   `r2:fmp-backups/seedbox`, and enables both timers.
+
+2. **Save the restic password** it prints in your password manager. It is also
+   in `~/.config/fmp/seedbox-restic.pass` on the VM, but if the VM is lost,
+   the backups cannot be read without it.
+
+3. **Run it once by hand** and read the log:
+
+   ```bash
+   sudo systemctl start fmp-seedbox-backup.service
+   journalctl -u fmp-seedbox-backup.service -n 60
+   cat ~/backups/status/seedbox.json
+   sudo systemctl start fmp-seedbox-drill.service
+   journalctl -u fmp-seedbox-drill.service -n 40
+   ```
+
+   The log lists every database copied and every configured path that does
+   not exist on the seedbox (those are skipped, not errors).
+
+## Status files
+
+`seedbox.json` and `seedbox-drill.json` use the same format as `backup.json`
+and `drill.json` (docs/BACKUP.md, "Status files"), with `kind` `seedbox` or
+`seedbox-drill`. `seedbox.json` also has:
+
+```jsonc
+"offsite": { "dest": "rclone:r2:fmp-backups/seedbox", "status": "ok",
+             "total_bytes": 412000000,      // size of the seedbox repository
+             "warn_bytes": 2000000000, "max_bytes": null, "pruned_for_cap": [] },
+"seedbox": { "databases": 9,                // databases copied tonight
+             "media_files": 48210, "media_bytes": 12400000000000,
+             "bucket_bytes": 1890000000,    // whole R2 bucket, VM backups included
+             "snapshot": "…" }              // restic snapshot id
+```
+
+Judge them like the VM ones: red if `failed`, or `seedbox.json` is more than
+36 hours old, or `seedbox-drill.json` more than 8 days old; amber if
+`warning`. Warnings include: a database that could not be copied tonight
+(older nights still have it), the seedbox repository past `SEEDBOX_WARN_GB`
+(2 GB), or the whole bucket past `BUCKET_WARN_GB` (9 GB of the 10 GB free).
+
+## Checking on it
+
+```bash
+systemctl list-timers 'fmp-seedbox*'
+journalctl -u fmp-seedbox-backup.service --since today
+set -a; . /etc/default/fmp-seedbox-backup; set +a
+./scripts/seedbox-restore.sh list            # snapshots in R2
+restic stats latest --mode raw-data          # what one night holds
+du -sh ~/seedbox-mirror/*/.[!.]* ~/seedbox-mirror/*/* | sort -h | tail   # biggest parts
+```
+
+To back up another folder, add it to `infra/seedbox/paths.txt`; to drop
+something big, add a pattern to `infra/seedbox/exclude.txt`. Both are read on
+each run.
+
+## Restore
+
+Restoring never writes to the seedbox by itself. First get the files onto
+the VM:
+
+```bash
+set -a; . /etc/default/fmp-seedbox-backup; set +a
+./scripts/seedbox-restore.sh list                     # pick a snapshot, or use latest
+./scripts/seedbox-restore.sh latest ~/seedbox-restore/latest
+```
+
+That folder holds `files/` (settings, same paths as under the seedbox home),
+`databases/` (the database copies, same paths) and `extra/` (crontab, media
+list).
+
+Then, for each app to put back, **stop the app on the seedbox**, push its
+settings and then its databases over the top, delete any leftover `-wal` and
+`-shm` files next to the restored databases, and start the app. For example,
+Sonarr (stop it from the Whatbox control panel first):
+
+```bash
+R=~/seedbox-restore/latest
+H=luckycap33@ranger.whatbox.ca
+SSH="ssh -i ~/.ssh/whatbox_backup"
+rsync -a -e "$SSH" "$R/files/.config/Sonarr/"     "$H:.config/Sonarr/"
+rsync -a -e "$SSH" "$R/databases/.config/Sonarr/" "$H:.config/Sonarr/"
+$SSH $H 'rm -f ~/.config/Sonarr/*.db-wal ~/.config/Sonarr/*.db-shm'
+```
+
+Same pattern for the others; the paths are in `infra/seedbox/paths.txt`.
+How each app is stopped on Whatbox:
+
+- Jellyfin, Sonarr, Radarr, Prowlarr, qBittorrent, SABnzbd: Whatbox control panel.
+- Audiobookshelf: `cd ~/audiobookshelf_pure && podman-compose down` (and `up -d` after).
+- Seerr: `pkill -f seerr/dist/index.js` (cron restarts it within 5 minutes,
+  so restore promptly or comment out its crontab line while you work).
+- Emby: `pkill -f EmbyServer` (same cron note).
+
+Add `--delete` to the first rsync only to make the seedbox folder match the
+backup exactly, which also removes files the backup left out on purpose
+(caches, cover art). Usually leave it off.
+
+### Rebuild a lost seedbox
+
+1. Reinstall the apps on the new box (Whatbox control panel, plus
+   `~/audiobookshelf_pure`, `~/seerr` and Emby as in the MediaServer repo),
+   start each once, then stop them.
+2. Add the backup key: `ssh-copy-id -i ~/.ssh/whatbox_backup.pub luckycap33@<new host>`
+   from the VM, and update `SEEDBOX_HOST` in `/etc/default/fmp-seedbox-backup`.
+3. Restore every app as above, then `crontab extra/crontab.txt` on the seedbox.
+4. Download media again. `extra/media-files.tsv` lists every file that was
+   there; Sonarr and Radarr, once restored, know their whole library and can
+   search for everything that is missing.
+
+## Tested
+
+On 2026-12-20, against a local stand-in seedbox (a second user over ssh on
+localhost, with the same folder layout, WAL-mode databases and a process
+writing to one database throughout), and a local folder standing in for R2:
+the excludes dropped caches, cover art, logs, the apps' own backup zips,
+Emby's program files and Seerr's app code; the database being written to
+came across with its uncheckpointed WAL rows and passed `integrity_check`; a
+damaged database was reported as a warning while everything else was saved;
+an unreachable seedbox and a missing repository each failed with a clear
+message and kept `last_success_at`; the temp folder on the seedbox was
+removed every time; the drill and a full restore both worked. The real
+Whatbox and R2 legs are checked by setup step 3.
