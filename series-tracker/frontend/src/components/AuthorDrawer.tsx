@@ -10,7 +10,7 @@ import { Drawer, Empty, ErrorBox, Loading, Spinner, useAction, useLoad } from ".
 /** Author page: every series by the author with its tracking switch, and every book, series or not. */
 export function AuthorDrawer({ authorId, onClose }: { authorId: string; onClose: () => void }) {
   const app = useApp();
-  const { data, error, loading, reload, setData } = useLoad(() => api.get<AuthorDetail>(`/api/authors/${authorId}`), [authorId]);
+  const { data, error, loading, reload } = useLoad(() => api.get<AuthorDetail>(`/api/authors/${authorId}`), [authorId, app.version]);
   const { busy, run } = useAction();
   const [open, setOpen] = useState<Set<string>>(new Set());
 
@@ -39,20 +39,14 @@ export function AuthorDrawer({ authorId, onClose }: { authorId: string; onClose:
   async function toggleFollow() {
     const ok = await run("follow", () => api.put("/api/authors/bulk", { ids: [data!.id], changes: { watch_new_series: !following } }),
       following ? `Stopped following ${data!.name}` : `Following ${data!.name}`);
-    if (ok) {
-      setData({ ...data!, watch_new_series: following ? 0 : 1 });
-      app.changed();
-    }
+    if (ok) app.changed();
   }
 
   async function setMode(s: AuthorSeries, mode: TrackingMode) {
     if (s.tracking_mode === mode) return;
     const ok = await run(s.id, () => api.put("/api/series/bulk", { ids: [s.id], changes: { tracking_mode: mode } }),
       `${s.title}: ${MODE_LABEL[mode].toLowerCase()}`);
-    if (ok) {
-      reload(); // missing and upcoming counts depend on the mode
-      app.changed();
-    }
+    if (ok) app.changed(); // reloads this page too: missing and upcoming counts depend on the mode
   }
 
   function toggle(id: string) {

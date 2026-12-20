@@ -34,6 +34,7 @@ export default function App() {
   const [initialQuery, setInitialQuery] = useState("");
   const [seriesId, setSeriesId] = useState<string | null>(null);
   const [authorId, setAuthorId] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<"keys" | "system" | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
@@ -131,10 +132,14 @@ export default function App() {
         setAuthorId(id);
       },
       openDateHistory: (id: string) => setHistoryId(id),
-      changed: () => void loadStats(),
+      changed: () => {
+        setVersion((v) => v + 1);
+        void loadStats();
+      },
+      version,
       profileId,
     }),
-    [loadStats, profileId],
+    [loadStats, profileId, version],
   );
 
   async function onSearchPick(hit: SearchHit) {

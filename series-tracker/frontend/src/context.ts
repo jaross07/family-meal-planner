@@ -6,6 +6,8 @@ export interface AppActions {
   openDateHistory: (bookId: string) => void;
   /** Something changed: refresh the header counts. */
   changed: () => void;
+  /** Bumped by changed(): open drawers reload when something else edited the data. */
+  version: number;
   profileId: string | null;
 }
 
@@ -14,6 +16,7 @@ export const AppCtx = createContext<AppActions>({
   openAuthor: () => {},
   openDateHistory: () => {},
   changed: () => {},
+  version: 0,
   profileId: null,
 });
 
