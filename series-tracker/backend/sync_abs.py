@@ -17,6 +17,7 @@ import httpx
 from backend.config import Settings, get_settings
 from backend.crypto import SettingsCryptoError, decrypt_secret
 from backend.db import get_write_lock, init_db, open_db
+from backend.edition_coverage import refresh_edition_coverage
 from backend.normalize import normalize_text, parse_sequence
 
 logger = logging.getLogger(__name__)
@@ -927,6 +928,7 @@ async def sync_abs_library(
                     error_summary = "; ".join(degraded_profiles) if degraded_profiles else None
 
                     await _record_provider_health(conn, "abs", "healthy", 200, error_summary)
+                    await refresh_edition_coverage(conn)  # a newly owned edition covers the other one
                     await conn.execute(
                         """
                         UPDATE sync_runs

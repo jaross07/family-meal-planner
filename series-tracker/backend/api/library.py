@@ -1,0 +1,608 @@
+"""Library routes: dashboard, search, series, books, authors, narrators, watchlist, covers."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal
+
+import aiosqlite
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from backend.api.deps import base_settings, current_settings, fetch_all, fetch_one, get_conn, page, require_row
+from backend.audit import audit, audit_changes
+from backend.auth import Actor, require_actor
+from backend.db import get_write_lock
+from backend.discovery import add_watch_author, add_watch_series
+from backend.edition_coverage import refresh_edition_coverage
+from backend.normalize import normalize_text
+from backend.providers.audible import AudibleProvider
+from backend.providers.base import ProviderError
+
+router = APIRouter()
+
+OWNED = ("owned", "owned_via_omnibus")
+
+# Columns shared by every book list: slip count = date changes after the first assignment.
+BOOK_COLUMNS = """
+    b.id, b.title, b.sequence, b.series_id, b.author_id, b.asin, b.isbn, b.edition_type, b.is_omnibus,
+    b.release_date, b.release_status, b.ownership_status, b.match_confidence, b.narrator_mismatch,
+    b.audible_plus, b.price_list, b.price_sale, b.price_currency, b.cover_path IS NOT NULL AS has_cover,
+    (SELECT count(*) FROM release_date_history h WHERE h.book_id = b.id AND h.old_date IS NOT NULL) AS slip_count,
+    (SELECT group_concat(n.name, ', ') FROM book_narrators bn JOIN narrators n ON n.id = bn.narrator_id
+      WHERE bn.book_id = b.id) AS narrators
+"""
+
+
+# -- dashboard & search -------------------------------------------------------------------------
+
+
+@router.get("/api/dashboard/stats")
+async def dashboard(conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    buckets = {r["release_status"]: r["n"] for r in await fetch_all(
+        conn, "SELECT release_status, count(*) AS n FROM v_missing_books GROUP BY 1")}
+    counts = await fetch_one(
+        conn,
+        """
+        SELECT (SELECT count(*) FROM books WHERE ownership_status IN ('owned', 'owned_via_omnibus')) AS owned,
+               (SELECT count(*) FROM books WHERE match_confidence = 'needs_review'
+                  AND ownership_status = 'missing') AS needs_review,
+               (SELECT count(*) FROM series WHERE tracking_mode <> 'ignored') AS series_tracked,
+               (SELECT count(*) FROM authors WHERE ignored = 0) AS authors,
+               (SELECT count(*) FROM narrators WHERE followed = 1) AS narrators_followed,
+               (SELECT count(*) FROM books WHERE ownership_status = 'pending_ingest') AS acquiring,
+               (SELECT count(*) FROM notifications_log WHERE delivery_status = 'failed') AS notifications_failed
+        """,
+    )
+    runs = await fetch_all(
+        conn,
+        """
+        SELECT job_type, status, started_at, finished_at, items_processed, new_missing_count, new_upcoming_count
+        FROM sync_runs r WHERE started_at = (SELECT max(started_at) FROM sync_runs r2 WHERE r2.job_type = r.job_type)
+        ORDER BY job_type
+        """,
+    )
+    return {"missing": buckets.get("released", 0), "upcoming": buckets.get("upcoming", 0),
+            "tba": buckets.get("tba", 0), **(counts or {}), "last_runs": runs}
+
+
+_TOKEN_RE = re.compile(r"[\w]+", re.UNICODE)
+
+
+def fts_query(text: str) -> str | None:
+    """User text -> safe FTS5 query: each word quoted, prefix-matched, all required."""
+    tokens = _TOKEN_RE.findall(text or "")[:8]
+    if not tokens:
+        return None
+    return " ".join(f'"{t}"*' for t in tokens)
+
+
+@router.get("/api/search")
+async def search(q: str = Query(min_length=1, max_length=200), limit: int = 25,
+                 conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    query = fts_query(q)
+    if query is None:
+        return []
+    return await fetch_all(
+        conn,
+        """
+        SELECT entity_type, entity_id, author_name, series_title, book_title, narrator, asin
+        FROM search_fts WHERE search_fts MATCH ? ORDER BY rank LIMIT ?
+        """,
+        (query, max(1, min(limit, 100))),
+    )
+
+
+# -- series -------------------------------------------------------------------------------------
+
+
+@router.get("/api/series")
+async def list_series(
+    q: str | None = None,
+    author_id: str | None = None,
+    tracking_mode: Literal["full_series", "future_only", "ignored"] | None = None,
+    has_missing: bool | None = None,
+    unlinked: bool | None = Query(None, description="No Audible or Hardcover id yet"),
+    limit: int = 50,
+    offset: int = 0,
+    conn: aiosqlite.Connection = Depends(get_conn),
+) -> list[dict[str, Any]]:
+    limit, offset = page(limit, offset)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if q:
+        clauses.append("(s.normalized_title LIKE ? OR a.normalized_name LIKE ?)")
+        like = f"%{normalize_text(q)}%"
+        params += [like, like]
+    if author_id:
+        clauses.append("s.author_id = ?")
+        params.append(author_id)
+    if tracking_mode:
+        clauses.append("s.tracking_mode = ?")
+        params.append(tracking_mode)
+    if has_missing is not None:
+        clauses.append(("" if has_missing else "NOT ") + "EXISTS (SELECT 1 FROM v_missing_books m WHERE m.series_id = s.id)")
+    if unlinked:
+        clauses.append("s.audible_series_asin IS NULL AND s.hardcover_series_id IS NULL")
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return await fetch_all(
+        conn,
+        f"""
+        SELECT s.id, s.title, s.author_id, a.name AS author_name, s.tracking_mode, s.include_novellas,
+               s.edition_preference, s.provider_mode, s.is_completed, s.mapping_locked, s.last_synced_at,
+               s.audible_series_asin, s.hardcover_series_id,
+               (SELECT count(*) FROM book_series bs JOIN books b ON b.id = bs.book_id
+                 WHERE bs.series_id = s.id AND b.ownership_status IN ('owned', 'owned_via_omnibus')) AS owned_count,
+               (SELECT count(*) FROM v_missing_books m WHERE m.series_id = s.id AND m.release_status = 'released')
+                 AS missing_count,
+               (SELECT count(*) FROM v_missing_books m WHERE m.series_id = s.id AND m.release_status <> 'released')
+                 AS upcoming_count
+        FROM series s JOIN authors a ON a.id = s.author_id
+        {where}
+        ORDER BY a.name, s.title LIMIT ? OFFSET ?
+        """,
+        (*params, limit, offset),
+    )
+
+
+@router.get("/api/series/{series_id}")
+async def get_series(series_id: str, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    series = await fetch_one(
+        conn, "SELECT s.*, a.name AS author_name FROM series s JOIN authors a ON a.id = s.author_id WHERE s.id = ?",
+        (series_id,))
+    if series is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "series not found")
+    series["aliases"] = json.loads(series.pop("aliases_json") or "[]")
+    books = await fetch_all(
+        conn,
+        f"""
+        SELECT {BOOK_COLUMNS}, bs.sequence AS series_sequence, bs.sequence_num AS series_position, bs.is_primary,
+               b.id IN (SELECT id FROM v_missing_books) AS wanted
+        FROM book_series bs JOIN books b ON b.id = bs.book_id
+        WHERE bs.series_id = ?
+        ORDER BY bs.sequence_num IS NULL, bs.sequence_num, b.title
+        """,
+        (series_id,),
+    )
+    series["books"] = books
+    return series
+
+
+class SeriesChanges(BaseModel):
+    tracking_mode: Literal["full_series", "future_only", "ignored"] | None = None
+    include_novellas: bool | None = None
+    edition_preference: Literal["standard", "dramatized", "both"] | None = None
+    provider_mode: Literal["auto", "audible", "hardcover", "both", "apple", "community", "all"] | None = None
+    is_completed: bool | None = None
+    mapping_locked: bool | None = None
+
+
+class SeriesBulk(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    changes: SeriesChanges
+
+
+async def _update_entities(
+    conn: aiosqlite.Connection, actor: Actor, table: str, entity_type: str, ids: list[str], changes: dict[str, Any]
+) -> int:
+    """Apply ``changes`` to each id with one audit row per changed field, in one transaction."""
+    assert table in {"series", "authors"}
+    if not changes:
+        raise HTTPException(422, "no changes given")
+    stored = {k: (int(v) if isinstance(v, bool) else v) for k, v in changes.items()}
+    updated = 0
+    async with get_write_lock():
+        for entity_id in dict.fromkeys(ids):
+            before = await fetch_one(conn, f"SELECT * FROM {table} WHERE id = ?", (entity_id,))
+            if before is None:
+                await conn.rollback()
+                raise HTTPException(status.HTTP_404_NOT_FOUND, f"{entity_type} {entity_id} not found")
+            if await audit_changes(conn, actor, entity_type, entity_id, before, stored):
+                cols = ", ".join(f"{k} = ?" for k in stored)
+                await conn.execute(f"UPDATE {table} SET {cols}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                   (*stored.values(), entity_id))
+                updated += 1
+        if updated and table == "series":
+            await refresh_edition_coverage(conn)  # edition_preference decides what is hidden
+        await conn.commit()
+    return updated
+
+
+@router.put("/api/series/bulk")
+async def series_bulk(body: SeriesBulk, actor: Actor = Depends(require_actor),
+                      conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    changes = body.changes.model_dump(exclude_none=True)
+    return {"updated": await _update_entities(conn, actor, "series", "series", body.ids, changes)}
+
+
+class EditionIn(BaseModel):
+    edition_preference: Literal["standard", "dramatized", "both"]
+
+
+@router.put("/api/series/{series_id}/edition-preference")
+async def series_edition(series_id: str, body: EditionIn, actor: Actor = Depends(require_actor),
+                         conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    await _update_entities(conn, actor, "series", "series", [series_id], body.model_dump())
+    return {"id": series_id, **body.model_dump()}
+
+
+class LockIn(BaseModel):
+    mapping_locked: bool
+
+
+@router.put("/api/series/{series_id}/lock")
+async def series_lock(series_id: str, body: LockIn, actor: Actor = Depends(require_actor),
+                      conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    await _update_entities(conn, actor, "series", "series", [series_id], body.model_dump())
+    return {"id": series_id, **body.model_dump()}
+
+
+class ProviderIdsIn(BaseModel):
+    audible_series_asin: str | None = Field(None, pattern=r"^[A-Z0-9]{10}$")
+    hardcover_series_id: int | None = Field(None, ge=1)
+
+
+@router.put("/api/series/{series_id}/provider-ids")
+async def series_provider_ids(series_id: str, body: ProviderIdsIn, actor: Actor = Depends(require_actor),
+                              conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    """Point a series at the right upstream series by hand; this also locks the mapping."""
+    changes = {**body.model_dump(), "mapping_locked": True}
+    await _update_entities(conn, actor, "series", "series", [series_id], changes)
+    return {"id": series_id, **changes}
+
+
+class AliasesIn(BaseModel):
+    aliases: list[str] = Field(max_length=50)
+
+
+async def _set_aliases(conn: aiosqlite.Connection, actor: Actor, table: str, entity_type: str, entity_id: str,
+                       aliases: list[str]) -> list[str]:
+    clean = sorted({a.strip() for a in aliases if a.strip()})
+    value = json.dumps(clean) if clean else None
+    await _update_entities(conn, actor, table, entity_type, [entity_id], {"aliases_json": value})
+    return clean
+
+
+@router.put("/api/series/{series_id}/aliases")
+async def series_aliases(series_id: str, body: AliasesIn, actor: Actor = Depends(require_actor),
+                         conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    return {"id": series_id, "aliases": await _set_aliases(conn, actor, "series", "series", series_id, body.aliases)}
+
+
+# -- authors ------------------------------------------------------------------------------------
+
+
+class AuthorChanges(BaseModel):
+    ignored: bool | None = None
+    watch_new_series: bool | None = None
+
+
+class AuthorBulk(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    changes: AuthorChanges
+
+
+@router.put("/api/authors/bulk")
+async def authors_bulk(body: AuthorBulk, actor: Actor = Depends(require_actor),
+                       conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    changes = body.changes.model_dump(exclude_none=True)
+    return {"updated": await _update_entities(conn, actor, "authors", "author", body.ids, changes)}
+
+
+@router.put("/api/authors/{author_id}/aliases")
+async def author_aliases(author_id: str, body: AliasesIn, actor: Actor = Depends(require_actor),
+                         conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    return {"id": author_id, "aliases": await _set_aliases(conn, actor, "authors", "author", author_id, body.aliases)}
+
+
+# -- books --------------------------------------------------------------------------------------
+
+
+@router.get("/api/books/missing")
+async def books_missing(
+    series_id: str | None = None,
+    author_id: str | None = None,
+    deals_only: bool = False,
+    limit: int = 100,
+    offset: int = 0,
+    conn: aiosqlite.Connection = Depends(get_conn),
+) -> list[dict[str, Any]]:
+    return await _wanted(conn, ("released",), series_id, author_id, deals_only, limit, offset)
+
+
+@router.get("/api/books/upcoming")
+async def books_upcoming(
+    bucket: Literal["upcoming", "tba", "all"] = "all",
+    series_id: str | None = None,
+    author_id: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    conn: aiosqlite.Connection = Depends(get_conn),
+) -> list[dict[str, Any]]:
+    buckets = ("upcoming", "tba") if bucket == "all" else (bucket,)
+    return await _wanted(conn, buckets, series_id, author_id, False, limit, offset)
+
+
+@router.get("/api/books/deals")
+async def books_deals(limit: int = 100, offset: int = 0,
+                      conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    """Wanted books that are in Plus or on sale (empty while price checks are shelved)."""
+    return await _wanted(conn, ("released",), None, None, True, limit, offset)
+
+
+async def _wanted(conn: aiosqlite.Connection, buckets: tuple[str, ...], series_id: str | None,
+                  author_id: str | None, deals_only: bool, limit: int, offset: int) -> list[dict[str, Any]]:
+    limit, offset = page(limit, offset)
+    clauses = [f"m.release_status IN ({','.join('?' for _ in buckets)})"]
+    params: list[Any] = list(buckets)
+    if series_id:
+        clauses.append("m.series_id = ?")
+        params.append(series_id)
+    if author_id:
+        clauses.append("m.author_id = ?")
+        params.append(author_id)
+    if deals_only:
+        clauses.append("(m.audible_plus = 1 OR m.price_sale IS NOT NULL)")
+    order = "m.author_name, m.series_title, m.effective_sequence" if buckets == ("released",) \
+        else "m.release_date, m.author_name"
+    return await fetch_all(
+        conn,
+        f"""
+        SELECT {BOOK_COLUMNS}, m.series_title, m.author_name, m.all_series
+        FROM v_missing_books m JOIN books b ON b.id = m.id
+        WHERE {' AND '.join(clauses)}
+        ORDER BY {order} LIMIT ? OFFSET ?
+        """,
+        (*params, limit, offset),
+    )
+
+
+@router.get("/api/books/{book_id}/date-history")
+async def date_history(book_id: str, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    book = await require_row(conn, "books", book_id)
+    history = await fetch_all(
+        conn, "SELECT old_date, new_date, source_provider, changed_at FROM release_date_history "
+              "WHERE book_id = ? ORDER BY changed_at, id", (book_id,))
+    return {"book_id": book_id, "title": book["title"], "release_date": book["release_date"],
+            "slip_count": sum(1 for h in history if h["old_date"] is not None), "history": history}
+
+
+_GUARDED = ("ownership_status", "match_confidence")
+
+
+async def _set_book(conn: aiosqlite.Connection, actor: Actor, book: dict[str, Any], changes: dict[str, Any]) -> None:
+    """Apply ``changes`` to a book the route already checked. The row is read again under the
+    write lock: if a sync changed its status since the check, the request gets 409, not a lost
+    update."""
+    async with get_write_lock():
+        current = await fetch_one(conn, "SELECT * FROM books WHERE id = ?", (book["id"],))
+        if current is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "book not found")
+        if any(current[k] != book[k] for k in _GUARDED):
+            raise HTTPException(status.HTTP_409_CONFLICT, "the book changed while you were looking; reload")
+        if await audit_changes(conn, actor, "book", book["id"], current, changes):
+            cols = ", ".join(f"{k} = ?" for k in changes)
+            await conn.execute(f"UPDATE books SET {cols} WHERE id = ?", (*changes.values(), book["id"]))
+            await refresh_edition_coverage(conn)
+        await conn.commit()
+
+
+@router.post("/api/books/{book_id}/pending-ingest")
+async def mark_acquiring(book_id: str, actor: Actor = Depends(require_actor),
+                         conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    """Mark Acquiring: hidden from Missing for 24h while the download reaches ABS."""
+    book = await require_row(conn, "books", book_id)
+    if book["ownership_status"] not in ("missing", "pending_ingest"):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"book is {book['ownership_status']}")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    await _set_book(conn, actor, book, {"ownership_status": "pending_ingest", "pending_ingest_at": now})
+    return {"id": book_id, "ownership_status": "pending_ingest"}
+
+
+@router.delete("/api/books/{book_id}/pending-ingest")
+async def unmark_acquiring(book_id: str, actor: Actor = Depends(require_actor),
+                           conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    book = await require_row(conn, "books", book_id)
+    if book["ownership_status"] != "pending_ingest":
+        raise HTTPException(status.HTTP_409_CONFLICT, f"book is {book['ownership_status']}")
+    await _set_book(conn, actor, book, {"ownership_status": "missing", "pending_ingest_at": None})
+    return {"id": book_id, "ownership_status": "missing"}
+
+
+class IgnoreIn(BaseModel):
+    ignored: bool = True
+
+
+@router.post("/api/books/{book_id}/ignore")
+async def ignore_book(book_id: str, body: IgnoreIn, actor: Actor = Depends(require_actor),
+                      conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    book = await require_row(conn, "books", book_id)
+    allowed_from = ("missing", "pending_ingest") if body.ignored else ("ignored",)
+    if book["ownership_status"] not in allowed_from:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"book is {book['ownership_status']}")
+    new_status = "ignored" if body.ignored else "missing"
+    await _set_book(conn, actor, book, {"ownership_status": new_status})
+    return {"id": book_id, "ownership_status": new_status}
+
+
+class ReviewIn(BaseModel):
+    decision: Literal["wanted", "owned", "ignore"]
+
+
+@router.post("/api/books/{book_id}/review")
+async def review_book(book_id: str, body: ReviewIn, actor: Actor = Depends(require_actor),
+                      conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    """Settle a Needs review row: a real missing book, one the family owns, or not wanted."""
+    book = await require_row(conn, "books", book_id)
+    if book["match_confidence"] != "needs_review":
+        raise HTTPException(status.HTTP_409_CONFLICT, "book is not waiting for review")
+    changes: dict[str, Any] = {"match_confidence": "exact"}
+    if body.decision == "owned":
+        changes["ownership_status"] = "owned"
+        changes["release_status"] = "released"
+    elif body.decision == "ignore":
+        changes["ownership_status"] = "ignored"
+    await _set_book(conn, actor, book, changes)
+    return {"id": book_id, **changes}
+
+
+class SequenceIn(BaseModel):
+    manual_sequence: float | None = Field(None, ge=0, le=10000)
+
+
+@router.put("/api/books/{book_id}/sequence")
+async def book_sequence(book_id: str, body: SequenceIn, actor: Actor = Depends(require_actor),
+                        conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    """Field lock for a book's position (overrides provider sequences)."""
+    book = await require_row(conn, "books", book_id)
+    try:
+        await _set_book(conn, actor, book, {"manual_sequence": body.manual_sequence})
+    except aiosqlite.IntegrityError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "another book already has that position and title") from exc
+    return {"id": book_id, "manual_sequence": body.manual_sequence}
+
+
+_UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+
+
+@router.get("/api/covers/{book_id}")
+async def cover(book_id: str, request: Request, conn: aiosqlite.Connection = Depends(get_conn)) -> FileResponse:
+    if not _UUID_RE.match(book_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    row = await fetch_one(conn, "SELECT cover_path FROM books WHERE id = ?", (book_id,))
+    covers_dir = base_settings(request).covers_dir.resolve()
+    path = Path(row["cover_path"]).resolve() if row and row["cover_path"] else None
+    if path is None or path.parent != covers_dir or not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=604800"})
+
+
+# -- narrators ----------------------------------------------------------------------------------
+
+
+@router.get("/api/narrators")
+async def narrators(q: str | None = None, followed: bool | None = None, limit: int = 50, offset: int = 0,
+                    conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    limit, offset = page(limit, offset)
+    clauses, params = [], []
+    if q:
+        clauses.append("n.normalized_name LIKE ?")
+        params.append(f"%{normalize_text(q)}%")
+    if followed is not None:
+        clauses.append("n.followed = ?")
+        params.append(1 if followed else 0)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return await fetch_all(
+        conn,
+        f"""
+        SELECT n.id, n.name, n.followed, n.last_scanned_at,
+               (SELECT count(*) FROM book_narrators bn JOIN books b ON b.id = bn.book_id
+                 WHERE bn.narrator_id = n.id AND b.ownership_status IN ('owned', 'owned_via_omnibus')) AS owned_count,
+               (SELECT count(*) FROM book_narrators bn WHERE bn.narrator_id = n.id) AS book_count
+        FROM narrators n {where}
+        ORDER BY n.followed DESC, owned_count DESC, n.name LIMIT ? OFFSET ?
+        """,
+        (*params, limit, offset),
+    )
+
+
+class FollowIn(BaseModel):
+    followed: bool = True
+
+
+@router.post("/api/narrators/{narrator_id}/follow")
+async def follow_narrator(narrator_id: str, body: FollowIn, actor: Actor = Depends(require_actor),
+                          conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    narrator = await require_row(conn, "narrators", narrator_id)
+    async with get_write_lock():
+        if await audit_changes(conn, actor, "narrator", narrator_id, narrator, {"followed": int(body.followed)}):
+            await conn.execute("UPDATE narrators SET followed = ? WHERE id = ?", (int(body.followed), narrator_id))
+        await conn.commit()
+    return {"id": narrator_id, "followed": body.followed}
+
+
+@router.get("/api/narrators/releases")
+async def narrator_releases(limit: int = 50, conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    """From Followed Narrators: unowned titles by followed narrators, newest and upcoming first."""
+    return await fetch_all(
+        conn,
+        f"""
+        SELECT DISTINCT {BOOK_COLUMNS}, a.name AS author_name, s.title AS series_title
+        FROM books b
+        JOIN book_narrators bn ON bn.book_id = b.id
+        JOIN narrators n ON n.id = bn.narrator_id AND n.followed = 1
+        JOIN authors a ON a.id = b.author_id
+        LEFT JOIN series s ON s.id = b.series_id
+        WHERE b.ownership_status = 'missing' AND b.match_confidence <> 'needs_review' AND b.is_omnibus = 0
+          AND b.covered_by_edition = 0
+          AND (b.release_date IS NULL OR b.release_date >= date('now', '-90 days'))
+        ORDER BY b.release_date DESC LIMIT ?
+        """,
+        (max(1, min(limit, 200)),),
+    )
+
+
+# -- watchlist & upstream search ----------------------------------------------------------------
+
+
+class WatchAuthorIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    watch_new_series: bool = True
+
+
+class WatchSeriesIn(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    author: str = Field(min_length=1, max_length=200)
+    audible_series_asin: str | None = Field(None, pattern=r"^[A-Z0-9]{10}$")
+
+
+@router.post("/api/watchlist/author", status_code=status.HTTP_201_CREATED)
+async def watch_author(body: WatchAuthorIn, actor: Actor = Depends(require_actor),
+                       conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    async with get_write_lock():
+        author_id = await add_watch_author(conn, body.name.strip(), body.watch_new_series)
+        await audit(conn, actor, "author", author_id, "watch_new_series", None, body.watch_new_series)
+        await conn.commit()
+    return {"author_id": author_id}
+
+
+@router.post("/api/watchlist/series", status_code=status.HTTP_201_CREATED)
+async def watch_series(body: WatchSeriesIn, actor: Actor = Depends(require_actor),
+                       conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    async with get_write_lock():
+        series_id = await add_watch_series(conn, body.title.strip(), body.author.strip(), body.audible_series_asin)
+        await audit(conn, actor, "series", series_id, "watchlist", None, body.title.strip())
+        await conn.commit()
+    return {"series_id": series_id}
+
+
+@router.get("/api/upstream/search")
+async def upstream_search(request: Request, q: str = Query(min_length=2, max_length=200), author: str | None = None,
+                          conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    """Audible catalog search for the watchlist dialog, marked with what is already owned."""
+    cfg = await current_settings(request, conn)
+    audible = AudibleProvider(regions=cfg.audible_regions_list or ["us"], transport=request.app.state.transport)
+    try:
+        hits = await audible.search(keywords=q, author=author, page_size=20)
+    except (ProviderError, httpx.HTTPError) as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Audible search failed; try again later") from exc
+    finally:
+        await audible.aclose()
+    asins = [h.asin for h in hits if h.asin]
+    owned: set[str] = set()
+    if asins:
+        rows = await fetch_all(
+            conn, f"SELECT asin FROM books WHERE asin IN ({','.join('?' for _ in asins)}) "
+                  "AND ownership_status IN ('owned', 'owned_via_omnibus')", tuple(asins))
+        owned = {r["asin"] for r in rows}
+    return [
+        {"asin": h.asin, "title": h.title, "subtitle": h.subtitle, "authors": h.authors, "narrators": h.narrators,
+         "release_date": h.release_date, "owned": h.asin in owned,
+         "series": [{"name": s.name, "sequence": s.sequence, "asin": s.provider_series_id} for s in h.series]}
+        for h in hits
+    ]

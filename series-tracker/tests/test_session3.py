@@ -362,10 +362,19 @@ async def test_edition_preference_and_separate_ownership(tmp_path: Path) -> None
     books = {r["asin"]: r for r in await rows(cfg.db_path, "SELECT * FROM books")}
     assert books["G1"]["edition_type"] == "dramatized" and books["G1"]["ownership_status"] == "missing"
     assert {r["asin"] for r in await rows(cfg.db_path, "SELECT asin FROM v_missing_books")} == {"W2"}
-    async with open_db(cfg.db_path) as conn:
-        await conn.execute("UPDATE series SET edition_preference = 'dramatized'")
-        await conn.commit()
-    assert {r["asin"] for r in await rows(cfg.db_path, "SELECT asin FROM v_missing_books")} == {"G1"}
+    from backend.edition_coverage import refresh_edition_coverage
+
+    async def prefer(edition: str) -> set[str]:
+        async with open_db(cfg.db_path) as conn:
+            await conn.execute("UPDATE series SET edition_preference = ?", (edition,))
+            await refresh_edition_coverage(conn)
+            await conn.commit()
+        return {r["asin"] for r in await rows(cfg.db_path, "SELECT asin FROM v_missing_books")}
+
+    # Owning the standard edition counts as owning the book (December 19, 2026) ...
+    assert await prefer("dramatized") == set()
+    # ... unless the series wants both editions.
+    assert await prefer("both") == {"G1", "W2"}
 
 
 async def test_fuzzy_review_band_and_author_title_search_discovery(tmp_path: Path) -> None:
