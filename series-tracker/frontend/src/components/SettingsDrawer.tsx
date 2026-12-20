@@ -2,10 +2,11 @@ import { Download, KeyRound, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, Tras
 import { useState } from "react";
 import { api, type BackupStatus, type NotificationRow, type Profile, type SettingMeta, type VmBackup, type VmJob } from "../api";
 import { useApp } from "../context";
+import { ACCENTS, type Mode } from "../theme";
 import { cls, fmtTimestamp, relativeAge } from "../util";
 import { Drawer, Empty, ErrorBox, Field, Loading, Section, Spinner, Tabs, errorText, useAction, useLoad, useToast } from "./ui";
 
-type Tab = "keys" | "profiles" | "notifications" | "system";
+type Tab = "keys" | "profiles" | "notifications" | "system" | "appearance";
 
 export function SettingsDrawer({ onClose, onProfilesChanged, initialTab = "keys" }: {
   onClose: () => void;
@@ -23,8 +24,10 @@ export function SettingsDrawer({ onClose, onProfilesChanged, initialTab = "keys"
           { id: "profiles", label: "Profiles" },
           { id: "notifications", label: "Notifications" },
           { id: "system", label: "Jobs & backups" },
+          { id: "appearance", label: "Appearance" },
         ]}
       />
+      {tab === "appearance" && <AppearancePanel />}
       {tab === "keys" && <KeysPanel />}
       {tab === "profiles" && <ProfilesPanel onChanged={onProfilesChanged} />}
       {tab === "notifications" && <NotificationsPanel />}
@@ -34,6 +37,46 @@ export function SettingsDrawer({ onClose, onProfilesChanged, initialTab = "keys"
 }
 
 const SOURCE_LABEL = { db: "Saved here", env: "From .env", none: "Not set" } as const;
+
+// -- appearance -------------------------------------------------------------------------------------
+
+function AppearancePanel() {
+  const { theme, setTheme } = useApp();
+  const modes: { id: Mode; label: string }[] = [
+    { id: "dark", label: "Dark" },
+    { id: "light", label: "Light" },
+    { id: "system", label: "Match system" },
+  ];
+  return (
+    <div>
+      <Section title="Mode">
+        <div className="flex gap-1">
+          {modes.map((m) => (
+            <button key={m.id} className={cls("btn btn-sm", theme.mode === m.id && "btn-primary")} onClick={() => setTheme({ ...theme, mode: m.id })}>
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </Section>
+      <Section title="Accent colour">
+        <div className="flex flex-wrap gap-2">
+          {ACCENTS.map((a) => (
+            <button
+              key={a.id}
+              className={cls("btn", theme.accent === a.id && "ring-2 ring-amber-500 ring-offset-2 ring-offset-stone-950")}
+              onClick={() => setTheme({ ...theme, accent: a.id })}
+              aria-pressed={theme.accent === a.id}
+            >
+              <span className="h-4 w-4 rounded-full" style={{ background: a.swatch }} />
+              {a.label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-3 text-xs text-stone-500">Saved in this browser, so each person can pick their own.</p>
+      </Section>
+    </div>
+  );
+}
 
 // -- keys -------------------------------------------------------------------------------------------
 

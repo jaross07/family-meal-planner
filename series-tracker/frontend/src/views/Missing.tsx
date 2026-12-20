@@ -37,6 +37,11 @@ export function MissingView() {
     [dealsOnly],
   );
 
+  // Plus and sale data come from Audible price checks, which are shelved for now; until any
+  // wanted book has a deal, the filter would always be empty, so it stays hidden.
+  const deals = useLoad(() => api.get<Book[]>("/api/books/deals", { limit: 1 }), []);
+  const hasDeals = (deals.data?.length ?? 0) > 0;
+
   const visible = useMemo(() => {
     const q = filter.trim().toLowerCase();
     if (!data) return [];
@@ -99,7 +104,13 @@ export function MissingView() {
             }}
           />
         </div>
-        <Toggle checked={dealsOnly} onChange={(v) => { setDealsOnly(v); setSelected(new Set()); }} label="Deals only" />
+        {(hasDeals || dealsOnly) && (
+          <Toggle
+            checked={dealsOnly}
+            onChange={(v) => { setDealsOnly(v); setSelected(new Set()); }}
+            label={<span title="Only books included with Audible Plus or on sale">Deals only</span>}
+          />
+        )}
         <span className="text-sm text-stone-500">
           {data ? `${visible.length} book${visible.length === 1 ? "" : "s"}` : ""}
         </span>

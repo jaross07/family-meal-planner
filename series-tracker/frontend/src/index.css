@@ -1,11 +1,9 @@
 @import "tailwindcss";
+@import "./themes.css";
 
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
-
-/* Native controls follow the dark theme. */
-:root { color-scheme: dark; }
 
 @layer components {
   .btn { @apply inline-flex items-center gap-1.5 rounded-md border border-stone-700 bg-stone-800 px-2.5 py-1.5 text-sm text-stone-100 hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-50; }

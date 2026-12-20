@@ -34,10 +34,12 @@ export async function copyText(text: string): Promise<boolean> {
 
 const DATE_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
 
-/** "2027-03-04" -> "Mar 4, 2027" without a time-zone shift. */
+/** "2027-03-04" -> "Mar 4, 2027" without a time-zone shift. Providers hold announced-but-undated
+ * books at a placeholder in 2100 or later (backend/matcher.py is_tba); those read "TBA". */
 export function fmtDate(iso: string | null | undefined): string {
-  if (!iso) return "TBA";
+  if (!iso) return "No date";
   const d = parseDay(iso);
+  if (d && d.getFullYear() >= 2100) return "TBA";
   return d ? DATE_FMT.format(d) : iso;
 }
 

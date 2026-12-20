@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Book } from "./api";
-import { bookState, copyLabel, editionMatches, monthGrid, partInfo, splitEditionProgress, toDayKey } from "./util";
+import { bookState, copyLabel, fmtDate, editionMatches, monthGrid, partInfo, splitEditionProgress, toDayKey } from "./util";
 
 function book(over: Partial<Book>): Book {
   return {
@@ -50,6 +50,11 @@ describe("split dramatized editions", () => {
 });
 
 describe("helpers", () => {
+  it("dates", () => {
+    expect(fmtDate(null)).toBe("No date");
+    expect(fmtDate("2100-01-01")).toBe("TBA");
+    expect(fmtDate("2027-01-14")).toMatch(/2027/);
+  });
   it("copy label", () => expect(copyLabel({ title: "Saltwind", author_name: "Mara Quill" })).toBe("Mara Quill - Saltwind"));
   it("edition matching", () => {
     expect(editionMatches({ edition_type: "dramatized" }, "standard")).toBe(false);

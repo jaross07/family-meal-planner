@@ -145,7 +145,7 @@ function BooksTab({ series, reload }: { series: SeriesDetail; reload: () => void
                   <SlipBadge book={b} onOpen={() => app.openDateHistory(b.id)} />
                 </div>
                 <div className="mt-1 truncate text-xs text-stone-500">
-                  {b.release_status === "released" ? `Released ${fmtDate(b.release_date)}` : fmtDate(b.release_date)}
+                  {b.release_status === "released" ? (b.release_date ? `Released ${fmtDate(b.release_date)}` : "Release date unknown") : fmtDate(b.release_date)}
                   {b.narrators && <> · {b.narrators}</>}
                   {b.asin && <> · {b.asin}</>}
                 </div>
