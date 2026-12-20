@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Write the backup / restore-drill status file that the series tracker shows.
 
-Called by scripts/backup.sh and scripts/restore.sh --drill; not meant to be
-run by hand. Usage:
+Called by scripts/backup.sh, scripts/restore.sh --drill and the seedbox
+backup scripts; not meant to be run by hand. Usage:
 
     write_backup_status.py STATUS_DIR KIND STATUS MESSAGE
 
-KIND is "backup" or "drill"; STATUS is "ok", "warning" or "failed".
+KIND is "backup", "drill", "seedbox" or "seedbox-drill"; STATUS is "ok", "warning" or "failed".
 Optional details come from environment variables (all may be unset):
 
     FMP_STARTED_AT        ISO-8601 UTC start time
@@ -15,6 +15,8 @@ Optional details come from environment variables (all may be unset):
     FMP_LOCAL_PATH, FMP_LOCAL_BYTES
     FMP_OFFSITE_DEST, FMP_OFFSITE_STATUS, FMP_OFFSITE_TOTAL_BYTES,
     FMP_OFFSITE_WARN_BYTES, FMP_OFFSITE_MAX_BYTES, FMP_OFFSITE_PRUNED (one per line)
+    FMP_SEEDBOX_DATABASES, FMP_SEEDBOX_MEDIA_FILES, FMP_SEEDBOX_MEDIA_BYTES,
+    FMP_SEEDBOX_BUCKET_BYTES, FMP_SEEDBOX_SNAPSHOT   (kind "seedbox" only)
 
 Format: see docs/BACKUP.md, "Status files". The file is replaced atomically,
 so a reader never sees half of it.
@@ -37,7 +39,7 @@ def _lines(name):
 
 def main():
     status_dir, kind, status, message = sys.argv[1:5]
-    if kind not in ("backup", "drill") or status not in ("ok", "warning", "failed"):
+    if kind not in ("backup", "drill", "seedbox", "seedbox-drill") or status not in ("ok", "warning", "failed"):
         sys.exit(f"bad kind/status: {kind} {status}")
 
     path = os.path.join(status_dir, f"{kind}.json")
@@ -64,7 +66,7 @@ def main():
         "stamp": os.environ.get("FMP_STAMP") or None,
         "host": os.uname().nodename,
     }
-    if kind == "backup":
+    if kind in ("backup", "seedbox"):
         doc["local"] = {
             "path": os.environ.get("FMP_LOCAL_PATH") or None,
             "bytes": _int("FMP_LOCAL_BYTES"),
@@ -76,6 +78,15 @@ def main():
             "warn_bytes": _int("FMP_OFFSITE_WARN_BYTES"),
             "max_bytes": _int("FMP_OFFSITE_MAX_BYTES"),
             "pruned_for_cap": _lines("FMP_OFFSITE_PRUNED"),
+        }
+
+    if kind == "seedbox":
+        doc["seedbox"] = {
+            "databases": _int("FMP_SEEDBOX_DATABASES"),
+            "media_files": _int("FMP_SEEDBOX_MEDIA_FILES"),
+            "media_bytes": _int("FMP_SEEDBOX_MEDIA_BYTES"),
+            "bucket_bytes": _int("FMP_SEEDBOX_BUCKET_BYTES"),
+            "snapshot": os.environ.get("FMP_SEEDBOX_SNAPSHOT") or None,
         }
 
     os.makedirs(status_dir, exist_ok=True)
