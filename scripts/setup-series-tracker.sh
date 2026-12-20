@@ -53,8 +53,11 @@ for key, value in (("TRACKER_UID", uid), ("TRACKER_GID", gid)):
     if value != "1000" and current(key) != value:
         put(key, value)
         added.append(key)
-if not current("CF_ACCESS_TEAM_DOMAIN"):
-    put("CF_ACCESS_TEAM_DOMAIN", "https://nobleshrew.cloudflareaccess.com")
+# The Zero Trust team domain (Settings -> Custom pages). The plan's placeholder
+# nobleshrew.cloudflareaccess.com is not it, and with it every change in the UI is refused.
+TEAM = "https://old-violet-0b7d.cloudflareaccess.com"
+if current("CF_ACCESS_TEAM_DOMAIN") in (None, "", "https://nobleshrew.cloudflareaccess.com"):
+    put("CF_ACCESS_TEAM_DOMAIN", TEAM)
     added.append("CF_ACCESS_TEAM_DOMAIN")
 
 if added:

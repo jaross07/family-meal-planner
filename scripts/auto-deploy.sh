@@ -25,6 +25,7 @@ STATE_DIR="${AUTO_DEPLOY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/fmp-au
 QUIET_FROM="${AUTO_DEPLOY_QUIET_FROM:-3}"   # Pacific hour the backup window starts (inclusive)
 QUIET_UNTIL="${AUTO_DEPLOY_QUIET_UNTIL:-5}" # ...and ends (exclusive)
 WAIT_TIMEOUT="${AUTO_DEPLOY_WAIT_TIMEOUT:-600}"
+FETCH_FAILS_BEFORE_ALERT="${AUTO_DEPLOY_FETCH_FAILS_BEFORE_ALERT:-8}" # 2 hours at 15 minutes
 export GIT_TERMINAL_PROMPT=0 # never hang on a password prompt under systemd
 
 log() { echo "$(date -u +%FT%TZ) auto-deploy: $*"; }
@@ -34,6 +35,7 @@ TARGET=""
 
 status() { # ok|warning|failed message
   mkdir -p "$STATUS_DIR"
+  echo "$1" >"$STATE_DIR/last_status"
   FMP_STARTED_AT="$STARTED_AT" FMP_STAMP="${TARGET:0:12}" \
     python3 "$SCRIPT_DIR/write_backup_status.py" "$STATUS_DIR" deploy "$1" "$2" ||
     log "could not write the status file"
@@ -76,7 +78,17 @@ main() {
   [ "$branch" = "$BRANCH" ] || fail "The VM checkout is on '$branch', not $BRANCH, so updates aren't deployed. Run: git -C $REPO_DIR switch $BRANCH"
   git diff --quiet HEAD -- || fail "The VM checkout has local edits to tracked files, so updates aren't deployed. See: git -C $REPO_DIR status"
 
-  git fetch --quiet origin "$BRANCH" || fail "git fetch from GitHub failed (network or credentials)."
+  # A GitHub or network blip is normal; only a fetch failing for hours is worth a red banner.
+  if ! git fetch --quiet origin "$BRANCH"; then
+    local fails
+    fails=$(($(cat "$STATE_DIR/fetch_fails" 2>/dev/null || echo 0) + 1))
+    echo "$fails" >"$STATE_DIR/fetch_fails"
+    [ "$fails" -ge "$FETCH_FAILS_BEFORE_ALERT" ] &&
+      fail "git fetch from GitHub has failed $fails times in a row (network or credentials)."
+    log "git fetch failed ($fails in a row); will retry"
+    exit 0
+  fi
+  rm -f "$STATE_DIR/fetch_fails"
   TARGET="$(git rev-parse FETCH_HEAD)"
   local head deployed failed
   head="$(git rev-parse HEAD)"
@@ -84,7 +96,12 @@ main() {
   failed="$(cat "$STATE_DIR/failed" 2>/dev/null || true)"
 
   if [ "$head" = "$TARGET" ] && [ "$deployed" = "$TARGET" ]; then
-    exit 0 # up to date; no status write, so deploy.json keeps the last real deploy
+    # Up to date. Clear a red banner left by a problem that has since been fixed on the VM
+    # (a branch switched back, local edits undone, GitHub reachable again).
+    if [ "$(cat "$STATE_DIR/last_status" 2>/dev/null || echo ok)" != ok ]; then
+      status ok "Up to date at ${TARGET:0:12}: $(git log -1 --format=%s "$TARGET" | cut -c1-200)"
+    fi
+    exit 0 # otherwise no status write, so deploy.json keeps the last real deploy
   fi
   if [ "$force" = 0 ] && [ "$failed" = "$TARGET" ]; then
     log "${TARGET:0:12} already failed; waiting for a new commit (or run with --force)"

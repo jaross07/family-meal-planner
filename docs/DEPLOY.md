@@ -31,8 +31,10 @@ minutes. Each run:
 6. Writes `~/backups/status/deploy.json` (same format as the backup status files in
    [BACKUP.md](BACKUP.md#status-files), `kind` `deploy`, `stamp` the commit). The series
    tracker shows it under Settings → Jobs & backups, and a failed deploy puts a red banner on
-   every page. A file with only "nothing new" runs is never written, so its time is the last
-   real deploy.
+   every page. Runs with nothing new don't rewrite it, so its time is the last real deploy,
+   except that the first run after a problem is fixed on the VM writes "Up to date" to clear
+   the banner. A failed `git fetch` is only reported after 8 in a row (2 hours), so a GitHub
+   or network blip doesn't raise an alarm.
 
 What it doesn't do: reinstall systemd units, or touch `.env`. When a PR changes
 `infra/systemd/*` or adds `.env` keys, run that PR's setup script by hand once.
@@ -103,7 +105,9 @@ nightly snapshots in `backups/`, cached covers). The container runs as ubuntu (u
    `HARDCOVER_API_KEY`, `GOOGLE_BOOKS_API_KEY`, `ABS_COMMUNITY_AUTH`. Add `CF_ACCESS_AUD`,
    the Application Audience tag of the "series tracker" Access application (Zero Trust →
    Access → Applications → series tracker → Overview). Leave the generated secrets
-   (`CALENDAR_TOKEN`, `SETTINGS_ENCRYPTION_KEY`, `API_WRITE_SECRET`) to the setup script.
+   (`CALENDAR_TOKEN`, `SETTINGS_ENCRYPTION_KEY`, `API_WRITE_SECRET`) and
+   `CF_ACCESS_TEAM_DOMAIN` (`https://old-violet-0b7d.cloudflareaccess.com`, the Zero Trust
+   team domain) to the setup script.
 
 3. **Build and start it:**
 

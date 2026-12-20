@@ -106,7 +106,7 @@ services:
       CALENDAR_TOKEN: ${CALENDAR_TOKEN:-}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:-}
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
-      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-https://nobleshrew.cloudflareaccess.com}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-https://old-violet-0b7d.cloudflareaccess.com}
       API_WRITE_SECRET: ${API_WRITE_SECRET:-}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
       SQLITE_DB_PATH: /data/tracker.db

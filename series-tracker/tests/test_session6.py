@@ -177,3 +177,29 @@ def test_auto_deploy_skips_backup_window(deploy_env) -> None:
                             "AUTO_DEPLOY_STATE_DIR": str(d["state"])},
                        capture_output=True, text=True)
     assert r.returncode == 0 and "backup window" in r.stdout and d["builds"]() == 0
+
+
+@needs_git
+def test_auto_deploy_clears_red_once_the_vm_is_fixed(deploy_env) -> None:
+    d = deploy_env
+    assert d["run"]().returncode == 0
+    (d["vm"] / "README").write_text("edited on the VM\n")
+    assert d["run"]().returncode == 1 and d["deploy_json"]()["status"] == "failed"
+    _git(d["vm"], "checkout", "-q", "--", "README")
+    assert d["run"]().returncode == 0
+    assert d["deploy_json"]()["status"] == "ok" and "Up to date" in d["deploy_json"]()["message"]
+    assert d["builds"]() == 1  # nothing new, so no rebuild
+
+
+@needs_git
+def test_auto_deploy_tolerates_short_github_outages(deploy_env) -> None:
+    d = deploy_env
+    assert d["run"]().returncode == 0
+    origin = d["tmp"] / "origin.git"
+    origin.rename(d["tmp"] / "away.git")
+    for _ in range(7):
+        assert d["run"]().returncode == 0
+    assert d["deploy_json"]()["status"] == "ok"  # a blip isn't an alert
+    assert d["run"]().returncode == 1 and "8 times" in d["deploy_json"]()["message"]
+    (d["tmp"] / "away.git").rename(origin)
+    assert d["run"]().returncode == 0 and d["deploy_json"]()["status"] == "ok"
