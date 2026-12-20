@@ -108,6 +108,9 @@ services:
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
       CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-https://old-violet-0b7d.cloudflareaccess.com}
       API_WRITE_SECRET: ${API_WRITE_SECRET:-}
+      LOGIN_REQUIRED: ${LOGIN_REQUIRED:-true}
+      LOGIN_ALLOWED_TYPES: ${LOGIN_ALLOWED_TYPES:-root,admin,user}
+      LOGIN_ALLOWED_USERS: ${LOGIN_ALLOWED_USERS:-}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
       SQLITE_DB_PATH: /data/tracker.db
       VM_BACKUP_STATUS_DIR: /backup-status

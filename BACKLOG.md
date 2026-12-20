@@ -87,6 +87,11 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 - **Run the one-time tracker restore check** in docs/DEPLOY.md once the first nightly
   snapshot exists (after 03:00 Pacific). (2026-12-20)
 
+- **Try the new sign-in page** after the Phase 1.5 merge: books.nobleshrew.com should ask
+  for an Audiobookshelf username and password inside Cloudflare Access. Check a non-admin ABS
+  account sees no Hygiene tab or Settings button, and that Up Next opens on your profile.
+  If sign-in fails with "Can't reach Audiobookshelf", check `ABS_URL` in the VM's `.env`.
+  (2026-12-20)
 - **Check the seedbox backup status appears in the tracker** once it is
   deployed. The UI reads `seedbox.json` and `seedbox-drill.json` from the
   mounted `~/backups/status` folder (Session 5, commit 7adefae); the Session 6
@@ -94,7 +99,21 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 
 ### To do
 
-Nothing yet.
+Phase 2, planned by Justin 2026-12-20, not started. Each needs its own design pass first.
+
+- **Usenet availability and one-click send to SABnzbd.** Show whether a wanted book is on
+  Usenet and send it to SABnzbd with one click. Needs: which indexer(s) and API keys, where
+  SABnzbd runs and how the tracker reaches it, and which category it lands in so the book
+  reaches ABS. (2026-12-20)
+- **MyAnonamouse search.** Daily scan of the last 24-48 hours of uploads (filtered like
+  Justin's MAM browse settings) plus a slow rolling search of wanted books over about 28-30
+  days, through MAM's allowed Torrent Search (JSON) endpoint only. Audiobooks only, no
+  auto-download, light load, its own `mam_id` session tied to the VM's IP. Account rules and
+  sizing are in project memory (series tracker follow-ups). (2026-12-19, planned 2026-12-20)
+- **Audible deal search.** Show wanted books that are on sale or in Plus. The price capture
+  exists but is shelved (`catalog_sync.capture_deals`, `--deals`; the Deals toggle hides while
+  there's no data), so this is mostly turning it on, scheduling it lightly and deciding which
+  regions and thresholds to show. (2026-12-20)
 
 ### Enhancements / ideas
 

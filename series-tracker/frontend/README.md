@@ -39,10 +39,17 @@ decides this (`backend/edition_coverage.py`); the UI reads `covered_by_edition`.
 
 ## Auth
 
-Reads need nothing beyond Cloudflare Access at the edge. Writes need the Access JWT, which
-Cloudflare adds to every request from a signed-in browser, so the UI sends no credentials of
-its own and stores no secret. In local dev the Vite proxy adds `X-Api-Write-Secret` from
-`API_WRITE_SECRET` (environment or the repo's `.env`) on the server side.
+Cloudflare Access stays in front at the edge. Inside it, the app shows its own sign-in page
+(`src/components/SignIn.tsx`): people sign in with their Audiobookshelf username and password,
+which the backend checks with ABS (`backend/login.py`) before setting an HttpOnly session cookie.
+The UI stores no secret. The tracked list is shared by everyone who signs in; Hygiene and Settings
+are only shown to (and only served to) ABS `root`/`admin` accounts. Up Next starts on the profile
+whose ABS user signed in. Any API call that answers `401 sign_in_required` sends the page back to
+the sign-in form.
+
+In local dev the Vite proxy adds `X-Api-Write-Secret` from `API_WRITE_SECRET` (environment or the
+repo's `.env`) on the server side, so the API answers without a session, but the page still asks
+you to sign in (against the `ABS_URL` in `.env`).
 
 ## Develop
 

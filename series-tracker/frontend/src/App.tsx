@@ -1,10 +1,11 @@
-import { BookAudio } from "lucide-react";
+import { BookAudio, LogOut } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
+import { api, type Me, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
 import { DateHistoryModal } from "./components/DateHistory";
 import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton } from "./components/Header";
 import { SeriesDrawer } from "./components/SeriesDrawer";
 import { SettingsDrawer } from "./components/SettingsDrawer";
+import { PROFILE_KEY } from "./components/SignIn";
 import { ThemePicker } from "./components/ThemePicker";
 import { errorText, useToast } from "./components/ui";
 import { AppCtx } from "./context";
@@ -20,16 +21,20 @@ import { UpcomingView } from "./views/Upcoming";
 
 type View = "missing" | "upcoming" | "up-next" | "series" | "authors" | "narrators" | "hygiene";
 const VIEWS: View[] = ["missing", "upcoming", "up-next", "series", "authors", "narrators", "hygiene"];
-const PROFILE_KEY = "series-tracker.profile";
 
 function viewFromHash(): View {
   const v = window.location.hash.replace(/^#\/?/, "").split("?")[0] as View;
   return VIEWS.includes(v) ? v : "missing";
 }
 
-export default function App() {
+export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
+  // Hygiene and Settings are for Audiobookshelf root/admin accounts (the server enforces it too).
+  const admin = me.is_admin;
   const toast = useToast();
-  const [view, setView] = useState<View>(viewFromHash);
+  const [view, setView] = useState<View>(() => {
+    const v = viewFromHash();
+    return v === "hygiene" && !admin ? "missing" : v;
+  });
   const [viewKey, setViewKey] = useState(0);
   const [initialQuery, setInitialQuery] = useState("");
   const [seriesId, setSeriesId] = useState<string | null>(null);
@@ -50,10 +55,13 @@ export default function App() {
 
 
   useEffect(() => {
-    const onHash = () => setView(viewFromHash());
+    const onHash = () => {
+      const v = viewFromHash();
+      setView(v === "hygiene" && !admin ? "missing" : v);
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  }, [admin]);
 
   const go = (v: View, query = "") => {
     setInitialQuery(query);
@@ -169,7 +177,7 @@ export default function App() {
     { id: "series", label: "Series", count: stats?.series_tracked },
     { id: "authors", label: "Authors", count: stats?.authors_followed },
     { id: "narrators", label: "Narrators", count: stats?.narrators_followed },
-    { id: "hygiene", label: "Hygiene" },
+    ...(admin ? [{ id: "hygiene" as View, label: "Hygiene" }] : []),
   ];
 
   return (
@@ -186,7 +194,13 @@ export default function App() {
               <ProfileSwitcher profiles={profiles} value={profileId} onChange={setProfileId} />
               <ScanButton running={health?.jobs.running.includes("abs_sync") ?? false} onStarted={loadHealth} />
               <ThemePicker />
-              <SettingsButton onClick={() => setSettingsTab("keys")} alert={(stats?.notifications_failed ?? 0) > 0} />
+              {admin && <SettingsButton onClick={() => setSettingsTab("keys")} alert={(stats?.notifications_failed ?? 0) > 0} />}
+              {me.login_required && (
+                <button className="btn btn-ghost" onClick={onSignOut} title={`Signed in as ${me.username}. Sign out`} aria-label="Sign out">
+                  <LogOut className="h-4 w-4" />
+                  <span className="hidden text-xs text-stone-400 lg:inline">{me.username}</span>
+                </button>
+              )}
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-0">
@@ -210,7 +224,7 @@ export default function App() {
               ))}
             </nav>
             <div className="pb-2">
-              <HealthBar providers={providers} backup={backup} vm={vm} app={health} onVmClick={() => setSettingsTab("system")} />
+              <HealthBar providers={providers} backup={backup} vm={vm} app={health} onVmClick={() => admin && setSettingsTab("system")} />
             </div>
           </div>
         </header>
@@ -243,9 +257,11 @@ export default function App() {
                   .map((j) => j!.alerts[0] ?? j!.message)
                   .join(" ")}
             </span>
-            <button className="underline" onClick={() => setSettingsTab("system")}>
-              Details
-            </button>
+            {admin && (
+              <button className="underline" onClick={() => setSettingsTab("system")}>
+                Details
+              </button>
+            )}
           </div>
         )}
         {stats && stats.needs_review > 0 && view === "missing" && (
@@ -262,14 +278,14 @@ export default function App() {
           {view === "series" && <SeriesListView initialQuery={initialQuery} />}
           {view === "authors" && <AuthorsView />}
           {view === "narrators" && <NarratorsView initialQuery={initialQuery} />}
-          {view === "hygiene" && <HygieneView />}
+          {view === "hygiene" && admin && <HygieneView />}
         </main>
       </div>
 
       {authorId && <AuthorDrawer authorId={authorId} onClose={() => setAuthorId(null)} />}
       {seriesId && <SeriesDrawer seriesId={seriesId} onClose={() => setSeriesId(null)} />}
       {historyId && <DateHistoryModal bookId={historyId} onClose={() => setHistoryId(null)} />}
-      {settingsTab && <SettingsDrawer initialTab={settingsTab} onClose={() => setSettingsTab(null)} onProfilesChanged={loadProfiles} />}
+      {settingsTab && admin && <SettingsDrawer initialTab={settingsTab} onClose={() => setSettingsTab(null)} onProfilesChanged={loadProfiles} />}
     </AppCtx.Provider>
   );
 }
