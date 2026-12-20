@@ -107,3 +107,29 @@ async def test_vm_backup_status_in_the_health_bar(tmp_path: Path) -> None:
         direct = (await client.get("/api/vm-backups/status")).json()
     assert health["vm_backup"]["level"] == "red" and health["vm_backup"]["backup"]["message"] == "R2 upload failed"
     assert direct["backup"]["level"] == "red" and direct["drill"]["present"] is False
+
+
+async def test_slipped_badge_only_for_recent_and_unreleased_books(tmp_path: Path) -> None:
+    """A slip shows on books not out yet or out in the last 3 months, not on old releases."""
+    cfg = make_settings(tmp_path)
+    ids = await seeded(cfg)
+    async with open_db(cfg.db_path) as conn:
+        cur = await conn.execute("SELECT id, sequence FROM books WHERE sequence IN ('2', '4')")
+        books = {r["sequence"]: r["id"] for r in await cur.fetchall()}
+        await cur.close()
+        # Book 2: released years ago with a slip on record. Book 4: upcoming, slipped.
+        await conn.execute("UPDATE books SET release_date = '2020-01-01', release_status = 'released' WHERE id = ?",
+                           (books["2"],))
+        await conn.execute("UPDATE books SET release_date = '2099-01-01', release_status = 'upcoming' WHERE id = ?",
+                           (books["4"],))
+        for book_id in books.values():
+            await conn.execute("INSERT INTO release_date_history (book_id, old_date, new_date, source_provider) "
+                               "VALUES (?, '2019-06-01', '2020-01-01', 'audible')", (book_id,))
+        await conn.commit()
+    _, client = await make_client(cfg, Upstream())
+    async with client:
+        detail = (await client.get(f"/api/series/{ids['series']}")).json()
+        history = (await client.get(f"/api/books/{books['2']}/date-history")).json()
+    slips = {b["id"]: b["slip_count"] for b in detail["books"]}
+    assert slips[books["2"]] == 0 and slips[books["4"]] >= 1
+    assert history["slip_count"] >= 1  # the full history is still there
