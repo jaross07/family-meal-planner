@@ -24,10 +24,12 @@ from backend.edition_coverage import refresh_edition_coverage
 from backend.login import require_admin
 from backend.removals import (
     close_as_removed,
+    close_emptied,
     covered_items,
     frozen_items,
     listening_for,
     mark_items_gone,
+    open_request_items,
     refresh_user_progress,
 )
 
@@ -265,6 +267,7 @@ async def delete_from_server(request_id: str, body: DeleteIn, request: Request, 
     logger.info("removal %s: deleted %d library items in ABS, %d failed", request_id, len(deleted), len(failed))
 
     async with get_write_lock():
+        before = await open_request_items(conn)
         await mark_items_gone(conn, deleted, removed=True)
         for item in items:
             if item["abs_item_id"] in deleted:
@@ -273,6 +276,8 @@ async def delete_from_server(request_id: str, body: DeleteIn, request: Request, 
             current = await fetch_one(conn, "SELECT status FROM removal_requests WHERE id = ?", (request_id,))
             if current and current["status"] == "open":
                 await close_as_removed(conn, req, actor.name, items)
+        # A marked book inside a series that was just deleted: its own request is done too.
+        await close_emptied(conn, before, actor.name)
         await refresh_edition_coverage(conn)
         await conn.commit()
     return {"id": request_id, "deleted": len(deleted), "failed": failed,

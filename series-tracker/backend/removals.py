@@ -34,12 +34,14 @@ logger = logging.getLogger(__name__)
 OWNED = ("owned", "owned_via_omnibus")
 RECENT_DAYS = 60                 # "listened recently" for the warning
 PROGRESS_MAX_AGE_SECONDS = 600   # the list refreshes listening from ABS at most every 10 minutes
+PROGRESS_RETRY_SECONDS = 120     # after a failed read, the list shows the old rows for 2 minutes
 # The sync leaves books alone when more than this share of the library vanished at once (an ABS
 # scan glitch, a library mount that dropped); deletes made from the tracker are applied directly.
 VANISH_GUARD_MIN = 20
 VANISH_GUARD_SHARE = 0.25
 
 _last_progress_refresh = 0.0
+_last_progress_failure = 0.0
 
 
 # -- what a request covers ---------------------------------------------------------------------------
@@ -131,14 +133,20 @@ async def refresh_user_progress(conn: aiosqlite.Connection, cfg: Settings, *, fo
     the write lock only to store. Returns False when ABS couldn't be read (the old rows stay)."""
     if not cfg.has_abs_credentials:
         return False
-    if not force and _last_progress_refresh and time.monotonic() - _last_progress_refresh < PROGRESS_MAX_AGE_SECONDS:
+    global _last_progress_failure
+    now = time.monotonic()
+    if not force and _last_progress_refresh and now - _last_progress_refresh < PROGRESS_MAX_AGE_SECONDS:
         return True
-    kwargs: dict[str, Any] = {"timeout": 15.0}
+    # ABS down: don't make every page load wait for another timeout.
+    if not force and _last_progress_failure and now - _last_progress_failure < PROGRESS_RETRY_SECONDS:
+        return False
+    kwargs: dict[str, Any] = {"timeout": 8.0}
     if transport is not None:
         kwargs["transport"] = transport
     async with httpx.AsyncClient(**kwargs) as client:
         rows = await fetch_user_progress(client, cfg)
     if rows is None:
+        _last_progress_failure = time.monotonic()
         return False
     async with get_write_lock():
         await store_user_progress(conn, rows)
@@ -223,6 +231,30 @@ async def close_as_removed(conn: aiosqlite.Connection, req: dict[str, Any], acto
                                "WHERE id = ?", (req["series_id"],))
 
 
+async def open_request_items(conn: aiosqlite.Connection) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Every open request with the items it covers now (snapshot before items are marked gone)."""
+    cursor = await conn.execute("SELECT * FROM removal_requests WHERE status = 'open'")
+    reqs = [dict(r) for r in await cursor.fetchall()]
+    await cursor.close()
+    return [(r, await covered_items(conn, r)) for r in reqs]
+
+
+async def close_emptied(conn: aiosqlite.Connection, before: list[tuple[dict[str, Any], list[dict[str, Any]]]],
+                        actor: str) -> int:
+    """Close as removed every open request that covered items before and covers none now: its
+    items were deleted, also when another request (a series holding a marked book) deleted them."""
+    closed = 0
+    for req, items in before:
+        if items and not await covered_items(conn, req):
+            current = await conn.execute("SELECT status FROM removal_requests WHERE id = ?", (req["id"],))
+            row = await current.fetchone()
+            await current.close()
+            if row is not None and row["status"] == "open":
+                await close_as_removed(conn, req, actor, items)
+                closed += 1
+    return closed
+
+
 async def removal_item_ids(conn: aiosqlite.Connection) -> set[str]:
     """Library items on an open request or on one already decided as removed."""
     cursor = await conn.execute("SELECT * FROM removal_requests WHERE status IN ('open', 'removed')")
@@ -252,17 +284,11 @@ async def apply_vanished_items(conn: aiosqlite.Connection, live_ids: set[str]) -
         return {"removed": 0, "missing": 0, "skipped": len(gone)}
 
     # Requests that covered these items, read before the books lose their link.
-    cursor = await conn.execute("SELECT * FROM removal_requests WHERE status = 'open'")
-    open_reqs = [dict(r) for r in await cursor.fetchall()]
-    await cursor.close()
-    before = {r["id"]: await covered_items(conn, r) for r in open_reqs}
+    before = await open_request_items(conn)
     wanted_gone = (await removal_item_ids(conn)) & set(gone)
     other_gone = [i for i in gone if i not in wanted_gone]
 
     removed = await mark_items_gone(conn, sorted(wanted_gone), removed=True)
     missing = await mark_items_gone(conn, other_gone, removed=False)
-    for req in open_reqs:
-        items = before[req["id"]]
-        if items and all(i["abs_item_id"] in wanted_gone for i in items):
-            await close_as_removed(conn, req, "system", items)
+    await close_emptied(conn, before, "system")
     return {"removed": removed, "missing": missing}

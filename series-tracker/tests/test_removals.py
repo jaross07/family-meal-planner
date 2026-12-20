@@ -62,6 +62,7 @@ async def library(cfg: Any) -> dict[str, str]:
             ids[f"item:{title}"] = item
         await conn.commit()
     removals_mod._last_progress_refresh = 0.0
+    removals_mod._last_progress_failure = 0.0
     return ids
 
 
@@ -177,6 +178,44 @@ async def test_delete_series_from_server(tmp_path: Path) -> None:
         "tracking_mode"] == "ignored"
     req = (await rows(cfg.db_path, "SELECT status, decided_by, items_json FROM removal_requests"))[0]
     assert req["status"] == "removed" and req["decided_by"] == "Justin" and "Book Two" in req["items_json"]
+
+
+async def test_deleting_a_series_closes_a_marked_book_inside_it(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    ids = await library(cfg)
+    _, client = await make_client(cfg, ABSWithLibrary())
+    async with client:
+        book_req = (await client.post("/api/removals", json={"kind": "book", "book_id": ids["Book Two"]},
+                                      headers=M2M)).json()["id"]
+        series_req = (await client.post("/api/removals", json={"kind": "series", "series_id": ids["series"]},
+                                        headers=M2M)).json()["id"]
+        listed = (await client.get("/api/removals", headers=M2M)).json()["requests"]
+        items = [i["abs_item_id"] for i in next(r for r in listed if r["id"] == series_req)["items"]]
+        resp = await client.post(f"/api/removals/{series_req}/delete", json={"abs_item_ids": items}, headers=M2M)
+        assert resp.json()["status"] == "removed"
+        listed = (await client.get("/api/removals", headers=M2M)).json()
+    assert listed["open_count"] == 0
+    statuses = {r["id"]: r["status"] for r in listed["requests"]}
+    assert statuses == {book_req: "removed", series_req: "removed"}
+
+
+async def test_list_does_not_wait_on_abs_again_after_a_failure(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    await library(cfg)
+    upstream = ABSWithLibrary()
+    calls: list[str] = []
+
+    def down(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.startswith("/api/users"):
+            return httpx.Response(502)
+        return upstream(request)
+
+    _, client = await make_client(cfg, down)  # type: ignore[arg-type]
+    async with client:
+        assert (await client.get("/api/removals", headers=M2M)).json()["listening_fresh"] is False
+        assert (await client.get("/api/removals", headers=M2M)).json()["listening_fresh"] is False
+    assert calls.count("/api/users") == 1
 
 
 async def test_failed_delete_keeps_the_request_open(tmp_path: Path) -> None:

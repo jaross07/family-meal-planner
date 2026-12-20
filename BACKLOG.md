@@ -100,6 +100,12 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   test only; follow them on the VM (Authors tab) and check that Overworld (Mar 23, 2027) and
   Unconventional Classes show under From Followed Authors and on Upcoming after the next
   nightly catalog sync (PR 11). (2026-12-20)
+- **Check the removal list after it deploys** (2026-12-20, this branch). The first ABS sync
+  after the deploy also fixes an old gap: books deleted from ABS before now were still counted as
+  owned, and they go back to Missing (or to ignored if they are on the removal list). Expect a few
+  books to move to Missing then. The sync leaves books alone if more than a quarter of the library
+  vanishes at once. Delete from server needs the tracker's `ABS_API_TOKEN` to belong to an ABS
+  admin with delete permission; listening activity needs the same token to read `/api/users`.
 - **Watch Goodreads links.** Track a book by link reads Goodreads pages without an API
   (PR 15); Goodreads can start blocking it at any time. If links stop matching, the tracker
   falls back to the title in the link and asks to confirm. (2026-12-20)
@@ -124,6 +130,12 @@ Phase 2, planned by Justin 2026-12-20, not started. Each needs its own design pa
 
 ### Enhancements / ideas
 
+- **"No longer wanted" outside the series page.** The button is on each owned book and on the
+  series in the series drawer. Books in no series (author page) and Up Next don't have it yet.
+  (2026-12-20)
+- **A removed book that comes back stays ignored.** If a book deleted through the removal list
+  is added to ABS again, the tracker keeps it ignored instead of owned; unignore it from its
+  series page. (2026-12-20)
 - **Following a misspelled author adds an empty author.** The Authors tab's "Follow an
   author by name" creates the author if the name is unknown; a typo leaves an author with no
   books that discovery searches every night. Could look the name up on Audible first.
