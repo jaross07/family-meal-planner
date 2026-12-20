@@ -204,7 +204,7 @@ export interface BackupStatus {
 export type VmLevel = "unknown" | "green" | "amber" | "red";
 
 export interface VmJob {
-  kind: "backup" | "drill" | "seedbox" | "seedbox-drill";
+  kind: "backup" | "drill" | "seedbox" | "seedbox-drill" | "deploy";
   present: boolean;
   level: VmLevel;
   status?: string | null;
@@ -225,9 +225,10 @@ export const VM_JOBS = [
   ["drill", "Sunday restore drill"],
   ["seedbox", "Seedbox backup"],
   ["seedbox-drill", "Seedbox restore drill"],
+  ["deploy", "Auto-deploy from GitHub"],
 ] as const;
 
-/** Backup status files: the VM (docs/BACKUP.md) and, when set up, the seedbox (docs/SEEDBOX_BACKUP.md). */
+/** Status files: the VM backup (docs/BACKUP.md) and, when set up, the seedbox backup (docs/SEEDBOX_BACKUP.md) and the auto-deploy (docs/DEPLOY.md). */
 export interface VmBackup {
   configured: boolean;
   level: VmLevel;
@@ -236,6 +237,8 @@ export interface VmBackup {
   /** The Whatbox seedbox backup; null when it isn't set up. */
   seedbox?: VmJob | null;
   "seedbox-drill"?: VmJob | null;
+  /** scripts/auto-deploy.sh (docs/DEPLOY.md); null until it is set up. */
+  deploy?: VmJob | null;
   error?: string;
 }
 

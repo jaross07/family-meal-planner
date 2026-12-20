@@ -6,11 +6,12 @@ backup scripts; not meant to be run by hand. Usage:
 
     write_backup_status.py STATUS_DIR KIND STATUS MESSAGE
 
-KIND is "backup", "drill", "seedbox" or "seedbox-drill"; STATUS is "ok", "warning" or "failed".
+KIND is "backup", "drill", "seedbox", "seedbox-drill" or "deploy" (scripts/auto-deploy.sh,
+whose FMP_STAMP is the short commit); STATUS is "ok", "warning" or "failed".
 Optional details come from environment variables (all may be unset):
 
     FMP_STARTED_AT        ISO-8601 UTC start time
-    FMP_STAMP             backup folder date, YYYY-MM-DD
+    FMP_STAMP             backup folder date, YYYY-MM-DD (deploy: the commit)
     FMP_ALERTS            alert messages, one per line
     FMP_LOCAL_PATH, FMP_LOCAL_BYTES
     FMP_OFFSITE_DEST, FMP_OFFSITE_STATUS, FMP_OFFSITE_TOTAL_BYTES,
@@ -39,7 +40,7 @@ def _lines(name):
 
 def main():
     status_dir, kind, status, message = sys.argv[1:5]
-    if kind not in ("backup", "drill", "seedbox", "seedbox-drill") or status not in ("ok", "warning", "failed"):
+    if kind not in ("backup", "drill", "seedbox", "seedbox-drill", "deploy") or status not in ("ok", "warning", "failed"):
         sys.exit(f"bad kind/status: {kind} {status}")
 
     path = os.path.join(status_dir, f"{kind}.json")

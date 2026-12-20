@@ -405,7 +405,7 @@ function VmJobCard({ title, job }: { title: string; job: VmJob | null }) {
       )}
       <div className="mt-1 text-xs text-stone-500">
         {job.last_success_at && <>Last success {fmtTimestamp(job.last_success_at)}</>}
-        {job.stamp && <> · {job.kind.endsWith("drill") ? "tested" : "folder"} {job.stamp}</>}
+        {job.stamp && <> · {job.kind === "deploy" ? "commit" : job.kind.endsWith("drill") ? "tested" : "folder"} {job.stamp}</>}
         {job.seedbox && (
           <>
             {" "}· {job.seedbox.databases ?? "?"} databases, {job.seedbox.media_files ?? "?"} media files ({gb(job.seedbox.media_bytes)}), {gb(job.seedbox.bucket_bytes)} in the bucket
@@ -435,7 +435,7 @@ function VmBackupSection() {
   const vm = useLoad(() => api.get<VmBackup>("/api/vm-backups/status"), []);
   if (vm.data && !vm.data.configured) return null;
   return (
-    <Section title="Backups (VM and seedbox)" action={<button className="btn btn-ghost btn-sm" onClick={vm.reload}><RefreshCw className="h-4 w-4" /></button>}>
+    <Section title="Backups and deploys (VM and seedbox)" action={<button className="btn btn-ghost btn-sm" onClick={vm.reload}><RefreshCw className="h-4 w-4" /></button>}>
       {vm.loading && !vm.data && <Loading />}
       {vm.error && <ErrorBox error={vm.error} retry={vm.reload} />}
       {vm.data?.error && <ErrorBox error={vm.data.error} />}

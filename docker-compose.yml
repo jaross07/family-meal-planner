@@ -81,6 +81,48 @@ services:
     volumes:
       - ./landing:/usr/share/nginx/html:ro
 
+  series-tracker:
+    build: ./series-tracker
+    container_name: series-tracker
+    restart: unless-stopped
+    # The VM's ubuntu user, so data/ and the snapshots backup.sh copies stay readable by it.
+    user: "${TRACKER_UID:-1000}:${TRACKER_GID:-1000}"
+    ports:
+      - "127.0.0.1:8790:8790"
+    environment:
+      TZ: America/Los_Angeles
+      ABS_URL: ${ABS_URL:-}
+      ABS_API_TOKEN: ${ABS_API_TOKEN:-}
+      ABS_LIBRARY_ID: ${ABS_LIBRARY_ID:-}
+      HARDCOVER_API_KEY: ${HARDCOVER_API_KEY:-}
+      GOOGLE_BOOKS_API_KEY: ${GOOGLE_BOOKS_API_KEY:-}
+      ABS_COMMUNITY_AUTH: ${ABS_COMMUNITY_AUTH:-}
+      AUDIBLE_REGIONS: ${AUDIBLE_REGIONS:-us,uk}
+      ALLOWED_LANGUAGES: ${ALLOWED_LANGUAGES:-en}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+      NOTIFY_MODE: ${NOTIFY_MODE:-hybrid}
+      QUIET_HOURS: ${QUIET_HOURS:-22:00-07:00}
+      DIGEST_CRON: ${DIGEST_CRON:-0 8 * * SUN}
+      CALENDAR_TOKEN: ${CALENDAR_TOKEN:-}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-https://old-violet-0b7d.cloudflareaccess.com}
+      API_WRITE_SECRET: ${API_WRITE_SECRET:-}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      SQLITE_DB_PATH: /data/tracker.db
+      VM_BACKUP_STATUS_DIR: /backup-status
+    volumes:
+      - ./series-tracker/data:/data
+      # backup.json / drill.json (docs/BACKUP.md) and seedbox*.json (docs/SEEDBOX_BACKUP.md).
+      # The folder, not the files: the scripts replace them by rename.
+      - ${BACKUP_STATUS_DIR:-/home/ubuntu/backups/status}:/backup-status:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8790/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
   cloudflared:
     image: cloudflare/cloudflared:latest
     restart: unless-stopped

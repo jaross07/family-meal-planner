@@ -1,0 +1,12 @@
+[Unit]
+Description=Check GitHub for family-meal-planner updates every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnActiveSec=1min
+# scripts/setup-auto-deploy.sh MINUTES overrides this in fmp-auto-deploy.timer.d/interval.conf
+OnUnitActiveSec=15min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

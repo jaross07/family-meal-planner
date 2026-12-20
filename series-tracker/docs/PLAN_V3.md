@@ -107,7 +107,7 @@ DIGEST_CRON=0 8 * * SUN                         # Weekly digest schedule
 CALENDAR_TOKEN=<HIGH_ENTROPY_TOKEN_UUID>
 SETTINGS_ENCRYPTION_KEY=<32_BYTE_BASE64_FERNET_KEY>
 CF_ACCESS_AUD=<CLOUDFLARE_ACCESS_AUDIENCE_TAG>
-CF_ACCESS_TEAM_DOMAIN=https://nobleshrew.cloudflareaccess.com
+CF_ACCESS_TEAM_DOMAIN=https://old-violet-0b7d.cloudflareaccess.com
 API_WRITE_SECRET=<RANDOM_SECRET_FOR_M2M_MUTATIONS>
 BACKUP_RETENTION_DAYS=14
 TZ=America/Los_Angeles
@@ -549,7 +549,7 @@ SELECT o.abs_item_id, o.title, o.author_name, 'duplicate_asin' FROM owned_items 
 
   #### **Step E: Backup & Restore Verification (new)**
 
-1. **Snapshot (daily, 03:30).**  
+1. **Snapshot (daily, 03:00; was 03:30 until Session 6).**  
    * The `backup` job uses `sqlite3.Connection.backup()` (online backup API) to write `/data/backups/tracker-YYYYMMDD.db`.  
    * Never copy the live `tracker.db` file directly; under WAL, a copy without the \-wal file can be inconsistent.  
    * Snapshots older than `BACKUP_RETENTION_DAYS` are pruned.  
@@ -652,7 +652,7 @@ S1 Scaffold & ABS -> S2 Providers -> S3 Matcher -> S4 API & Jobs -> S5 Web UI ->
 | narrator\_scan | Mon 06:00 |
 | digest | `DIGEST_CRON` |
 | quiet-hours flush | Every 15 min |
-| backup | Daily 03:30 |
+| backup | Daily 03:00 |
 | backup\_verify | Sun 04:00 |
 
 * **Dispatcher:** dedupe\_key inserts, delivery-mode routing, quiet hours, first-sync suppression, retry/backoff, and digest assembly.

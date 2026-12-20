@@ -7,7 +7,8 @@ its health bar and as an alert instead of push notifications.
 Judging follows the writer's rules: red when a run failed, the backup is more than 36 hours old
 (a missed night) or the drill more than 8 days old; amber when a run reported a warning; green
 otherwise. A missing file means that job has not run yet; for the optional seedbox files
-(docs/SEEDBOX_BACKUP.md) it means the seedbox backup isn't set up, and they are left out.
+(docs/SEEDBOX_BACKUP.md) and the auto-deploy's deploy.json (docs/DEPLOY.md) it means that isn't
+set up, and they are left out.
 """
 
 from __future__ import annotations
@@ -24,8 +25,11 @@ MAX_AGE = {
     # so a missing file means "not set up" and is left out rather than shown.
     "seedbox": timedelta(hours=36),
     "seedbox-drill": timedelta(days=8),
+    # scripts/auto-deploy.sh writes deploy.json only when it deploys or fails, so age means
+    # nothing; a failure (red) is what matters. Optional: missing until auto-deploy is set up.
+    "deploy": timedelta(days=36500),
 }
-OPTIONAL = ("seedbox", "seedbox-drill")
+OPTIONAL = ("seedbox", "seedbox-drill", "deploy")
 MAX_FILE_BYTES = 64 * 1024
 LEVELS = ("unknown", "green", "amber", "red")
 
