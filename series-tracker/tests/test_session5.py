@@ -133,3 +133,18 @@ async def test_slipped_badge_only_for_recent_and_unreleased_books(tmp_path: Path
     slips = {b["id"]: b["slip_count"] for b in detail["books"]}
     assert slips[books["2"]] == 0 and slips[books["4"]] >= 1
     assert history["slip_count"] >= 1  # the full history is still there
+
+
+async def test_changes_from_other_sites_are_refused(tmp_path: Path) -> None:
+    """A form on another site can't use the browser's Access cookie to make changes."""
+    from tests.test_session4 import M2M
+
+    cfg = make_settings(tmp_path)
+    _, client = await make_client(cfg, Upstream())
+    async with client:
+        for site in ("cross-site", "same-site"):
+            resp = await client.post("/api/narrators/nobody/follow", json={}, headers={**M2M, "Sec-Fetch-Site": site})
+            assert resp.status_code == 403
+        # Past the check: the narrator just doesn't exist.
+        ok = await client.post("/api/narrators/nobody/follow", json={}, headers={**M2M, "Sec-Fetch-Site": "same-origin"})
+        assert ok.status_code == 404
