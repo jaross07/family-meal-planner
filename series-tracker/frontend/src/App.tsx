@@ -1,6 +1,6 @@
 import { BookAudio, LogOut } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Me, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
+import { api, type Me, type ReviewBook, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
 import { DateHistoryModal } from "./components/DateHistory";
 import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton } from "./components/Header";
 import { SeriesDrawer } from "./components/SeriesDrawer";
@@ -52,6 +52,7 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
   const [profileId, setProfileId] = useState<string | null>(null);
   const [offline, setOffline] = useState<string | null>(null);
   const wasRunning = useRef<string[]>([]);
+  const [reviewBooks, setReviewBooks] = useState<ReviewBook[]>([]);
 
 
   useEffect(() => {
@@ -121,6 +122,15 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
     loadHealth();
     loadProfiles();
   }, [loadStats, loadHealth, loadProfiles]);
+
+  const needsReview = stats?.needs_review ?? 0;
+  useEffect(() => {
+    if (needsReview === 0) {
+      setReviewBooks([]);
+      return;
+    }
+    api.get<ReviewBook[]>("/api/books/needs-review").then(setReviewBooks, () => setReviewBooks([]));
+  }, [needsReview, version]);
 
   const jobsRunning = (health?.jobs.running.length ?? 0) > 0;
   useEffect(() => {
@@ -266,8 +276,24 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
         )}
         {stats && stats.needs_review > 0 && view === "missing" && (
           <div className="border-b border-fuchsia-900/60 bg-fuchsia-950/40 px-4 py-2 text-sm text-fuchsia-200">
-            {stats.needs_review} book{stats.needs_review === 1 ? "" : "s"} need a decision before they can count as missing. Open their series
-            from the Series tab to review.
+            {stats.needs_review === 1 ? "1 book needs" : `${stats.needs_review} books need`} a decision before{" "}
+            {stats.needs_review === 1 ? "it can" : "they can"} count as missing (the match was unsure). Open{" "}
+            {stats.needs_review === 1 ? "its series" : "a series"} to review:{" "}
+            {reviewBooks.map((b, i) => (
+              <span key={b.id}>
+                {i > 0 && ", "}
+                {b.series_id ? (
+                  <button className="font-medium underline" onClick={() => setSeriesId(b.series_id)}>
+                    {b.title}
+                    {b.series_title ? ` (${b.series_title}${b.sequence ? ` #${b.sequence}` : ""})` : ""}
+                  </button>
+                ) : (
+                  <button className="font-medium underline" onClick={() => setAuthorId(b.author_id)}>
+                    {b.title} ({b.author_name})
+                  </button>
+                )}
+              </span>
+            ))}
           </div>
         )}
 

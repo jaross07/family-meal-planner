@@ -107,6 +107,17 @@ export async function getAll<T>(path: string, query: Query = {}, max = 5000): Pr
 export type Ownership = "owned" | "owned_via_omnibus" | "pending_ingest" | "missing" | "ignored";
 export type ReleaseStatus = "released" | "upcoming" | "tba";
 export type Confidence = "exact" | "range" | "fuzzy" | "needs_review";
+
+/** A missing book waiting for a decision (GET /api/books/needs-review). */
+export interface ReviewBook {
+  id: string;
+  title: string;
+  sequence: string | null;
+  series_id: string | null;
+  series_title: string | null;
+  author_id: string;
+  author_name: string;
+}
 export type TrackingMode = "full_series" | "future_only" | "ignored";
 export type EditionPref = "standard" | "dramatized" | "both";
 

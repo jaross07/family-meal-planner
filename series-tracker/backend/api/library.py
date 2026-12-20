@@ -463,6 +463,21 @@ class ReviewIn(BaseModel):
     decision: Literal["wanted", "owned", "ignore"]
 
 
+@router.get("/api/books/needs-review")
+async def books_needs_review(conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    """Missing books waiting for a decision (the banner on the Missing tab names them)."""
+    return await fetch_all(
+        conn,
+        """
+        SELECT b.id, b.title, b.sequence, b.series_id, s.title AS series_title, b.author_id,
+               a.name AS author_name
+        FROM books b JOIN authors a ON a.id = b.author_id LEFT JOIN series s ON s.id = b.series_id
+        WHERE b.match_confidence = 'needs_review' AND b.ownership_status = 'missing'
+        ORDER BY a.name, s.title, b.sequence_num LIMIT 50
+        """,
+    )
+
+
 @router.post("/api/books/{book_id}/review")
 async def review_book(book_id: str, body: ReviewIn, actor: Actor = Depends(require_actor),
                       conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:

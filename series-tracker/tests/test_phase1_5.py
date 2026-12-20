@@ -267,3 +267,18 @@ async def test_missing_api_lists_the_book_under_the_tracked_series(tmp_path: Pat
         assert (await client.get("/api/books/missing", params={"series_id": ids["series"]})).json() == []
         series = {s["id"]: s["missing_count"] for s in (await client.get("/api/series")).json()}
         assert series == {ids["series"]: 0, "empire": 1}
+
+
+async def test_needs_review_list_names_the_book_and_series(tmp_path: Path) -> None:
+    from backend.main import create_app
+
+    cfg = settings(tmp_path)
+    ids = await seed(cfg.db_path, "Pierce Brown", "Red Rising", [{"title": "Light Bringer", "sequence": "6"}])
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE books SET ownership_status = 'missing', match_confidence = 'needs_review'")
+        await conn.commit()
+    app = create_app(cfg.model_copy(update={"LOGIN_REQUIRED": False}), start_scheduler=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        assert (await client.get("/api/books/needs-review")).json() == [{
+            "id": ids["Light Bringer"], "title": "Light Bringer", "sequence": "6", "series_id": ids["series"],
+            "series_title": "Red Rising", "author_id": ids["author"], "author_name": "Pierce Brown"}]
