@@ -282,3 +282,32 @@ async def test_needs_review_list_names_the_book_and_series(tmp_path: Path) -> No
         assert (await client.get("/api/books/needs-review")).json() == [{
             "id": ids["Light Bringer"], "title": "Light Bringer", "sequence": "6", "series_id": ids["series"],
             "series_title": "Red Rising", "author_id": ids["author"], "author_name": "Pierce Brown"}]
+
+
+async def test_abs_book_keeps_matcher_series_when_abs_has_none_or_another(tmp_path: Path) -> None:
+    """Laptop test: "Sabotage" was placed in L.O.R.D.S #4 by the matcher (ABS has no series on it)
+    and must not lose it on the next ABS sync. When ABS later gives it another series, the matcher's
+    series stays as a provider link."""
+    cfg = abs_settings(tmp_path)
+    fake = FakeABS()
+    fake.add("li1", "Sabotage", ("aut1", "Shantel Tessier"), [])
+    await sync(cfg, fake)
+    async with open_db(cfg.db_path) as conn:
+        cur = await conn.execute("SELECT id FROM authors")
+        author_id = (await cur.fetchone())["id"]
+        await conn.execute("INSERT INTO series (id, title, normalized_title, author_id) "
+                           "VALUES ('lords', 'L.O.R.D.S', 'l o r d s', ?)", (author_id,))
+        # What matcher._merge_into does for a series-less ABS row.
+        await conn.execute("UPDATE books SET series_id = 'lords', sequence = '4', sequence_num = 4.0 "
+                           "WHERE title = 'Sabotage'")
+        await conn.commit()
+    await sync(cfg, fake)
+    assert await memberships(cfg, "Sabotage") == [("L.O.R.D.S", 4.0, 1, "primary")]
+
+    fake.add("li1", "Sabotage", ("aut1", "Shantel Tessier"), [("ser_x", "Lords Reading Order", "9")])
+    await sync(cfg, fake)
+    assert await memberships(cfg, "Sabotage") == [("Lords Reading Order", 9.0, 1, "primary"),
+                                                  ("L.O.R.D.S", 4.0, 0, "provider")]
+    await sync(cfg, fake)  # stable on a rerun
+    assert await memberships(cfg, "Sabotage") == [("Lords Reading Order", 9.0, 1, "primary"),
+                                                  ("L.O.R.D.S", 4.0, 0, "provider")]

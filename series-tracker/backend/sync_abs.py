@@ -456,10 +456,13 @@ async def sync_abs_library(
                 items_by_id = {item["abs_item_id"]: item for item in extracted_items}
 
                 async with get_write_lock():
-                    # The author each item had at the last sync, to spot an author corrected in ABS.
-                    cursor = await conn.execute("SELECT abs_item_id, author_name FROM owned_items")
-                    prev_author_by_item = {r["abs_item_id"]: r["author_name"] for r in await cursor.fetchall()}
+                    # The author and main series each item had in ABS at the last sync, to tell a
+                    # correction made in ABS from a placement the matcher made.
+                    cursor = await conn.execute("SELECT abs_item_id, author_name, series_name FROM owned_items")
+                    prev_rows = await cursor.fetchall()
                     await cursor.close()
+                    prev_author_by_item = {r["abs_item_id"]: r["author_name"] for r in prev_rows}
+                    prev_series_by_item = {r["abs_item_id"]: r["series_name"] for r in prev_rows}
 
                     # 1. Bulk upsert owned_items and remove items deleted from ABS.
                     await conn.executemany(
@@ -864,17 +867,23 @@ async def sync_abs_library(
                                 await conn.execute("UPDATE books SET author_id = ? WHERE id = ?", (author_id, row_id))
                                 moved_authors[matched_row["author_id"]] = author_id
                             # Main series changed in ABS: a series-less book takes its series; an ABS
-                            # book moves when ABS no longer lists it in its old main series (the old
-                            # link is kept as a secondary one by the migration 009 trigger, and the
-                            # 3b rebuild below drops it if ABS no longer has it there).
+                            # book moves when ABS gives it a series and no longer lists it in its old
+                            # main series. A book ABS has no series for keeps the series the matcher
+                            # placed it in (laptop test, December 20, 2026: "Sabotage" lost
+                            # L.O.R.D.S #4 because ABS has no series on it).
                             current_ids = {m for m, _ in item_memberships.get(abs_item_id, [])}
                             if series_id is not None:
                                 current_ids.add(series_id)
                             old_series = matched_row["series_id"]
-                            if series_id != old_series and (
-                                (old_series is None and series_id is not None)
-                                or (from_abs and old_series not in current_ids)
+                            if series_id is not None and series_id != old_series and (
+                                old_series is None or (from_abs and old_series not in current_ids)
                             ):
+                                # The old link stays as a secondary one (migration 009 trigger). If ABS
+                                # had the book there it is ABS's to drop (the 3b rebuild below does);
+                                # if the matcher put it there, it is kept as a provider link.
+                                prev_name = prev_series_by_item.get(abs_item_id)
+                                old_from_abs = old_series is not None and prev_name is not None and (
+                                    normalize_text(prev_name) == series_info.get(old_series, {}).get("norm"))
                                 try:
                                     await conn.execute(
                                         """
@@ -885,6 +894,12 @@ async def sync_abs_library(
                                         (series_id, seq_raw, seq_num, 1 if is_omnibus else 0, omni_start, omni_end,
                                          row_id),
                                     )
+                                    if old_series is not None and not old_from_abs:
+                                        await conn.execute(
+                                            "UPDATE book_series SET source = 'provider' "
+                                            "WHERE book_id = ? AND series_id = ? AND is_primary = 0",
+                                            (row_id, old_series),
+                                        )
                                 except sqlite3.IntegrityError:
                                     logger.warning("book %s not moved to series %s: that position is taken",
                                                    row_id, series_id)
