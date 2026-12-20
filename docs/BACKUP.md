@@ -84,6 +84,28 @@ Keep a copy in your password manager. A restore onto a new VM needs it.
   grace 2 hours) and set `HEALTHCHECK_URL` to its ping URL. The script pings
   `/start`, then the URL on success or `/fail` on any error.
 
+## Size limits and alerts
+
+After each copy the script adds up what is in R2 and:
+
+- past `OFFSITE_WARN_GB` (default 4) sends a warning;
+- if tonight's copy would push it past `OFFSITE_MAX_GB` (default 8), deletes the
+  oldest R2 nights first, never going below `OFFSITE_MIN_KEEP` (default 7)
+  nights, and tells you it did;
+- if even that is not enough, deletes nothing, skips the R2 copy, keeps the
+  local one, and alerts. The run counts as failed.
+
+Alerts go to your phone through [ntfy](https://ntfy.sh), free with no account:
+
+1. Install the ntfy app and subscribe to a topic with a hard-to-guess name,
+   such as `fmp-backup-` plus a few random words. Anyone who knows the name can
+   read it, so make it long; alerts carry sizes and dates, nothing secret.
+2. In `/etc/default/fmp-backup` set `NOTIFY_URL=https://ntfy.sh/<your-topic>`.
+3. Test: `curl -d "test from the VM" https://ntfy.sh/<your-topic>`
+
+Backup failures and failed Sunday restore drills alert the same way. Without
+`NOTIFY_URL` the alerts still land in the journal as `ALERT:` lines.
+
 ## Checking on it
 
 ```bash

@@ -10,7 +10,10 @@
 #
 # Then, when OFFSITE_DEST is set, copies the folder off the VM with rclone
 # (Cloudflare R2 in practice), checks the copy against the local files, and
-# prunes remote folders older than OFFSITE_RETENTION_DAYS.
+# prunes remote folders older than OFFSITE_RETENTION_DAYS. It also watches the
+# total size off-site: past OFFSITE_WARN_GB it sends a warning; if a copy would
+# take it past OFFSITE_MAX_GB it deletes the oldest remote folders first (never
+# below OFFSITE_MIN_KEEP days), and if that is not enough it stops and alerts.
 # Restore with scripts/restore.sh; see docs/BACKUP.md.
 #
 # Settings come from the environment (the systemd unit loads
@@ -24,6 +27,10 @@ MEALIE_VOLUME="${MEALIE_VOLUME:-family-meal-planner_mealie-data}"
 OFFSITE_DEST="${OFFSITE_DEST:-}"                  # rclone path, e.g. r2:fmp-backups/family-meal-planner
 OFFSITE_RETENTION_DAYS="${OFFSITE_RETENTION_DAYS:-30}"
 OFFSITE_CHECK="${OFFSITE_CHECK:-check}"           # use cryptcheck if OFFSITE_DEST is an rclone crypt remote
+OFFSITE_WARN_GB="${OFFSITE_WARN_GB:-4}"           # warn when off-site total passes this
+OFFSITE_MAX_GB="${OFFSITE_MAX_GB:-8}"             # never let off-site total pass this
+OFFSITE_MIN_KEEP="${OFFSITE_MIN_KEEP:-7}"         # nightly folders the size cap may not prune below
+NOTIFY_URL="${NOTIFY_URL:-}"                      # optional ntfy topic URL for alerts, e.g. https://ntfy.sh/<random>
 HEALTHCHECK_URL="${HEALTHCHECK_URL:-}"            # optional healthchecks.io-style ping URL
 STAMP="${STAMP:-$(date +%F)}"
 
@@ -34,9 +41,17 @@ ping_health() {
   curl -fsS -m 10 --retry 3 -o /dev/null "${HEALTHCHECK_URL}$1" || log "healthcheck ping failed"
 }
 
+notify() { # title message
+  log "ALERT: $1: $2"
+  [ -n "$NOTIFY_URL" ] || return 0
+  curl -fsS -m 10 --retry 3 -o /dev/null -H "Title: $1" -H "Tags: floppy_disk" \
+    -d "$2" "$NOTIFY_URL" || log "notify failed"
+}
+
 on_error() {
   local rc=$?
   log "BACKUP FAILED (exit $rc) at line ${BASH_LINENO[0]}"
+  notify "Backup FAILED" "$(hostname) backup exited $rc. See: journalctl -u fmp-backup.service"
   ping_health /fail
   exit "$rc"
 }
@@ -106,8 +121,47 @@ log "local backup written to $OUT ($(du -sh "$OUT" | cut -f1))"
 find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??' -mtime +"$RETENTION_DAYS" -exec rm -rf {} +
 find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.gz' -mtime +"$RETENTION_DAYS" -delete
 
+gb() { awk -v b="$1" 'BEGIN { printf "%.2f", b / 1e9 }'; }
+
+# "YYYY-MM-DD bytes" for each dated folder off-site, oldest first.
+remote_usage() {
+  rclone lsf -R --files-only --format ps --separator ';' "$DEST" |
+    awk -F';' '{ split($1, p, "/"); if (p[1] ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) s[p[1]] += $2 }
+               END { for (d in s) print d, s[d] }' | sort
+}
+
 if [ -n "$OFFSITE_DEST" ]; then
   DEST="${OFFSITE_DEST%/}"
+  MAX_BYTES="$(awk -v g="$OFFSITE_MAX_GB" 'BEGIN { printf "%d", g * 1e9 }')"
+  WARN_BYTES="$(awk -v g="$OFFSITE_WARN_GB" 'BEGIN { printf "%d", g * 1e9 }')"
+  TODAY_BYTES="$(du -sb "$OUT" | cut -f1)"
+
+  # Size cap: make room before copying, oldest first, keeping OFFSITE_MIN_KEEP.
+  mapfile -t OLDER < <(remote_usage | { grep -v "^$STAMP " || true; })
+  USED=0
+  for row in "${OLDER[@]}"; do USED=$(( USED + ${row#* } )); done
+  START_USED=$USED
+  # Work out what would have to go first; delete nothing unless that is enough.
+  PRUNED=()
+  i=0
+  while (( USED + TODAY_BYTES > MAX_BYTES )) && (( ${#OLDER[@]} - i >= OFFSITE_MIN_KEEP )); do
+    USED=$(( USED - ${OLDER[$i]#* } ))
+    PRUNED+=("${OLDER[$i]% *}")
+    i=$(( i + 1 ))
+  done
+  if (( USED + TODAY_BYTES > MAX_BYTES )); then
+    notify "Backup NOT copied off-site" "Off-site holds $(gb "$START_USED") GB; tonight's $(gb "$TODAY_BYTES") GB would pass the ${OFFSITE_MAX_GB} GB cap even keeping only ${OFFSITE_MIN_KEEP} days, so nothing was deleted or copied. Local copy is fine. Raise OFFSITE_MAX_GB or lower OFFSITE_MIN_KEEP in /etc/default/fmp-backup."
+    ping_health /fail
+    exit 1
+  fi
+  if (( ${#PRUNED[@]} > 0 )); then
+    for d in "${PRUNED[@]}"; do
+      log "size cap: pruning off-site $d"
+      rclone purge "$DEST/$d"
+    done
+    notify "Backup size cap reached" "Deleted ${#PRUNED[@]} oldest off-site backups (${PRUNED[0]} to ${PRUNED[-1]}) to stay under ${OFFSITE_MAX_GB} GB. Backups are growing; check recipe photos."
+  fi
+
   log "copying to $DEST/$STAMP"
   rclone copy --retries 5 "$OUT" "$DEST/$STAMP"
   rclone "$OFFSITE_CHECK" --one-way "$OUT" "$DEST/$STAMP"
@@ -123,6 +177,13 @@ if [ -n "$OFFSITE_DEST" ]; then
         rclone purge "$DEST/$d"
       fi
     done
+
+  TOTAL=0
+  while read -r _ bytes; do TOTAL=$(( TOTAL + bytes )); done < <(remote_usage)
+  log "off-site total: $(gb "$TOTAL") GB (warn at ${OFFSITE_WARN_GB}, cap ${OFFSITE_MAX_GB})"
+  if (( TOTAL > WARN_BYTES )); then
+    notify "Backup storage warning" "Off-site backups are at $(gb "$TOTAL") GB (warning at ${OFFSITE_WARN_GB} GB, cap ${OFFSITE_MAX_GB} GB, R2 free tier 10 GB)."
+  fi
 else
   log "OFFSITE_DEST not set, backup is local only"
 fi

@@ -10,20 +10,29 @@
 # (default: every part present in the backup).
 # When $BACKUP_DIR/DATE is missing and OFFSITE_DEST is set, the folder is
 # fetched from off-site first.
-set -euo pipefail
+set -Eeuo pipefail
 
 COMPOSE_DIR="${COMPOSE_DIR:-$HOME/family-meal-planner}"
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
 MEALIE_VOLUME="${MEALIE_VOLUME:-family-meal-planner_mealie-data}"
 OFFSITE_DEST="${OFFSITE_DEST:-}"
 PG_IMAGE="${PG_IMAGE:-postgres:16}"
+NOTIFY_URL="${NOTIFY_URL:-}"
+DRILL=0
 
 log() { echo "[$(date '+%F %T')] $*"; }
-die() { log "ERROR: $*"; exit 1; }
+notify() { # title message; only the unattended drill alerts
+  [ "$DRILL" = 1 ] && [ -n "$NOTIFY_URL" ] || return 0
+  curl -fsS -m 10 --retry 3 -o /dev/null -H "Title: $1" -H "Tags: warning" -d "$2" "$NOTIFY_URL" || log "notify failed"
+}
+die() {
+  log "ERROR: $*"
+  notify "Restore drill FAILED" "$(hostname): $*. See: journalctl -u fmp-backup-drill.service"
+  exit 1
+}
 
 usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
-DRILL=0
 YES=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -77,6 +86,7 @@ done
 
 # ---------------------------------------------------------------- drill
 if [ "$DRILL" = 1 ]; then
+  trap 'die "unexpected error at line $LINENO"' ERR
   CID=""
   cleanup() { [ -n "$CID" ] && docker rm -f "$CID" >/dev/null 2>&1 || true; }
   trap cleanup EXIT
