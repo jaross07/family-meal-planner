@@ -273,3 +273,39 @@ async def test_hardcover_dramatized_audio_edition_prefers_the_regular_one(tmp_pa
     resp = await _post(cfg, lookup_router(with_search(lifesteal()), hc, (404, "")), "https://hardcover.app/books/overworld")
     assert resp.status_code == 201, resp.text
     assert resp.json()["asin"] == "B0FAKE0001"
+
+
+def test_short_titles() -> None:
+    from backend.watch_link import _short_titles
+    assert _short_titles("The Hobbit, or There and Back Again") == ["The Hobbit, or There and Back Again", "The Hobbit"]
+    assert _short_titles("Piranesi: A Novel") == ["Piranesi: A Novel", "Piranesi"]
+    assert _short_titles("Overworld") == ["Overworld"]
+
+
+async def test_goodreads_long_title_retries_the_short_form(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    fake = lifesteal()
+    fake.add(product("B0HOBBIT01", "The Hobbit", None, author="J.R.R. Tolkien", release="2012-09-20",
+                     publisher="Recorded Books"))
+    fake.add(product("B0HOBBIT02", "The Hobbit [Dramatised]", None, author="J.R.R. Tolkien", release="2001-01-01",
+                     publisher="BBC"))
+    fake.search_results = lambda params: [p for p in fake.products.values() if "hobbit" in p["title"].lower()] \
+        if (params.get("keywords") or "").lower().startswith("the hobbit") else []
+    page = GOODREADS_PAGE.replace("Overworld (Overworld, #1)", "The Hobbit, or There and Back Again").replace(
+        "Will Wight", "J.R.R. Tolkien")
+    resp = await _post(cfg, lookup_router(fake, None, (200, page)), "https://www.goodreads.com/book/show/5907.The_Hobbit")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["asin"] == "B0HOBBIT01"
+
+
+async def test_hardcover_prefers_the_oldest_audio_edition(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path, HARDCOVER_API_KEY="hc-key")
+    fake = lifesteal()
+    fake.add(product("B0PIRA2020", "Piranesi", None, author="Susanna Clarke", release="2020-09-15", publisher="Bloomsbury"))
+    fake.add(product("B0PIRA2026", "Piranesi", None, author="Susanna Clarke", release="2026-07-03", publisher="Bloomsbury"))
+    hc = {"id": 9, "title": "Piranesi", "contributions": [{"author": {"name": "Susanna Clarke"}, "contribution": None}],
+          "editions": [{"id": 2, "asin": "B0PIRA2026", "release_date": "2026-07-03"},
+                       {"id": 1, "asin": "B0PIRA2020", "release_date": "2020-09-15"}]}
+    resp = await _post(cfg, lookup_router(fake, hc, (404, "")), "https://hardcover.app/books/piranesi")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["asin"] == "B0PIRA2020"

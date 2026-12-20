@@ -140,7 +140,15 @@ class HardcoverProvider(BaseProvider):
         """A hardcover.app/books/<slug> page as a ProviderBook (ASIN from its newest audio edition)."""
         data = await self.query(BOOK_BY_SLUG_QUERY, {"slug": slug})
         rows = require(self.name, data, "books", list)
-        return parse_book(rows[0]) if rows and isinstance(rows[0], dict) else None
+        if not rows or not isinstance(rows[0], dict):
+            return None
+        book = parse_book(rows[0])
+        # Every audio edition's ASIN, oldest first: a link means the book, and the original release
+        # is a better pick than the newest re-release.
+        editions = [e for e in rows[0].get("editions") or [] if isinstance(e, dict) and e.get("asin")]
+        editions.sort(key=lambda e: e.get("release_date") or "9999")
+        book.provider_ids["audio_asins"] = [e["asin"] for e in editions]
+        return book
 
     async def get_series(self, series_id: int) -> ProviderSeries | None:
         data = await self.query(SERIES_BY_ID_QUERY, {"id": int(series_id)})

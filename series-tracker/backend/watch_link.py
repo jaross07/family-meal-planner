@@ -121,11 +121,26 @@ def _best_audible_hit(hits: list[ProviderBook], title: str, authors: list[str]) 
     return best if best is not None and best_score >= FUZZY_CROSS_SERIES else None
 
 
+def _short_titles(title: str) -> list[str]:
+    """The title, then shorter forms: "The Hobbit, or There and Back Again" -> "The Hobbit";
+    "Piranesi: A Novel" -> "Piranesi"."""
+    forms = [title]
+    for sep in (", or ", " or, ", ":", " - "):
+        head = title.split(sep, 1)[0].strip()
+        if head and head != title and head not in forms:
+            forms.append(head)
+    return forms
+
+
 async def find_on_audible(audible: AudibleProvider, title: str, authors: list[str]) -> ProviderBook | None:
-    hits = await audible.search(keywords=title, author=authors[0] if authors else None)
-    hit = _best_audible_hit(hits, title, authors)
-    if hit is None and authors:
-        hit = _best_audible_hit(await audible.search(keywords=f"{title} {authors[0]}"), title, authors)
+    hit = None
+    for form in _short_titles(title):
+        hit = _best_audible_hit(await audible.search(keywords=form, author=authors[0] if authors else None),
+                                form, authors)
+        if hit is None and authors:
+            hit = _best_audible_hit(await audible.search(keywords=f"{form} {authors[0]}"), form, authors)
+        if hit is not None:
+            break
     if hit is None or not hit.asin:
         return None
     return await audible.get_product(hit.asin) or hit
@@ -154,9 +169,12 @@ async def resolve_link(
             await hardcover.aclose()
         if book is None:
             raise LookupError("Hardcover has no book at that link.")
-        found = await audible.get_product(book.asin) if book.asin else None
-        if found is not None and found.edition_type == "standard" and part_info(found.title) == (None, None):
-            return found, True
+        found = None
+        for asin in book.provider_ids.get("audio_asins") or ([book.asin] if book.asin else []):
+            product = await audible.get_product(asin)
+            if product is not None and product.edition_type == "standard" and part_info(product.title) == (None, None):
+                return product, True
+            found = found or product
         # No audio edition on Hardcover, or its newest one is a dramatized/split release: look for
         # the regular edition, keeping Hardcover's own pick if Audible has nothing better.
         return (await find_on_audible(audible, book.title, book.authors) or found), bool(book.authors)
