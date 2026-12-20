@@ -21,6 +21,11 @@ def _default_sqlite_db_path() -> str:
     return str(PROJECT_DIR / "data" / "tracker.db")
 
 
+def _default_backup_status_dir() -> str:
+    """The VM backup's status folder, mounted read-only at /backup-status in the container."""
+    return "/backup-status" if Path("/backup-status").is_dir() else ""
+
+
 class Settings(BaseSettings):
     """Environment-backed configuration matching Section 3 of PLAN_V3.md."""
 
@@ -61,6 +66,8 @@ class Settings(BaseSettings):
     TZ: str = "America/Los_Angeles"
     SQLITE_DB_PATH: str = Field(default_factory=_default_sqlite_db_path)
     PORT: int = Field(default=8790, ge=1, le=65535)
+    # Folder with the VM backup's backup.json / drill.json (docs/BACKUP.md); empty hides it.
+    VM_BACKUP_STATUS_DIR: str = Field(default_factory=_default_backup_status_dir)
 
     @field_validator("ABS_URL", "CF_ACCESS_TEAM_DOMAIN", mode="before")
     @classmethod

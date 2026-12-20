@@ -22,6 +22,7 @@ from backend.calendar_ics import build_calendar
 from backend.config import Settings
 from backend.db import get_write_lock
 from backend.jobs import JOBS, backup_status
+from backend.vm_backup_status import vm_backup_status
 from backend.settings_store import (
     SETTING_KEYS,
     clear_setting,
@@ -76,7 +77,15 @@ async def health(request: Request, response: Response, conn: aiosqlite.Connectio
 @router.get("/api/providers/health")
 async def providers_health(request: Request, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     providers = await fetch_all(conn, "SELECT * FROM provider_health ORDER BY provider_name")
-    return {"providers": providers, "backup": await backup_status(conn, base_settings(request))}
+    cfg = base_settings(request)
+    return {"providers": providers, "backup": await backup_status(conn, cfg),
+            "vm_backup": vm_backup_status(cfg.VM_BACKUP_STATUS_DIR)}
+
+
+@router.get("/api/vm-backups/status")
+async def vm_backups(request: Request) -> dict[str, Any]:
+    """The VM's nightly backup and Sunday restore drill, from their status files."""
+    return vm_backup_status(base_settings(request).VM_BACKUP_STATUS_DIR)
 
 
 @router.get("/api/backups/status")

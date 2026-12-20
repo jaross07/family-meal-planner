@@ -1,6 +1,6 @@
 import { BookAudio, BookOpen, Library, Loader2, Mic, ScanLine, Search, Settings, User } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit } from "../api";
+import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type VmBackup } from "../api";
 import { cls, relativeAge } from "../util";
 import { errorText, useToast } from "./ui";
 
@@ -21,9 +21,30 @@ const DOT = {
   broken: "bg-red-500",
   red: "bg-red-500",
   unknown: "bg-stone-500",
+  green: "bg-emerald-500",
+  amber: "bg-amber-500",
 } as const;
 
-export function HealthBar({ providers, backup, app }: { providers: ProviderHealth[]; backup: BackupStatus | null; app: AppHealth | null }) {
+function vmTitle(vm: VmBackup): string {
+  if (vm.error) return vm.error;
+  return (["backup", "drill"] as const)
+    .map((k) => {
+      const j = vm[k];
+      if (!j) return "";
+      const name = k === "backup" ? "Nightly backup" : "Restore drill";
+      return `${name}: ${j.message ?? j.level}${j.finished_at ? ` (${relativeAge(j.finished_at)})` : ""}`;
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function HealthBar({ providers, backup, vm, app, onVmClick }: {
+  providers: ProviderHealth[];
+  backup: BackupStatus | null;
+  vm: VmBackup | null;
+  app: AppHealth | null;
+  onVmClick: () => void;
+}) {
   const running = app?.jobs.running ?? [];
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-400">
@@ -50,8 +71,13 @@ export function HealthBar({ providers, backup, app }: { providers: ProviderHealt
                 : `Backup needs attention: ${backup.error ?? (backup.snapshot_age_days !== null ? `newest snapshot is ${backup.snapshot_age_days} days old` : "last restore check failed or is old")}`
           }
         >
-          <span className={cls("h-2 w-2 rounded-full", DOT[backup.status])} /> Backup
+          <span className={cls("h-2 w-2 rounded-full", DOT[backup.status])} /> Tracker DB
         </span>
+      )}
+      {vm?.configured && (
+        <button className="inline-flex items-center gap-1 hover:text-stone-200" title={vmTitle(vm)} onClick={onVmClick}>
+          <span className={cls("h-2 w-2 rounded-full", DOT[vm.level])} /> VM backup
+        </button>
       )}
       {app && !app.database.ok && (
         <span className="inline-flex items-center gap-1 text-red-300">

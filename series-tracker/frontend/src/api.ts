@@ -198,6 +198,33 @@ export interface BackupStatus {
   snapshot_age_days: number | null;
 }
 
+export type VmLevel = "unknown" | "green" | "amber" | "red";
+
+export interface VmJob {
+  kind: "backup" | "drill";
+  present: boolean;
+  level: VmLevel;
+  status?: string | null;
+  message: string | null;
+  alerts: string[];
+  started_at?: string | null;
+  finished_at?: string | null;
+  last_success_at?: string | null;
+  stamp?: string | null;
+  host?: string | null;
+  local_bytes?: number | null;
+  offsite?: { status?: string; total_bytes?: number; warn_bytes?: number; max_bytes?: number; pruned_for_cap: string[] };
+}
+
+/** The VM's nightly backup and Sunday restore drill (status files from docs/BACKUP.md). */
+export interface VmBackup {
+  configured: boolean;
+  level: VmLevel;
+  backup: VmJob | null;
+  drill: VmJob | null;
+  error?: string;
+}
+
 export interface AppHealth {
   status: string;
   database: { ok: boolean; busy: boolean; error: string | null };

@@ -21,8 +21,13 @@ React 19 + Vite + Tailwind 4 + Lucide, TypeScript. It talks only to the Session 
 * **Settings drawer**: write-only key rotation with Test & Save, Export Overrides JSON, profiles
   (add a family member with their ABS token), notifications (mode, quiet hours, digest schedule,
   queued/failed list with retry), and jobs & backups.
-* **Header**: search, Scan ABS, profile switcher, and the health bar (providers, backup,
-  database, scheduler, running jobs).
+* **Header**: search, Scan ABS, profile switcher, and the health bar (providers, the
+  tracker's own database backups, the VM backup, database, scheduler, running jobs).
+* **VM backup alert**: the VM's nightly backup and Sunday restore drill write status files
+  (docs/BACKUP.md, "Status files"). The API reads them from `VM_BACKUP_STATUS_DIR`
+  (default `/backup-status` when that folder exists, so mount
+  `/home/ubuntu/backups/status:/backup-status:ro`). Red or amber shows a banner on every page;
+  details are under Settings → Jobs & backups. This replaces phone alerts for backups.
 
 Ownership rule shown in the UI: owning the other edition counts as owning the book
 ("Owned (other edition)"); a dramatization split into parts counts only when every part is

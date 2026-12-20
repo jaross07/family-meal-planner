@@ -1,6 +1,6 @@
 import { BookAudio } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats } from "./api";
+import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup } from "./api";
 import { DateHistoryModal } from "./components/DateHistory";
 import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton } from "./components/Header";
 import { SeriesDrawer } from "./components/SeriesDrawer";
@@ -31,10 +31,11 @@ export default function App() {
   const [initialQuery, setInitialQuery] = useState("");
   const [seriesId, setSeriesId] = useState<string | null>(null);
   const [historyId, setHistoryId] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"keys" | "system" | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [providers, setProviders] = useState<ProviderHealth[]>([]);
   const [backup, setBackup] = useState<BackupStatus | null>(null);
+  const [vm, setVm] = useState<VmBackup | null>(null);
   const [health, setHealth] = useState<AppHealth | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   // Chosen once the profile list is loaded, so a stale saved id never reaches Up Next.
@@ -67,11 +68,12 @@ export default function App() {
   const loadHealth = useCallback(async () => {
     try {
       const [p, h] = await Promise.all([
-        api.get<{ providers: ProviderHealth[]; backup: BackupStatus }>("/api/providers/health"),
+        api.get<{ providers: ProviderHealth[]; backup: BackupStatus; vm_backup?: VmBackup }>("/api/providers/health"),
         api.get<AppHealth>("/api/health").catch(() => null),
       ]);
       setProviders(p.providers);
       setBackup(p.backup);
+      setVm(p.vm_backup ?? null);
       setHealth(h);
       const now = h?.jobs.running ?? [];
       const finished = wasRunning.current.filter((j) => !now.includes(j));
@@ -165,7 +167,7 @@ export default function App() {
             <div className="ml-auto flex items-center gap-2">
               <ProfileSwitcher profiles={profiles} value={profileId} onChange={setProfileId} />
               <ScanButton running={health?.jobs.running.includes("abs_sync") ?? false} onStarted={loadHealth} />
-              <SettingsButton onClick={() => setSettingsOpen(true)} alert={(stats?.notifications_failed ?? 0) > 0} />
+              <SettingsButton onClick={() => setSettingsTab("keys")} alert={(stats?.notifications_failed ?? 0) > 0} />
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-0">
@@ -189,7 +191,7 @@ export default function App() {
               ))}
             </nav>
             <div className="pb-2">
-              <HealthBar providers={providers} backup={backup} app={health} />
+              <HealthBar providers={providers} backup={backup} vm={vm} app={health} onVmClick={() => setSettingsTab("system")} />
             </div>
           </div>
         </header>
@@ -199,6 +201,27 @@ export default function App() {
             {offline}{" "}
             <button className="underline" onClick={loadStats}>
               Retry
+            </button>
+          </div>
+        )}
+        {vm?.configured && (vm.level === "red" || vm.level === "amber") && (
+          <div
+            className={cls(
+              "flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-sm",
+              vm.level === "red" ? "border-red-900 bg-red-950/70 text-red-100" : "border-amber-900 bg-amber-950/60 text-amber-100",
+            )}
+            role="alert"
+          >
+            <span className="font-medium">{vm.level === "red" ? "VM backup needs attention." : "VM backup warning."}</span>
+            <span>
+              {vm.error ??
+                [vm.backup, vm.drill]
+                  .filter((j) => j && (j.level === "red" || j.level === "amber"))
+                  .map((j) => j!.alerts[0] ?? j!.message)
+                  .join(" ")}
+            </span>
+            <button className="underline" onClick={() => setSettingsTab("system")}>
+              Details
             </button>
           </div>
         )}
@@ -221,7 +244,7 @@ export default function App() {
 
       {seriesId && <SeriesDrawer seriesId={seriesId} onClose={() => setSeriesId(null)} />}
       {historyId && <DateHistoryModal bookId={historyId} onClose={() => setHistoryId(null)} />}
-      {settingsOpen && <SettingsDrawer onClose={() => setSettingsOpen(false)} onProfilesChanged={loadProfiles} />}
+      {settingsTab && <SettingsDrawer initialTab={settingsTab} onClose={() => setSettingsTab(null)} onProfilesChanged={loadProfiles} />}
     </AppCtx.Provider>
   );
 }

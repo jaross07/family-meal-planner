@@ -1,14 +1,18 @@
 import { Download, KeyRound, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2, UserCheck } from "lucide-react";
 import { useState } from "react";
-import { api, type BackupStatus, type NotificationRow, type Profile, type SettingMeta } from "../api";
+import { api, type BackupStatus, type NotificationRow, type Profile, type SettingMeta, type VmBackup, type VmJob } from "../api";
 import { useApp } from "../context";
 import { cls, fmtTimestamp, relativeAge } from "../util";
 import { Drawer, Empty, ErrorBox, Field, Loading, Section, Spinner, Tabs, errorText, useAction, useLoad, useToast } from "./ui";
 
 type Tab = "keys" | "profiles" | "notifications" | "system";
 
-export function SettingsDrawer({ onClose, onProfilesChanged }: { onClose: () => void; onProfilesChanged: () => void }) {
-  const [tab, setTab] = useState<Tab>("keys");
+export function SettingsDrawer({ onClose, onProfilesChanged, initialTab = "keys" }: {
+  onClose: () => void;
+  onProfilesChanged: () => void;
+  initialTab?: Tab;
+}) {
+  const [tab, setTab] = useState<Tab>(initialTab);
   return (
     <Drawer title="Settings" onClose={onClose} wide>
       <Tabs
@@ -370,6 +374,71 @@ const JOBS: { id: string; label: string; help: string }[] = [
   { id: "backup_verify", label: "Verify backup", help: "Restore the newest snapshot to a scratch file and check it" },
 ];
 
+const VM_LEVEL = {
+  green: ["OK", "bg-emerald-900/60 text-emerald-200"],
+  amber: ["Warning", "bg-amber-900/60 text-amber-200"],
+  red: ["Needs attention", "bg-red-900/60 text-red-200"],
+  unknown: ["Not run yet", "bg-stone-800 text-stone-400"],
+} as const;
+
+function gb(bytes?: number | null): string {
+  return bytes === null || bytes === undefined ? "?" : `${(bytes / 1e9).toFixed(bytes < 1e9 ? 2 : 1)} GB`;
+}
+
+function VmJobCard({ title, job }: { title: string; job: VmJob | null }) {
+  if (!job) return null;
+  const [label, style] = VM_LEVEL[job.level];
+  return (
+    <div className="rounded-md border border-stone-800 p-3">
+      <div className="flex items-center gap-2">
+        <span className="text-sm font-medium text-stone-100">{title}</span>
+        <span className={cls("badge", style)}>{label}</span>
+        {job.finished_at && <span className="ml-auto text-xs text-stone-500">ran {fmtTimestamp(job.finished_at)}</span>}
+      </div>
+      {job.message && <div className="mt-1 text-sm text-stone-300">{job.message}</div>}
+      {job.alerts.length > 0 && (
+        <ul className={cls("mt-1 list-disc pl-5 text-xs", job.level === "red" ? "text-red-200" : "text-amber-200")}>
+          {job.alerts.map((a, i) => (
+            <li key={i}>{a}</li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-1 text-xs text-stone-500">
+        {job.last_success_at && <>Last success {fmtTimestamp(job.last_success_at)}</>}
+        {job.stamp && <> · {job.kind === "drill" ? "tested" : "folder"} {job.stamp}</>}
+        {job.local_bytes !== undefined && job.local_bytes !== null && <> · {gb(job.local_bytes)} local</>}
+        {job.offsite?.status && (
+          <>
+            {" "}· off-site {job.offsite.status}
+            {job.offsite.total_bytes !== undefined && <>, {gb(job.offsite.total_bytes)} of {gb(job.offsite.max_bytes)} cap</>}
+          </>
+        )}
+      </div>
+      {job.offsite && job.offsite.pruned_for_cap.length > 0 && (
+        <div className="mt-1 text-xs text-amber-200">Removed to stay under the cap: {job.offsite.pruned_for_cap.join(", ")}</div>
+      )}
+    </div>
+  );
+}
+
+function VmBackupSection() {
+  const vm = useLoad(() => api.get<VmBackup>("/api/vm-backups/status"), []);
+  if (vm.data && !vm.data.configured) return null;
+  return (
+    <Section title="VM backup (Mealie, planner, tracker)" action={<button className="btn btn-ghost btn-sm" onClick={vm.reload}><RefreshCw className="h-4 w-4" /></button>}>
+      {vm.loading && !vm.data && <Loading />}
+      {vm.error && <ErrorBox error={vm.error} retry={vm.reload} />}
+      {vm.data?.error && <ErrorBox error={vm.data.error} />}
+      {vm.data && !vm.data.error && (
+        <div className="space-y-2">
+          <VmJobCard title="Nightly backup" job={vm.data.backup} />
+          <VmJobCard title="Sunday restore drill" job={vm.data.drill} />
+        </div>
+      )}
+    </Section>
+  );
+}
+
 function SystemPanel() {
   const backup = useLoad(() => api.get<BackupStatus & { recent_checks: { id: number; snapshot_file: string; checked_at: string; status: string; error_message: string | null }[] }>("/api/backups/status"), []);
   const { busy, run } = useAction();
@@ -391,7 +460,8 @@ function SystemPanel() {
           ))}
         </ul>
       </Section>
-      <Section title="Backups" action={<button className="btn btn-ghost btn-sm" onClick={backup.reload}><RefreshCw className="h-4 w-4" /></button>}>
+      <VmBackupSection />
+      <Section title="Tracker database backups" action={<button className="btn btn-ghost btn-sm" onClick={backup.reload}><RefreshCw className="h-4 w-4" /></button>}>
         {backup.loading && !backup.data && <Loading />}
         {backup.error && <ErrorBox error={backup.error} retry={backup.reload} />}
         {backup.data && (
