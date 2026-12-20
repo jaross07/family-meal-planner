@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "themes": "node scripts/gen-themes.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.94.0",

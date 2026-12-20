@@ -78,7 +78,7 @@ export function UpcomingView() {
                 <div
                   className={cls(
                     "mb-1 inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px]",
-                    key === todayKey ? "bg-amber-500 font-semibold text-stone-950" : inMonth ? "text-stone-400" : "",
+                    key === todayKey ? "accent-solid font-semibold" : inMonth ? "text-stone-400" : "",
                   )}
                 >
                   {d.getDate()}

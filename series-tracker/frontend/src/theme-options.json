@@ -1,0 +1,18 @@
+{
+  "accents": [
+    { "id": "amber", "label": "Amber", "darkText": true },
+    { "id": "orange", "label": "Orange", "darkText": true },
+    { "id": "emerald", "label": "Emerald", "darkText": true },
+    { "id": "teal", "label": "Teal", "darkText": true },
+    { "id": "sky", "label": "Sky", "darkText": false },
+    { "id": "indigo", "label": "Indigo", "darkText": false },
+    { "id": "violet", "label": "Violet", "darkText": false },
+    { "id": "rose", "label": "Rose", "darkText": false }
+  ],
+  "neutrals": [
+    { "id": "stone", "label": "Warm" },
+    { "id": "zinc", "label": "Neutral" },
+    { "id": "slate", "label": "Cool" }
+  ],
+  "statusFamilies": ["red", "emerald", "purple", "sky", "orange", "fuchsia", "indigo", "lime", "yellow"]
+}

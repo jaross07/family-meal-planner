@@ -17,7 +17,7 @@ const PROVIDER_LABEL: Record<string, string> = {
 const DOT = {
   healthy: "bg-emerald-500",
   ok: "bg-emerald-500",
-  degraded: "bg-amber-500",
+  degraded: "bg-yellow-500",
   broken: "bg-red-500",
   red: "bg-red-500",
   unknown: "bg-stone-500",

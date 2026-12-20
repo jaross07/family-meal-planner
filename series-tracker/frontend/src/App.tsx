@@ -5,6 +5,7 @@ import { DateHistoryModal } from "./components/DateHistory";
 import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton } from "./components/Header";
 import { SeriesDrawer } from "./components/SeriesDrawer";
 import { SettingsDrawer } from "./components/SettingsDrawer";
+import { ThemePicker } from "./components/ThemePicker";
 import { errorText, useToast } from "./components/ui";
 import { AppCtx } from "./context";
 import { cls } from "./util";
@@ -165,6 +166,7 @@ export default function App() {
             <div className="ml-auto flex items-center gap-2">
               <ProfileSwitcher profiles={profiles} value={profileId} onChange={setProfileId} />
               <ScanButton running={health?.jobs.running.includes("abs_sync") ?? false} onStarted={loadHealth} />
+              <ThemePicker />
               <SettingsButton onClick={() => setSettingsOpen(true)} alert={(stats?.notifications_failed ?? 0) > 0} />
             </div>
           </div>
