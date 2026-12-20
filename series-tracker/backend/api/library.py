@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -30,6 +31,7 @@ from backend.providers.base import ProviderError
 from backend.watch_link import NOT_FOUND_ELSEWHERE, NOT_ON_AUDIBLE, LinkError, parse_link, resolve_link, watch_book
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 OWNED = ("owned", "owned_via_omnibus")
 
@@ -676,6 +678,11 @@ async def watch_series(body: WatchSeriesIn, actor: Actor = Depends(require_actor
     return {"series_id": series_id}
 
 
+def _log_task_failure(task: asyncio.Task[Any]) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("series sync after a pasted link failed", exc_info=task.exception())
+
+
 class WatchLinkIn(BaseModel):
     link: str = Field(min_length=10, max_length=2000)
 
@@ -721,6 +728,7 @@ async def watch_link(body: WatchLinkIn, request: Request, actor: Actor = Depends
         background: set[asyncio.Task[Any]] = request.app.state.background
         background.add(task)
         task.add_done_callback(background.discard)
+        task.add_done_callback(_log_task_failure)
     return {"asin": asin, **asdict(found)}
 
 

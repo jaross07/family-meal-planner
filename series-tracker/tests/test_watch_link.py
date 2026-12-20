@@ -242,3 +242,31 @@ def test_goodreads_page_title_drops_the_series_suffix() -> None:
     assert page is not None and page.title == "Overworld" and page.authors == ["Will Wight"]
     assert parse_page('<meta property="og:title" content="Cradle: Volume One (Cradle, #1-3)">').title == "Cradle: Volume One"
     assert parse_page("<html></html>") is None
+
+
+async def test_nightly_refresh_leaves_an_ignored_series_alone(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    fake = lifesteal()
+    app, client = await _client(cfg, fake)
+    async with client:
+        await client.post("/api/watchlist/link", json={"link": "B0FAKE0001"}, headers=WRITE)
+    async with open_db(cfg.db_path) as conn:
+        author = (await (await conn.execute("SELECT id FROM authors WHERE name = 'Will Wight'")).fetchone())["id"]
+        await conn.execute("INSERT INTO series (id, title, normalized_title, author_id, audible_series_asin, tracking_mode) "
+                           "VALUES ('ign', 'Overworld', 'overworld', ?, 'OWS', 'ignored')", (author,))
+        await conn.commit()
+    fake.add(product("B0FAKE0001", "Overworld", "1", author="Will Wight", release="2027-03-23",
+                     series_asin="OWS", series_title="Overworld", publisher="Hidden Gnome Publishing"))
+    result = await refresh_standalones(settings=cfg, transport=router(fake, covers=False),
+                                       provider_kwargs=NO_LIMIT, today=TODAY)
+    assert result.moved_to_series == 0
+    assert (await rows(cfg.db_path, "SELECT tracking_mode FROM series WHERE id = 'ign'")) == [{"tracking_mode": "ignored"}]
+
+
+async def test_hardcover_dramatized_audio_edition_prefers_the_regular_one(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path, HARDCOVER_API_KEY="hc-key")
+    hc = {"id": 9, "title": "Overworld", "contributions": [{"author": {"name": "Will Wight"}, "contribution": None}],
+          "editions": [{"id": 2, "asin": "B0DRAMA001", "edition_format": "Audible"}]}
+    resp = await _post(cfg, lookup_router(with_search(lifesteal()), hc, (404, "")), "https://hardcover.app/books/overworld")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["asin"] == "B0FAKE0001"

@@ -152,11 +152,12 @@ async def resolve_link(
             await hardcover.aclose()
         if book is None:
             raise LookupError("Hardcover has no book at that link.")
-        if book.asin:
-            found = await audible.get_product(book.asin)
-            if found is not None:
-                return found
-        return await find_on_audible(audible, book.title, book.authors)
+        found = await audible.get_product(book.asin) if book.asin else None
+        if found is not None and found.edition_type == "standard" and part_info(found.title) == (None, None):
+            return found
+        # No audio edition on Hardcover, or its newest one is a dramatized/split release: look for
+        # the regular edition, keeping Hardcover's own pick if Audible has nothing better.
+        return await find_on_audible(audible, book.title, book.authors) or found
     goodreads = GoodreadsProvider(transport=transport)
     try:
         page = await goodreads.get_book(link.value)
@@ -226,6 +227,21 @@ async def watch_book(conn: aiosqlite.Connection, book: ProviderBook, today: date
                        owned=row["ownership_status"] in ("owned", "owned_via_omnibus"))
 
 
+async def _series_ignored(conn: aiosqlite.Connection, book: ProviderBook) -> bool:
+    """Is the series Audible now puts this book in one the family chose to ignore? Then the nightly
+    refresh leaves the book where it is rather than turning the series back on (a pasted link,
+    being an explicit request, does turn it back on)."""
+    ref = book.primary_series
+    assert ref is not None
+    row = await _one(
+        conn,
+        "SELECT 1 FROM series WHERE tracking_mode = 'ignored' AND (audible_series_asin = ? OR "
+        "(normalized_title = ? AND author_id IN (SELECT id FROM authors WHERE normalized_name = ?)))",
+        (ref.provider_series_id, normalize_text(ref.name), normalize_text(book.authors[0])),
+    )
+    return row is not None
+
+
 @dataclass
 class RefreshResult:
     checked: int = 0
@@ -268,7 +284,8 @@ async def refresh_standalones(
                     if row is None:
                         continue
                     result.checked += 1
-                    if book.primary_series is not None and book.primary_series.name and book.authors:
+                    if book.primary_series is not None and book.primary_series.name and book.authors \
+                            and not await _series_ignored(conn, book):
                         series_id, _, _ = await _place_in_series(conn, book, ctx)
                         result.moved_to_series += 1
                         result.new_series_ids.append(series_id)
