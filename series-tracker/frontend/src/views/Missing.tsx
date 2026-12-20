@@ -151,9 +151,9 @@ export function MissingView() {
             <div className="mb-2 flex items-baseline gap-2">
               <button
                 className="truncate text-left font-medium text-stone-100 hover:text-amber-400"
-                onClick={() => g.seriesId && app.openSeries(g.seriesId)}
+                onClick={() => (g.seriesId ? app.openSeries(g.seriesId) : app.openAuthor(g.books[0].author_id))}
               >
-                {g.series || "No series"}
+                {g.series || "Not in a series"}
               </button>
               <button className="truncate text-sm text-stone-500 hover:text-stone-300 hover:underline" onClick={() => app.openAuthor(g.books[0].author_id)}>
                 {g.author}

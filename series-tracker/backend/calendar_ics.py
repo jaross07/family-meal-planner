@@ -57,6 +57,8 @@ async def build_calendar(conn: aiosqlite.Connection, today: date) -> str:
         label = row["title"]
         if row["series_title"]:
             label += f" ({row['series_title']}{' #' + row['sequence'] if row['sequence'] else ''})"
+        elif row["author_name"]:
+            label += f" by {row['author_name']}"  # a followed author's book outside any series
         lines += [
             "BEGIN:VEVENT",
             f"UID:{row['id']}@series-tracker",

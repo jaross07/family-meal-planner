@@ -9,7 +9,9 @@ from backend.db import open_db
 from backend.discovery import add_watch_author, discover_new_series
 from backend.matcher import FUZZY_CROSS_SERIES, strict_title_ratio
 from tests.test_session3 import NO_LIMIT, TODAY, FakeAudible, product, rows, router, seed, settings
-from tests.test_session4 import Upstream, make_client, make_settings
+from tests.test_session4 import SECRET, Upstream, make_client, make_settings
+
+WRITE = {"X-Api-Write-Secret": SECRET}
 
 WIGHT = dict(author="Will Wight", publisher="Hidden Gnome Publishing")
 
@@ -109,19 +111,33 @@ async def test_followed_author_books_outside_a_series(tmp_path: Path) -> None:
     assert await rows(cfg.db_path, "SELECT * FROM books WHERE asin = 'OLD1'") == []  # back catalogue
     notes = await rows(cfg.db_path, "SELECT * FROM notifications_log")
     assert [(n["event_type"], n["delivery_status"]) for n in notes] == [("new_announcement", "queued")]
-    assert "OW1" not in {r["asin"] for r in await rows(cfg.db_path, "SELECT asin FROM v_missing_books")}
+    # Wanted like a series book: on Upcoming and the calendar.
+    wanted = {r["asin"]: r for r in await rows(cfg.db_path, "SELECT * FROM v_missing_books")}
+    assert wanted["OW1"]["release_status"] == "upcoming" and wanted["OW1"]["series_title"] is None
 
     again = await discover_new_series(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY)
     assert again.standalone_added == 0 and again.alerts == 0
 
+    followed_id = (await rows(cfg.db_path, "SELECT id FROM authors WHERE name = 'Will Wight'"))[0]["id"]
     _, client = await make_client(cfg, Upstream())
     async with client:
         releases = (await client.get("/api/authors/releases")).json()
         followed = (await client.get("/api/authors/followed")).json()
         stats = (await client.get("/api/dashboard/stats")).json()
+        upcoming = (await client.get("/api/books/upcoming")).json()
+        ics = (await client.get("/calendar/cal-token-abc.ics")).text
+        await client.put("/api/authors/bulk", json={"ids": [followed_id], "changes": {"watch_new_series": False}},
+                         headers=WRITE)
+        after_unfollow = (await client.get("/api/books/upcoming")).json()
     assert [b["title"] for b in releases] == ["Overworld"] and releases[0]["series_title"] is None
     assert [a["name"] for a in followed] == ["Will Wight"] and followed[0]["owned_count"] == 1
     assert stats["authors_followed"] == 1
+    assert "Overworld" in [b["title"] for b in upcoming]
+    assert "SUMMARY:Overworld by Will Wight" in ics.replace("\r\n ", "")
+    assert "Overworld" not in [b["title"] for b in after_unfollow]  # unfollowed: no longer wanted
+    async with open_db(cfg.db_path) as conn:
+        await add_watch_author(conn, "Will Wight")
+        await conn.commit()
 
     # Audible later puts it in a series: the same row moves into the new series, no second alert.
     fake.search_results = lambda params: [

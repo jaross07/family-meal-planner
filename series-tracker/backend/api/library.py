@@ -625,8 +625,7 @@ async def get_author(author_id: str, conn: aiosqlite.Connection = Depends(get_co
         conn,
         f"""
         SELECT {BOOK_COLUMNS}, a.name AS author_name, s.title AS series_title,
-               -- a book outside any series is wanted until owned (Missing only lists series books)
-               CASE WHEN b.series_id IS NULL THEN 1 ELSE b.id IN (SELECT id FROM v_missing_books) END AS wanted
+               b.id IN (SELECT id FROM v_missing_books) AS wanted
         FROM books b JOIN authors a ON a.id = b.author_id
         LEFT JOIN series s ON s.id = b.series_id
         WHERE b.author_id = ? AND b.ownership_status <> 'ignored'
