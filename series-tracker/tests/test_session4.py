@@ -39,7 +39,7 @@ def make_settings(tmp_path: Path, **extra: Any) -> Settings:
         _env_file=None, SQLITE_DB_PATH=str(tmp_path / "data" / "tracker.db"), AUDIBLE_REGIONS="us",
         HARDCOVER_API_KEY="", GOOGLE_BOOKS_API_KEY="", SETTINGS_ENCRYPTION_KEY=Fernet.generate_key().decode(),
         API_WRITE_SECRET=SECRET, CALENDAR_TOKEN="cal-token-abc", ABS_URL="https://abs.example",
-        ABS_API_TOKEN="admin-token", ABS_LIBRARY_ID="lib", WEBHOOK_URL="", QUIET_HOURS="", TZ="America/Los_Angeles",
+        ABS_API_TOKEN="admin-token", ABS_LIBRARY_ID="lib", WEBHOOK_URL="", LOGIN_REQUIRED=False, QUIET_HOURS="", TZ="America/Los_Angeles",
     )
     values.update(extra)
     return Settings(**values)

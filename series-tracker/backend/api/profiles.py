@@ -18,9 +18,12 @@ from backend.auth import Actor, require_actor
 from backend.config import Settings
 from backend.crypto import SettingsCryptoError, decrypt_secret
 from backend.db import get_write_lock
+from backend.login import require_admin
 from backend.settings_store import save_setting
 
 router = APIRouter()
+# Settings and Hygiene: Audiobookshelf root/admin accounts only (Justin, December 20, 2026).
+ADMIN_ONLY = Depends(require_admin)
 
 
 async def abs_me(cfg: Settings, token: str, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
@@ -60,7 +63,7 @@ async def list_profiles(conn: aiosqlite.Connection = Depends(get_conn)) -> list[
     )
 
 
-@router.post("/api/profiles", status_code=status.HTTP_201_CREATED)
+@router.post("/api/profiles", status_code=status.HTTP_201_CREATED, dependencies=[ADMIN_ONLY])
 async def create_profile(
     body: ProfileIn, request: Request, actor: Actor = Depends(require_actor),
     conn: aiosqlite.Connection = Depends(get_conn),
@@ -90,7 +93,7 @@ async def create_profile(
             "abs_username": me.get("username")}
 
 
-@router.delete("/api/profiles/{profile_id}")
+@router.delete("/api/profiles/{profile_id}", dependencies=[ADMIN_ONLY])
 async def delete_profile(
     profile_id: str, actor: Actor = Depends(require_actor), conn: aiosqlite.Connection = Depends(get_conn)
 ) -> dict[str, Any]:
@@ -105,7 +108,7 @@ async def delete_profile(
     return {"id": profile_id, "deleted": True}
 
 
-@router.post("/api/profiles/{profile_id}/test")
+@router.post("/api/profiles/{profile_id}/test", dependencies=[ADMIN_ONLY])
 async def test_profile(
     profile_id: str, request: Request, actor: Actor = Depends(require_actor),
     conn: aiosqlite.Connection = Depends(get_conn),

@@ -1,4 +1,9 @@
-"""Who is making a change: Cloudflare Access JWT (people) or the M2M write secret (scripts).
+"""Who is making a change: the signed-in Audiobookshelf user, a Cloudflare Access JWT (people, when
+sign-in is turned off) or the M2M write secret (scripts).
+
+With ``LOGIN_REQUIRED`` on (the default since Phase 1.5) a person is the ABS user signed in through
+backend/login.py, and the audit actor is their ABS username. The Access JWT below is only used
+when sign-in is turned off.
 
 Reads are protected at the edge by the Zero Trust "Family access" policy. Mutations are also
 checked here (PLAN_V3 Section 3):
@@ -110,6 +115,13 @@ async def require_actor(request: Request) -> Actor:
     secret = request.headers.get(WRITE_SECRET_HEADER)
     if secret and cfg.API_WRITE_SECRET and hmac.compare_digest(secret.encode(), cfg.API_WRITE_SECRET.encode()):
         return Actor("m2m", "m2m")
+    # Signed in with an Audiobookshelf account (backend/login.py): the middleware already checked
+    # the session, and with sign-in on nothing else gets this far.
+    user = getattr(request.state, "user", None)
+    if user is not None:
+        return Actor(user.username, "person")
+    if cfg.LOGIN_REQUIRED:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "sign_in_required")
     token = request.headers.get(CF_JWT_HEADER)
     if token and cfg.CF_ACCESS_AUD and cfg.CF_ACCESS_TEAM_DOMAIN:
         try:

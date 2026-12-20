@@ -125,8 +125,12 @@ nightly snapshots in `backups/`, cached covers). The container runs as ubuntu (u
    - Tunnel `oci-family-planner` → Public hostname `books.nobleshrew.com` →
      `http://series-tracker:8790`.
    - Access application "series tracker" on `books.nobleshrew.com` with the reusable
-     "Family access" policy. Writes are checked again in the app against its audience tag
-     (`CF_ACCESS_AUD`).
+     "Family access" policy. Inside it the tracker has its own sign-in page (Phase 1.5): people
+     sign in with their Audiobookshelf username and password, checked against `ABS_URL`. Any ABS
+     `root`, `admin` or `user` account may sign in (`LOGIN_ALLOWED_TYPES`; guests can't); set
+     `LOGIN_ALLOWED_USERS` in `.env` to a comma list of ABS usernames to narrow it. Hygiene and
+     Settings are for ABS root/admin accounts only. `LOGIN_REQUIRED=false` goes back to Access
+     only, with writes checked against the Access audience tag (`CF_ACCESS_AUD`).
    - Access application "series tracker calendar" on `books.nobleshrew.com/calendar/` with the
      reusable "Bypass" policy, because calendar apps can't sign in. The feed URL carries
      `CALENDAR_TOKEN`; anything else under `/calendar/` is a 404.

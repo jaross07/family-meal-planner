@@ -1,6 +1,16 @@
-/** Thin client for the Session 4 API. Same origin: behind Cloudflare Access the browser's
- * Access cookie makes the edge add the JWT that write routes check; in local dev the Vite proxy
- * adds the write secret. Nothing secret is stored in the browser. */
+/** Thin client for the Session 4 API. Same origin: the tracker's sign-in cookie (HttpOnly, set by
+ * /api/auth/login after Audiobookshelf accepts the password) rides on every request; in local dev
+ * the Vite proxy adds the write secret instead. Nothing secret is readable by the page. */
+
+/** Fired when the server says the sign-in is gone; the AuthGate shows the sign-in page. */
+export const SIGNED_OUT_EVENT = "tracker:signed-out";
+
+export interface Me {
+  login_required: boolean;
+  username: string | null;
+  is_admin: boolean;
+  profile_id: string | null;
+}
 
 export class ApiError extends Error {
   constructor(
@@ -29,7 +39,7 @@ function describe(status: number, detail: unknown): string {
     // FastAPI validation errors
     return detail.map((d) => (d && typeof d === "object" && "msg" in d ? String(d.msg) : String(d))).join("; ");
   }
-  if (status === 401 || status === 403) return "Not signed in for changes. Reload the page to sign in again.";
+  if (status === 401 || status === 403) return "Not signed in. Reload the page to sign in again.";
   if (status === 503) return "Write access is not configured on the server.";
   return `Request failed (${status})`;
 }
@@ -64,6 +74,10 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
   }
   if (!resp.ok) {
     const detail = data && typeof data === "object" && "detail" in data ? (data as { detail: unknown }).detail : null;
+    if (resp.status === 401 && detail === "sign_in_required") {
+      if (!path.startsWith("/api/auth/")) window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+      throw new ApiError(401, "Please sign in again.");
+    }
     throw new ApiError(resp.status, describe(resp.status, detail));
   }
   return data as T;
@@ -93,6 +107,17 @@ export async function getAll<T>(path: string, query: Query = {}, max = 5000): Pr
 export type Ownership = "owned" | "owned_via_omnibus" | "pending_ingest" | "missing" | "ignored";
 export type ReleaseStatus = "released" | "upcoming" | "tba";
 export type Confidence = "exact" | "range" | "fuzzy" | "needs_review";
+
+/** A missing book waiting for a decision (GET /api/books/needs-review). */
+export interface ReviewBook {
+  id: string;
+  title: string;
+  sequence: string | null;
+  series_id: string | null;
+  series_title: string | null;
+  author_id: string;
+  author_name: string;
+}
 export type TrackingMode = "full_series" | "future_only" | "ignored";
 export type EditionPref = "standard" | "dramatized" | "both";
 

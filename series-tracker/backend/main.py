@@ -14,6 +14,7 @@ import httpx
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from backend import login
 from backend.api import library, profiles, system
 from backend.auth import JWKSCache
 from backend.config import PROJECT_DIR, Settings, get_settings
@@ -59,9 +60,12 @@ def create_app(
     app.state.transport = transport
     app.state.background = set()  # one-off tasks started by API calls (kept referenced until done)
     app.state.jwks = JWKSCache(transport)
+    app.state.failed_logins = login.FailedLogins()
     app.state.runner = JobRunner(cfg)
     app.state.scheduler = None
     app.state.scheduler_enabled = start_scheduler
+    app.middleware("http")(login.login_middleware)
+    app.include_router(login.router)
     app.include_router(system.router)
     app.include_router(profiles.router)
     app.include_router(library.router)

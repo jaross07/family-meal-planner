@@ -22,6 +22,7 @@ from backend.calendar_ics import build_calendar
 from backend.config import Settings
 from backend.db import get_write_lock
 from backend.jobs import JOBS, backup_status
+from backend.login import require_admin
 from backend.vm_backup_status import vm_backup_status
 from backend.settings_store import (
     SETTING_KEYS,
@@ -32,6 +33,8 @@ from backend.settings_store import (
 )
 
 router = APIRouter()
+# Settings and Hygiene: Audiobookshelf root/admin accounts only (Justin, December 20, 2026).
+ADMIN_ONLY = Depends(require_admin)
 
 TRIGGERABLE = tuple(name for name in JOBS if name != "flush") + ("flush",)
 
@@ -136,12 +139,12 @@ async def _test_setting(request: Request, cfg: Settings, key: str, value: str) -
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{key} test failed: {detail}") from exc
 
 
-@router.get("/api/settings")
+@router.get("/api/settings", dependencies=[ADMIN_ONLY])
 async def get_settings_meta(request: Request, conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
     return await settings_metadata(conn, base_settings(request))
 
 
-@router.put("/api/settings/{key}")
+@router.put("/api/settings/{key}", dependencies=[ADMIN_ONLY])
 async def put_setting(
     key: str,
     body: SettingIn,
@@ -172,7 +175,7 @@ async def put_setting(
     return {"key": key, "saved": True, "verified": body.test}
 
 
-@router.delete("/api/settings/{key}")
+@router.delete("/api/settings/{key}", dependencies=[ADMIN_ONLY])
 async def delete_setting(
     key: str,
     request: Request,
@@ -215,7 +218,7 @@ async def abs_scan(request: Request, actor: Actor = Depends(require_actor)) -> d
     return _start(request, "abs_sync")
 
 
-@router.post("/api/sync/trigger", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/api/sync/trigger", status_code=status.HTTP_202_ACCEPTED, dependencies=[ADMIN_ONLY])
 async def sync_trigger(body: TriggerIn, request: Request, actor: Actor = Depends(require_actor)) -> dict[str, Any]:
     return _start(request, body.job)
 
@@ -223,7 +226,7 @@ async def sync_trigger(body: TriggerIn, request: Request, actor: Actor = Depends
 # -- notifications ------------------------------------------------------------------------------
 
 
-@router.get("/api/notifications")
+@router.get("/api/notifications", dependencies=[ADMIN_ONLY])
 async def notifications(
     status_filter: Literal["queued", "sent", "failed", "suppressed"] | None = Query(None, alias="status"),
     limit: int = 50,
@@ -247,7 +250,7 @@ async def notifications(
     return rows
 
 
-@router.post("/api/notifications/{notification_id}/retry")
+@router.post("/api/notifications/{notification_id}/retry", dependencies=[ADMIN_ONLY])
 async def notification_retry(
     notification_id: str, actor: Actor = Depends(require_actor), conn: aiosqlite.Connection = Depends(get_conn)
 ) -> dict[str, Any]:
@@ -259,7 +262,7 @@ async def notification_retry(
 # -- audit, hygiene, export ---------------------------------------------------------------------
 
 
-@router.get("/api/audit")
+@router.get("/api/audit", dependencies=[ADMIN_ONLY])
 async def audit_log(
     entity_type: str | None = None,
     entity_id: str | None = None,
@@ -290,7 +293,7 @@ DISMISSED_SQL = """
 """
 
 
-@router.get("/api/hygiene")
+@router.get("/api/hygiene", dependencies=[ADMIN_ONLY])
 async def hygiene(request: Request, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     rows = await fetch_all(
         conn,
@@ -304,7 +307,7 @@ async def hygiene(request: Request, conn: aiosqlite.Connection = Depends(get_con
     return {"counts": {k: len(v) for k, v in groups.items()}, "issues": groups}
 
 
-@router.post("/api/hygiene/{abs_item_id}/dismiss")
+@router.post("/api/hygiene/{abs_item_id}/dismiss", dependencies=[ADMIN_ONLY])
 async def hygiene_dismiss(
     abs_item_id: str, actor: Actor = Depends(require_actor), conn: aiosqlite.Connection = Depends(get_conn)
 ) -> dict[str, Any]:
@@ -316,7 +319,7 @@ async def hygiene_dismiss(
     return {"abs_item_id": abs_item_id, "dismissed": True}
 
 
-@router.get("/api/export/overrides")
+@router.get("/api/export/overrides", dependencies=[ADMIN_ONLY])
 async def export_overrides(conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     """Everything a person chose, for safekeeping or re-import (no secrets)."""
     series = await fetch_all(

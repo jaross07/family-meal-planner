@@ -144,8 +144,8 @@ async def job_release_check(cfg: Settings, today: date | None = None) -> dict[st
             if await queue_event(
                 conn, "released_today",
                 {"book_id": row["id"], "title": row["title"], "series": row["series_title"],
-                 "sequence": row["sequence"], "release_date": row["release_date"], "author": row["author_name"]},
-                book_id=row["id"], series_id=row["series_id"], release_date=row["release_date"],
+                 "sequence": row["wanted_sequence"], "release_date": row["release_date"], "author": row["author_name"]},
+                book_id=row["id"], series_id=row["wanted_series_id"], release_date=row["release_date"],
             ):
                 queued += 1
         await conn.commit()

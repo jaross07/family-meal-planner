@@ -35,7 +35,7 @@ def _fold(line: str) -> str:
 async def build_calendar(conn: aiosqlite.Connection, today: date) -> str:
     cursor = await conn.execute(
         """
-        SELECT id, title, series_title, sequence, author_name, release_date, release_status
+        SELECT id, title, series_title, wanted_sequence AS sequence, author_name, release_date, release_status
         FROM v_missing_books
         WHERE release_status IN ('upcoming', 'released') AND release_date IS NOT NULL AND release_date >= ?
         ORDER BY release_date
