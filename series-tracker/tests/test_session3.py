@@ -655,8 +655,10 @@ async def test_book_series_triggers_follow_primary(tmp_path: Path) -> None:
         await conn.execute("UPDATE books SET series_id = 's2', sequence = '3', sequence_num = 3.0 WHERE id = ?",
                            (ids["Book"],))
         await conn.commit()
-    members = await rows(cfg.db_path, "SELECT series_id, sequence_num, is_primary FROM book_series")
-    assert members == [{"series_id": "s2", "sequence_num": 3.0, "is_primary": 1}]
+    members = await rows(cfg.db_path, "SELECT series_id, sequence_num, is_primary FROM book_series ORDER BY is_primary")
+    # Migration 009: the old main series stays as a secondary link, at its old position.
+    assert members == [{"series_id": ids["series"], "sequence_num": 1.0, "is_primary": 0},
+                       {"series_id": "s2", "sequence_num": 3.0, "is_primary": 1}]
 
 
 def test_title_helpers_for_real_library_misses() -> None:

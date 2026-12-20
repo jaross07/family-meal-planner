@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from backend.config import Settings, get_settings
 from backend.crypto import SettingsCryptoError, decrypt_secret
 from backend.db import get_write_lock, init_db, open_db
 from backend.edition_coverage import refresh_edition_coverage
+from backend.matcher import rebuild_search_index
 from backend.normalize import normalize_text, parse_sequence
 
 logger = logging.getLogger(__name__)
@@ -454,6 +456,11 @@ async def sync_abs_library(
                 items_by_id = {item["abs_item_id"]: item for item in extracted_items}
 
                 async with get_write_lock():
+                    # The author each item had at the last sync, to spot an author corrected in ABS.
+                    cursor = await conn.execute("SELECT abs_item_id, author_name FROM owned_items")
+                    prev_author_by_item = {r["abs_item_id"]: r["author_name"] for r in await cursor.fetchall()}
+                    await cursor.close()
+
                     # 1. Bulk upsert owned_items and remove items deleted from ABS.
                     await conn.executemany(
                         """
@@ -532,12 +539,14 @@ async def sync_abs_library(
 
                     author_by_abs: dict[str, str] = {}
                     author_by_norm: dict[str, tuple[str, str | None]] = {}
+                    author_norm_by_id: dict[str, set[str]] = {}
                     author_aliases: list[tuple[str, str | None, set[str]]] = []
                     for row in author_rows:
                         if row["abs_author_id"]:
                             author_by_abs[row["abs_author_id"]] = row["id"]
                         author_by_norm[row["normalized_name"]] = (row["id"], row["abs_author_id"])
                         aliases = _parse_aliases(row["aliases_json"])
+                        author_norm_by_id[row["id"]] = {row["normalized_name"], *aliases}
                         if aliases:
                             author_aliases.append((row["id"], row["abs_author_id"], aliases))
 
@@ -579,6 +588,7 @@ async def sync_abs_library(
                         if abs_author_id:
                             author_by_abs[abs_author_id] = new_id
                         author_by_norm[norm] = (new_id, abs_author_id)
+                        author_norm_by_id[new_id] = {norm}
                         authors_upserted += 1
                         return new_id
 
@@ -591,6 +601,7 @@ async def sync_abs_library(
 
                     series_by_abs: dict[str, tuple[str, str]] = {}
                     series_by_key: dict[tuple[str, str], tuple[str, str | None, int]] = {}
+                    series_info: dict[str, dict[str, Any]] = {}  # id -> author_id, norm, locked
                     series_aliases: list[tuple[str, str, str | None, int, set[str]]] = []
                     for row in series_rows:
                         if row["abs_series_id"]:
@@ -600,6 +611,8 @@ async def sync_abs_library(
                             row["abs_series_id"],
                             int(row["mapping_locked"]),
                         )
+                        series_info[row["id"]] = {"author_id": row["author_id"], "norm": row["normalized_title"],
+                                                  "locked": int(row["mapping_locked"])}
                         aliases = _parse_aliases(row["aliases_json"])
                         if aliases:
                             series_aliases.append(
@@ -649,8 +662,40 @@ async def sync_abs_library(
                         if abs_series_id:
                             series_by_abs[abs_series_id] = (new_id, author_id)
                         series_by_key[key] = (new_id, abs_series_id, 0)
+                        series_info[new_id] = {"author_id": author_id, "norm": norm_title, "locked": 0}
                         series_upserted += 1
                         return new_id
+
+                    # Authors that lost books or series to an author corrected in ABS: old -> new.
+                    moved_authors: dict[str, str] = {}
+
+                    async def move_series_author(series_id: str, new_author_id: str) -> None:
+                        """Re-file a series (and its books still under the old author) under the
+                        author ABS now gives it, unless the mapping is locked or the new author
+                        already has a series with the same name."""
+                        info = series_info[series_id]
+                        old_author_id = info["author_id"]
+                        if old_author_id == new_author_id or info["locked"]:
+                            return
+                        if (new_author_id, info["norm"]) in series_by_key:
+                            logger.warning("series %s not moved to author %s: that author already has a "
+                                           "series with the same name", series_id, new_author_id)
+                            return
+                        await conn.execute(
+                            "UPDATE series SET author_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                            (new_author_id, series_id),
+                        )
+                        await conn.execute(
+                            "UPDATE books SET author_id = ? WHERE series_id = ? AND author_id = ?",
+                            (new_author_id, series_id, old_author_id),
+                        )
+                        key = series_by_key.pop((old_author_id, info["norm"]))
+                        series_by_key[(new_author_id, info["norm"])] = key
+                        for abs_id, (sid, _aid) in list(series_by_abs.items()):
+                            if sid == series_id:
+                                series_by_abs[abs_id] = (sid, new_author_id)
+                        info["author_id"] = new_author_id
+                        moved_authors[old_author_id] = new_author_id
 
                     # Track series assignments discovered via /series endpoint.
                     item_series_map: dict[str, tuple[str, str | None, str | None]] = {}
@@ -664,6 +709,19 @@ async def sync_abs_library(
 
                         primary_author_name = "Unknown Author"
                         primary_abs_author_id: str | None = None
+                        # Every first author in the series, so a series with books by several
+                        # authors is not moved back and forth between them.
+                        ser_author_norms: set[str] = set()
+                        for b in ser_books:
+                            b_meta = (b.get("media") or {}).get("metadata") or {}
+                            b_item = items_by_id.get(str(b.get("id") or ""))
+                            b_authors = b_meta.get("authors")
+                            if b_item is not None:
+                                ser_author_norms.add(normalize_text(b_item["author_name"]))
+                            elif isinstance(b_authors, list) and b_authors and isinstance(b_authors[0], dict):
+                                ser_author_norms.add(normalize_text(b_authors[0].get("name") or ""))
+                            elif b_meta.get("authorName"):
+                                ser_author_norms.add(normalize_text(str(b_meta["authorName"]).split(",")[0]))
                         for b in ser_books:
                             b_id = str(b.get("id") or "")
                             b_meta = (b.get("media") or {}).get("metadata") or {}
@@ -694,6 +752,13 @@ async def sync_abs_library(
                         local_series_id = await resolve_or_upsert_series(
                             ser_title, ser_author_id, abs_series_id
                         )
+                        # An author corrected in ABS (e.g. two spellings merged): follow it, unless the
+                        # series' current author still has a book in it.
+                        current_author = series_info[local_series_id]["author_id"]
+                        if current_author != ser_author_id and not (
+                            author_norm_by_id.get(current_author, set()) & ser_author_norms
+                        ):
+                            await move_series_author(local_series_id, ser_author_id)
 
                         for b in ser_books:
                             b_id = str(b.get("id") or "")
@@ -717,7 +782,7 @@ async def sync_abs_library(
                     cursor = await conn.execute(
                         """
                         SELECT id, series_id, author_id, normalized_title, sequence_num, manual_sequence,
-                               asin, isbn, abs_item_id, ownership_status
+                               asin, isbn, abs_item_id, ownership_status, source_provider
                         FROM books
                         """
                     )
@@ -758,6 +823,14 @@ async def sync_abs_library(
                         seq_raw = it["sequence"]
                         if abs_item_id in item_series_map:
                             series_id, ser_author_id, map_seq = item_series_map[abs_item_id]
+                            # The item's own first series is its main one, whatever order ABS lists
+                            # its series in.
+                            if it["series_name"]:
+                                want = normalize_text(it["series_name"])
+                                for member_id, member_seq in item_memberships.get(abs_item_id, []):
+                                    if series_info[member_id]["norm"] == want:
+                                        series_id, map_seq = member_id, member_seq
+                                        break
                             if map_seq is not None:
                                 seq_raw = map_seq
                             # Keep book's author_id aligned with item's author, while series uses ser_author_id.
@@ -778,6 +851,43 @@ async def sync_abs_library(
                         if matched_row is None and series_id is None:
                             matched_row = book_by_standalone_key.get((author_id, norm_title))
 
+                        if matched_row is not None and matched_row["abs_item_id"] == abs_item_id:
+                            row_id = matched_row["id"]
+                            from_abs = matched_row["source_provider"] == "abs"
+                            # Author corrected in ABS: books that came from ABS always follow it;
+                            # a provider's book only when the item's ABS author changed since the
+                            # last sync (a co-author listed first is not a correction).
+                            prev_author = prev_author_by_item.get(abs_item_id)
+                            if matched_row["author_id"] != author_id and (
+                                from_abs or (prev_author is not None and prev_author != it["author_name"])
+                            ):
+                                await conn.execute("UPDATE books SET author_id = ? WHERE id = ?", (author_id, row_id))
+                                moved_authors[matched_row["author_id"]] = author_id
+                            # Main series changed in ABS: a series-less book takes its series; an ABS
+                            # book moves when ABS no longer lists it in its old main series (the old
+                            # link is kept as a secondary one by the migration 009 trigger, and the
+                            # 3b rebuild below drops it if ABS no longer has it there).
+                            current_ids = {m for m, _ in item_memberships.get(abs_item_id, [])}
+                            if series_id is not None:
+                                current_ids.add(series_id)
+                            old_series = matched_row["series_id"]
+                            if series_id != old_series and (
+                                (old_series is None and series_id is not None)
+                                or (from_abs and old_series not in current_ids)
+                            ):
+                                try:
+                                    await conn.execute(
+                                        """
+                                        UPDATE books SET series_id = ?, sequence = ?, sequence_num = ?,
+                                            manual_sequence = NULL, is_omnibus = ?, omnibus_start = ?, omnibus_end = ?
+                                        WHERE id = ?
+                                        """,
+                                        (series_id, seq_raw, seq_num, 1 if is_omnibus else 0, omni_start, omni_end,
+                                         row_id),
+                                    )
+                                except sqlite3.IntegrityError:
+                                    logger.warning("book %s not moved to series %s: that position is taken",
+                                                   row_id, series_id)
                         if matched_row is not None:
                             prev_status = matched_row["ownership_status"]
                             new_status = (
@@ -869,6 +979,7 @@ async def sync_abs_library(
                                 "isbn": it["isbn"],
                                 "abs_item_id": abs_item_id,
                                 "ownership_status": "owned",
+                                "source_provider": "abs",
                             }
                             book_by_abs[abs_item_id] = stub  # type: ignore[assignment]
                             if book_asin:
@@ -903,6 +1014,31 @@ async def sync_abs_library(
                                 """,
                                 (book_row["id"], member_series_id, member_seq, parse_sequence(member_seq)[0]),
                             )
+
+                    # 3c. Authors left empty by an ABS author correction: carry "follow" over to the
+                    # new author and remove the old one (an ignored author is kept, as a decision).
+                    for old_author_id, new_author_id in moved_authors.items():
+                        cursor = await conn.execute(
+                            """
+                            SELECT watch_new_series, ignored,
+                                   EXISTS (SELECT 1 FROM books WHERE author_id = a.id)
+                                   OR EXISTS (SELECT 1 FROM series WHERE author_id = a.id) AS in_use
+                            FROM authors a WHERE id = ?
+                            """,
+                            (old_author_id,),
+                        )
+                        old = await cursor.fetchone()
+                        await cursor.close()
+                        if old is None or old["in_use"] or old["ignored"]:
+                            continue
+                        if old["watch_new_series"]:
+                            await conn.execute(
+                                "UPDATE authors SET watch_new_series = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                (new_author_id,),
+                            )
+                        await conn.execute("DELETE FROM authors WHERE id = ?", (old_author_id,))
+                    if moved_authors:
+                        await rebuild_search_index(conn)
 
                     # 4. Expire pending_ingest older than 24 hours back to missing.
                     cursor = await conn.execute(

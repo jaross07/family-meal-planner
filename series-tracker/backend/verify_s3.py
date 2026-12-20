@@ -63,13 +63,13 @@ async def report(db: Path) -> None:
                          "FROM series WHERE last_synced_at IS NOT NULL")
         print(f"\n== Series synced: {synced[0]['n']} (Audible id {synced[0]['a']}, Hardcover id {synced[0]['h']})")
         print("\n== Missing, released (all) ==")
-        for r in await q("SELECT author_name, series_title, sequence, title, all_series FROM v_missing_books "
+        for r in await q("SELECT author_name, series_title, wanted_sequence AS sequence, title, all_series FROM v_missing_books "
                          "WHERE release_status = 'released' ORDER BY author_name, series_title, effective_sequence"):
             also = f"  [also: {r['all_series']}]" if r["all_series"] and "|" in r["all_series"] else ""
             print(f"  {r['author_name']} / {r['series_title']} #{r['sequence']}: {r['title']}{also}")
         for bucket in ("upcoming", "tba"):
             print(f"\n== Missing, {bucket} ==")
-            for r in await q("SELECT release_date, author_name, series_title, sequence, title FROM v_missing_books "
+            for r in await q("SELECT release_date, author_name, series_title, wanted_sequence AS sequence, title FROM v_missing_books "
                              "WHERE release_status = ? ORDER BY release_date, author_name", (bucket,)):
                 when = r["release_date"] if bucket == "upcoming" else "TBA"
                 print(f"  {when} {r['author_name']} / {r['series_title']} #{r['sequence']}: {r['title']}")
