@@ -110,10 +110,9 @@ Nothing yet.
 
 ### To do
 
-- **Remove the leftover Chaptarr route and Access app.** Chaptarr was removed in PR 1, but
-  the tunnel still routes `chaptarr.nobleshrew.com` to `http://chaptarr:8789` and the
-  "chaptarr" Access application (with a Bypass on `/api*`) still exists. Delete both in
-  Cloudflare. (2026-12-20)
+- **Update cloudflared** when convenient (2026.11.1 → 2026.12.2 was available 2026-12-20).
+  `latest` isn't re-pulled by auto-deploy: `docker compose pull cloudflared && docker compose
+  up -d cloudflared`. All sites drop for a few seconds. (2026-12-20)
 
 ### Enhancements / ideas
 
