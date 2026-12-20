@@ -1,1 +1,57 @@
-# Frontend Web UI (Session 5: React + Vite + Tailwind + Lucide)
+# Series Tracker web UI (Session 5)
+
+React 19 + Vite + Tailwind 4 + Lucide, TypeScript. It talks only to the Session 4 API
+(`/api/*`) on the same origin. FastAPI serves the built files from `frontend/dist` at `/`
+(see `backend/main.py`), so a production build needs no separate server.
+
+## Views
+
+* **Missing**: wanted, released books grouped by series. Copy "Author - Title", Mark Acquiring
+  (hidden for 24 hours), Ignore, bulk select, Plus and Sale badges, "Deals only", and a
+  "Slipped N×" badge that opens the release-date history.
+* **Upcoming**: month calendar, "Coming up" pipeline, the no-date (TBA) panel and Add to Calendar.
+* **Up Next**: the selected profile's active series, with listen / get / waiting next.
+* **Series**: filters (tracking, has missing, unlinked upstream), bulk actions, and the
+  watchlist dialog (search Audible, watch a series or an author).
+* **Narrators**: search, follow toggle, and "From Followed Narrators".
+* **Hygiene**: ABS metadata issues grouped by kind, with Open in ABS and Dismiss.
+* **Series drawer**: books with their state, needs-review decisions, position locks; tracking
+  mode, edition preference (non-matching editions greyed), novellas, completed, mapping lock,
+  provider ids and aliases; a history tab from the audit log.
+* **Settings drawer**: write-only key rotation with Test & Save, Export Overrides JSON, profiles
+  (add a family member with their ABS token), notifications (mode, quiet hours, digest schedule,
+  queued/failed list with retry), and jobs & backups.
+* **Header**: search, Scan ABS, profile switcher, and the health bar (providers, the
+  tracker's own database backups, the VM backup, database, scheduler, running jobs).
+* **VM backup alert**: the VM's nightly backup and Sunday restore drill write status files
+  (docs/BACKUP.md, "Status files"). The API reads them from `VM_BACKUP_STATUS_DIR`
+  (default `/backup-status` when that folder exists, so mount
+  `/home/ubuntu/backups/status:/backup-status:ro`). Red or amber shows a banner on every page;
+  details are under Settings → Jobs & backups. This replaces phone alerts for backups. The
+  seedbox backup's `seedbox.json` and `seedbox-drill.json` (docs/SEEDBOX_BACKUP.md) in the same
+  folder are shown the same way once they exist; until then they're hidden.
+
+Ownership rule shown in the UI: owning the other edition counts as owning the book
+("Owned (other edition)"); a dramatization split into parts counts only when every part is
+owned, and the drawer says which parts are owned while the book is still wanted. The backend
+decides this (`backend/edition_coverage.py`); the UI reads `covered_by_edition`.
+
+## Auth
+
+Reads need nothing beyond Cloudflare Access at the edge. Writes need the Access JWT, which
+Cloudflare adds to every request from a signed-in browser, so the UI sends no credentials of
+its own and stores no secret. In local dev the Vite proxy adds `X-Api-Write-Secret` from
+`API_WRITE_SECRET` (environment or the repo's `.env`) on the server side.
+
+## Develop
+
+```bash
+cd series-tracker/frontend
+npm install
+# API on :8790 (from series-tracker/): uvicorn backend.main:app --port 8790 --workers 1
+npm run dev          # http://localhost:5173, proxies /api and /calendar to :8790
+npm test             # unit tests (vitest)
+npm run build        # type-check, then build to dist/ (served by FastAPI at /)
+```
+
+`TRACKER_API=http://host:port npm run dev` points the dev proxy at another API.

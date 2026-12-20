@@ -103,6 +103,10 @@ async def verify_access_jwt(token: str, cfg: Settings, cache: JWKSCache) -> str:
 async def require_actor(request: Request) -> Actor:
     """FastAPI dependency for every mutating route."""
     cfg: Settings = request.app.state.settings
+    # The Access JWT rides on the browser's cookie, so a page on another site could submit a form
+    # here with it. Browsers mark such requests; only the tracker's own pages may make changes.
+    if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "changes must come from the tracker's own pages")
     secret = request.headers.get(WRITE_SECRET_HEADER)
     if secret and cfg.API_WRITE_SECRET and hmac.compare_digest(secret.encode(), cfg.API_WRITE_SECRET.encode()):
         return Actor("m2m", "m2m")

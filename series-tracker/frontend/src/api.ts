@@ -1,0 +1,346 @@
+/** Thin client for the Session 4 API. Same origin: behind Cloudflare Access the browser's
+ * Access cookie makes the edge add the JWT that write routes check; in local dev the Vite proxy
+ * adds the write secret. Nothing secret is stored in the browser. */
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type Query = Record<string, string | number | boolean | null | undefined>;
+
+function withQuery(path: string, query?: Query): string {
+  if (!query) return path;
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) {
+    if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
+  }
+  const qs = params.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+function describe(status: number, detail: unknown): string {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    // FastAPI validation errors
+    return detail.map((d) => (d && typeof d === "object" && "msg" in d ? String(d.msg) : String(d))).join("; ");
+  }
+  if (status === 401 || status === 403) return "Not signed in for changes. Reload the page to sign in again.";
+  if (status === 503) return "Write access is not configured on the server.";
+  return `Request failed (${status})`;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
+  const init: RequestInit = { method, credentials: "same-origin", headers: { Accept: "application/json" } };
+  if (body !== undefined) {
+    init.body = JSON.stringify(body);
+    (init.headers as Record<string, string>)["Content-Type"] = "application/json";
+  }
+  let resp: Response;
+  try {
+    resp = await fetch(withQuery(path, query), init);
+  } catch {
+    // Also what an expired Cloudflare Access session looks like: the redirect to the login
+    // page is cross-origin, so fetch fails outright.
+    throw new ApiError(0, "Can't reach the series tracker, or your sign-in expired. Reload the page.");
+  }
+  // Cloudflare Access answers an expired session with a redirect to its login page.
+  if (resp.redirected && !resp.url.startsWith(window.location.origin)) {
+    throw new ApiError(401, "Your sign-in expired. Reload the page.");
+  }
+  const text = await resp.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (!resp.ok) throw new ApiError(resp.status, `Request failed (${resp.status})`);
+      throw new ApiError(resp.status, "Unexpected response from the server. Reload the page.");
+    }
+  }
+  if (!resp.ok) {
+    const detail = data && typeof data === "object" && "detail" in data ? (data as { detail: unknown }).detail : null;
+    throw new ApiError(resp.status, describe(resp.status, detail));
+  }
+  return data as T;
+}
+
+export const api = {
+  get: <T>(path: string, query?: Query) => request<T>("GET", path, undefined, query),
+  post: <T>(path: string, body?: unknown) => request<T>("POST", path, body ?? {}),
+  put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
+  del: <T>(path: string) => request<T>("DELETE", path),
+};
+
+/** Fetch every page of a list endpoint (the API caps a page at 200 rows). */
+export async function getAll<T>(path: string, query: Query = {}, max = 5000): Promise<T[]> {
+  const out: T[] = [];
+  const limit = 200;
+  for (let offset = 0; offset < max; offset += limit) {
+    const page = await api.get<T[]>(path, { ...query, limit, offset });
+    out.push(...page);
+    if (page.length < limit) break;
+  }
+  return out;
+}
+
+// -- types (mirror backend/api/*.py) -------------------------------------------------------------
+
+export type Ownership = "owned" | "owned_via_omnibus" | "pending_ingest" | "missing" | "ignored";
+export type ReleaseStatus = "released" | "upcoming" | "tba";
+export type Confidence = "exact" | "range" | "fuzzy" | "needs_review";
+export type TrackingMode = "full_series" | "future_only" | "ignored";
+export type EditionPref = "standard" | "dramatized" | "both";
+
+export interface Book {
+  id: string;
+  title: string;
+  sequence: string | null;
+  series_id: string | null;
+  author_id: string;
+  asin: string | null;
+  isbn: string | null;
+  edition_type: "standard" | "dramatized";
+  is_omnibus: number;
+  release_date: string | null;
+  release_status: ReleaseStatus;
+  ownership_status: Ownership;
+  match_confidence: Confidence;
+  narrator_mismatch: number;
+  audible_plus: number | null;
+  price_list: number | null;
+  price_sale: number | null;
+  price_currency: string | null;
+  has_cover: number;
+  slip_count: number;
+  narrators: string | null;
+  covered_by_edition?: number;
+  // list endpoints
+  series_title?: string | null;
+  author_name?: string;
+  all_series?: string | null;
+  // series detail
+  series_sequence?: string | null;
+  series_position?: number | null;
+  is_primary?: number;
+  wanted?: number;
+}
+
+export interface Series {
+  id: string;
+  title: string;
+  author_id: string;
+  author_name: string;
+  tracking_mode: TrackingMode;
+  include_novellas: number;
+  edition_preference: EditionPref;
+  provider_mode: string;
+  is_completed: number;
+  mapping_locked: number;
+  last_synced_at: string | null;
+  audible_series_asin: string | null;
+  hardcover_series_id: number | null;
+  owned_count: number;
+  missing_count: number;
+  upcoming_count: number;
+}
+
+export interface SeriesDetail extends Omit<Series, "owned_count" | "missing_count" | "upcoming_count"> {
+  aliases: string[];
+  books: Book[];
+  created_at?: string;
+}
+
+export interface Stats {
+  missing: number;
+  upcoming: number;
+  tba: number;
+  owned: number;
+  needs_review: number;
+  series_tracked: number;
+  authors: number;
+  narrators_followed: number;
+  acquiring: number;
+  notifications_failed: number;
+  last_runs: { job_type: string; status: string; started_at: string; finished_at: string | null }[];
+}
+
+export interface SearchHit {
+  entity_type: "author" | "series" | "book" | "narrator";
+  entity_id: string;
+  author_name: string | null;
+  series_title: string | null;
+  book_title: string | null;
+  narrator: string | null;
+  asin: string | null;
+}
+
+export interface ProviderHealth {
+  provider_name: string;
+  status: "healthy" | "degraded" | "broken";
+  http_status: number | null;
+  error_message: string | null;
+  last_checked_at: string | null;
+  last_healthy_at: string | null;
+}
+
+export interface BackupStatus {
+  status: "ok" | "red" | "unknown";
+  last_check: string | null;
+  last_result?: string;
+  age_days?: number;
+  error?: string | null;
+  newest_snapshot: string | null;
+  snapshot_age_days: number | null;
+}
+
+export type VmLevel = "unknown" | "green" | "amber" | "red";
+
+export interface VmJob {
+  kind: "backup" | "drill" | "seedbox" | "seedbox-drill";
+  present: boolean;
+  level: VmLevel;
+  status?: string | null;
+  message: string | null;
+  alerts: string[];
+  started_at?: string | null;
+  finished_at?: string | null;
+  last_success_at?: string | null;
+  stamp?: string | null;
+  host?: string | null;
+  local_bytes?: number | null;
+  offsite?: { status?: string; total_bytes?: number; warn_bytes?: number; max_bytes?: number; pruned_for_cap: string[] };
+  seedbox?: { databases?: number; media_files?: number; media_bytes?: number; bucket_bytes?: number };
+}
+
+export const VM_JOBS = [
+  ["backup", "Nightly backup"],
+  ["drill", "Sunday restore drill"],
+  ["seedbox", "Seedbox backup"],
+  ["seedbox-drill", "Seedbox restore drill"],
+] as const;
+
+/** Backup status files: the VM (docs/BACKUP.md) and, when set up, the seedbox (docs/SEEDBOX_BACKUP.md). */
+export interface VmBackup {
+  configured: boolean;
+  level: VmLevel;
+  backup: VmJob | null;
+  drill: VmJob | null;
+  /** The Whatbox seedbox backup; null when it isn't set up. */
+  seedbox?: VmJob | null;
+  "seedbox-drill"?: VmJob | null;
+  error?: string;
+}
+
+export interface AppHealth {
+  status: string;
+  database: { ok: boolean; busy: boolean; error: string | null };
+  scheduler: { running: boolean; enabled: boolean };
+  jobs: { running: string[]; last: Record<string, unknown> };
+}
+
+export interface Profile {
+  id: string;
+  display_name: string;
+  abs_user_id: string | null;
+  is_default: number;
+  active: number;
+  created_at: string;
+  has_stored_token: number;
+  last_verified_at: string | null;
+}
+
+export interface UpNextSeries {
+  series_id: string;
+  series_title: string;
+  author_name: string;
+  last_listened_at: number;
+  reached: number | null;
+  listening: { id: string; title: string; sequence: string | null; progress: number } | null;
+  next:
+    | {
+        id: string;
+        title: string;
+        sequence: string | null;
+        release_status: ReleaseStatus;
+        release_date: string | null;
+        ownership_status: Ownership;
+        action: "listen" | "get" | "wait";
+      }
+    | null;
+}
+
+export interface Narrator {
+  id: string;
+  name: string;
+  followed: number;
+  last_scanned_at: string | null;
+  owned_count: number;
+  book_count: number;
+}
+
+export interface HygieneRow {
+  abs_item_id: string;
+  title: string;
+  author_name: string | null;
+  issue: string;
+  abs_link: string | null;
+}
+
+export interface SettingMeta {
+  key: string;
+  description: string;
+  secret: boolean;
+  configured: boolean;
+  source: "db" | "env" | "none";
+  updated_at: string | null;
+  last_verified_at: string | null;
+  value?: string;
+}
+
+export interface NotificationRow {
+  id: string;
+  event_type: string;
+  delivery_status: "queued" | "sent" | "failed" | "suppressed";
+  attempts: number;
+  created_at: string;
+  sent_at: string | null;
+  next_attempt_at: string | null;
+  last_error: string | null;
+  title: string;
+  body: string;
+}
+
+export interface AuditRow {
+  id: number;
+  entity_type: string;
+  entity_id: string;
+  field: string;
+  old_value: string | null;
+  new_value: string | null;
+  actor: string;
+  changed_at: string;
+}
+
+export interface DateHistory {
+  book_id: string;
+  title: string;
+  release_date: string | null;
+  slip_count: number;
+  history: { old_date: string | null; new_date: string | null; source_provider: string | null; changed_at: string }[];
+}
+
+export interface UpstreamHit {
+  asin: string;
+  title: string;
+  subtitle: string | null;
+  authors: string[];
+  narrators: string[];
+  release_date: string | null;
+  owned: boolean;
+  series: { name: string; sequence: string | null; asin: string | null }[];
+}

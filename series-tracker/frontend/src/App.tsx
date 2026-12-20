@@ -1,0 +1,253 @@
+import { BookAudio } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
+import { DateHistoryModal } from "./components/DateHistory";
+import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton } from "./components/Header";
+import { SeriesDrawer } from "./components/SeriesDrawer";
+import { SettingsDrawer } from "./components/SettingsDrawer";
+import { ThemePicker } from "./components/ThemePicker";
+import { errorText, useToast } from "./components/ui";
+import { AppCtx } from "./context";
+import { cls } from "./util";
+import { HygieneView } from "./views/Hygiene";
+import { MissingView } from "./views/Missing";
+import { NarratorsView } from "./views/Narrators";
+import { SeriesListView } from "./views/SeriesList";
+import { UpNextView } from "./views/UpNext";
+import { UpcomingView } from "./views/Upcoming";
+
+type View = "missing" | "upcoming" | "up-next" | "series" | "narrators" | "hygiene";
+const VIEWS: View[] = ["missing", "upcoming", "up-next", "series", "narrators", "hygiene"];
+const PROFILE_KEY = "series-tracker.profile";
+
+function viewFromHash(): View {
+  const v = window.location.hash.replace(/^#\/?/, "").split("?")[0] as View;
+  return VIEWS.includes(v) ? v : "missing";
+}
+
+export default function App() {
+  const toast = useToast();
+  const [view, setView] = useState<View>(viewFromHash);
+  const [viewKey, setViewKey] = useState(0);
+  const [initialQuery, setInitialQuery] = useState("");
+  const [seriesId, setSeriesId] = useState<string | null>(null);
+  const [historyId, setHistoryId] = useState<string | null>(null);
+  const [settingsTab, setSettingsTab] = useState<"keys" | "system" | null>(null);
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [providers, setProviders] = useState<ProviderHealth[]>([]);
+  const [backup, setBackup] = useState<BackupStatus | null>(null);
+  const [vm, setVm] = useState<VmBackup | null>(null);
+  const [health, setHealth] = useState<AppHealth | null>(null);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  // Chosen once the profile list is loaded, so a stale saved id never reaches Up Next.
+  const [profileId, setProfileId] = useState<string | null>(null);
+  const [offline, setOffline] = useState<string | null>(null);
+  const wasRunning = useRef<string[]>([]);
+
+
+  useEffect(() => {
+    const onHash = () => setView(viewFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  const go = (v: View, query = "") => {
+    setInitialQuery(query);
+    setViewKey((k) => k + 1);
+    if (viewFromHash() !== v) window.location.hash = `/${v}`;
+    setView(v);
+  };
+
+  const loadStats = useCallback(async () => {
+    try {
+      setStats(await api.get<Stats>("/api/dashboard/stats"));
+      setOffline(null);
+    } catch (e) {
+      setOffline(errorText(e));
+    }
+  }, []);
+
+  const loadHealth = useCallback(async () => {
+    try {
+      const [p, h] = await Promise.all([
+        api.get<{ providers: ProviderHealth[]; backup: BackupStatus; vm_backup?: VmBackup }>("/api/providers/health"),
+        api.get<AppHealth>("/api/health").catch(() => null),
+      ]);
+      setProviders(p.providers);
+      setBackup(p.backup);
+      setVm(p.vm_backup ?? null);
+      setHealth(h);
+      const now = h?.jobs.running ?? [];
+      const finished = wasRunning.current.filter((j) => !now.includes(j));
+      if (finished.length) {
+        toast(`Finished: ${finished.join(", ").replace(/_/g, " ")}. Reload a view to see new data.`);
+        loadStats();
+      }
+      wasRunning.current = now;
+    } catch {
+      /* the stats call reports connectivity */
+    }
+  }, [toast, loadStats]);
+
+  const loadProfiles = useCallback(async () => {
+    try {
+      const list = await api.get<Profile[]>("/api/profiles");
+      setProfiles(list);
+      setProfileId((cur) => {
+        const want = cur ?? localStorage.getItem(PROFILE_KEY);
+        if (want && list.some((p) => p.id === want && p.active)) return want;
+        const fallback = list.find((p) => p.is_default) ?? list[0];
+        return fallback ? fallback.id : null;
+      });
+    } catch {
+      /* shown elsewhere */
+    }
+  }, []);
+
+  useEffect(() => {
+    loadStats();
+    loadHealth();
+    loadProfiles();
+  }, [loadStats, loadHealth, loadProfiles]);
+
+  const jobsRunning = (health?.jobs.running.length ?? 0) > 0;
+  useEffect(() => {
+    const t = setInterval(loadHealth, jobsRunning ? 5000 : 60000);
+    return () => clearInterval(t);
+  }, [loadHealth, jobsRunning]);
+
+  useEffect(() => {
+    if (profileId) localStorage.setItem(PROFILE_KEY, profileId);
+  }, [profileId]);
+
+  const ctx = useMemo(
+    () => ({
+      openSeries: (id: string) => setSeriesId(id),
+      openDateHistory: (id: string) => setHistoryId(id),
+      changed: () => void loadStats(),
+      profileId,
+    }),
+    [loadStats, profileId],
+  );
+
+  async function onSearchPick(hit: SearchHit) {
+    if (hit.entity_type === "series") setSeriesId(hit.entity_id);
+    else if (hit.entity_type === "author") go("series", hit.author_name ?? "");
+    else if (hit.entity_type === "narrator") go("narrators", hit.narrator ?? "");
+    else if (hit.series_title) {
+      // A book: open the series it belongs to.
+      try {
+        const rows = await api.get<Series[]>("/api/series", { q: hit.series_title, limit: 50 });
+        const match = rows.find((s) => s.title === hit.series_title && s.author_name === hit.author_name) ?? rows.find((s) => s.title === hit.series_title);
+        if (match) setSeriesId(match.id);
+        else go("series", hit.series_title);
+      } catch (e) {
+        toast(errorText(e), "error");
+      }
+    } else toast("That book isn't in a series.", "error");
+  }
+
+  const tabs: { id: View; label: string; count?: number; tone?: string }[] = [
+    { id: "missing", label: "Missing", count: stats?.missing, tone: "text-red-300" },
+    { id: "upcoming", label: "Upcoming", count: stats ? stats.upcoming + stats.tba : undefined, tone: "text-amber-300" },
+    { id: "up-next", label: "Up Next" },
+    { id: "series", label: "Series", count: stats?.series_tracked },
+    { id: "narrators", label: "Narrators", count: stats?.narrators_followed },
+    { id: "hygiene", label: "Hygiene" },
+  ];
+
+  return (
+    <AppCtx.Provider value={ctx}>
+      <div className="flex h-screen flex-col">
+        <header className="border-b border-stone-800 bg-stone-950">
+          <div className="flex items-center gap-3 px-4 py-2.5">
+            <a href="#/missing" className="flex shrink-0 items-center gap-2 font-semibold text-stone-50" onClick={() => go("missing")}>
+              <BookAudio className="h-5 w-5 text-amber-500" />
+              <span className="hidden sm:inline">Series Tracker</span>
+            </a>
+            <SearchBox onPick={onSearchPick} />
+            <div className="ml-auto flex items-center gap-2">
+              <ProfileSwitcher profiles={profiles} value={profileId} onChange={setProfileId} />
+              <ScanButton running={health?.jobs.running.includes("abs_sync") ?? false} onStarted={loadHealth} />
+              <ThemePicker />
+              <SettingsButton onClick={() => setSettingsTab("keys")} alert={(stats?.notifications_failed ?? 0) > 0} />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-0">
+            <nav className="flex gap-1" aria-label="Views">
+              {tabs.map((t) => (
+                <a
+                  key={t.id}
+                  href={`#/${t.id}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    go(t.id);
+                  }}
+                  className={cls(
+                    "-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm",
+                    view === t.id ? "border-amber-500 text-stone-50" : "border-transparent text-stone-400 hover:text-stone-200",
+                  )}
+                >
+                  {t.label}
+                  {t.count !== undefined && <span className={cls("text-xs tabular-nums", t.tone ?? "text-stone-500")}>{t.count}</span>}
+                </a>
+              ))}
+            </nav>
+            <div className="pb-2">
+              <HealthBar providers={providers} backup={backup} vm={vm} app={health} onVmClick={() => setSettingsTab("system")} />
+            </div>
+          </div>
+        </header>
+
+        {offline && (
+          <div className="border-b border-red-900 bg-red-950/70 px-4 py-2 text-sm text-red-200">
+            {offline}{" "}
+            <button className="underline" onClick={loadStats}>
+              Retry
+            </button>
+          </div>
+        )}
+        {vm?.configured && (vm.level === "red" || vm.level === "amber") && (
+          <div
+            className={cls(
+              "flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-sm",
+              vm.level === "red" ? "border-red-900 bg-red-950/70 text-red-100" : "border-yellow-900 bg-yellow-950/60 text-yellow-100",
+            )}
+            role="alert"
+          >
+            <span className="font-medium">{vm.level === "red" ? "Backups need attention." : "Backup warning."}</span>
+            <span>
+              {vm.error ??
+                VM_JOBS.map(([k]) => vm[k])
+                  .filter((j) => j && (j.level === "red" || j.level === "amber"))
+                  .map((j) => j!.alerts[0] ?? j!.message)
+                  .join(" ")}
+            </span>
+            <button className="underline" onClick={() => setSettingsTab("system")}>
+              Details
+            </button>
+          </div>
+        )}
+        {stats && stats.needs_review > 0 && view === "missing" && (
+          <div className="border-b border-fuchsia-900/60 bg-fuchsia-950/40 px-4 py-2 text-sm text-fuchsia-200">
+            {stats.needs_review} book{stats.needs_review === 1 ? "" : "s"} need a decision before they can count as missing. Open their series
+            from the Series tab to review.
+          </div>
+        )}
+
+        <main className="min-h-0 flex-1 overflow-y-auto" key={`${view}:${viewKey}`}>
+          {view === "missing" && <MissingView />}
+          {view === "upcoming" && <UpcomingView />}
+          {view === "up-next" && <UpNextView />}
+          {view === "series" && <SeriesListView initialQuery={initialQuery} />}
+          {view === "narrators" && <NarratorsView initialQuery={initialQuery} />}
+          {view === "hygiene" && <HygieneView />}
+        </main>
+      </div>
+
+      {seriesId && <SeriesDrawer seriesId={seriesId} onClose={() => setSeriesId(null)} />}
+      {historyId && <DateHistoryModal bookId={historyId} onClose={() => setHistoryId(null)} />}
+      {settingsTab && <SettingsDrawer initialTab={settingsTab} onClose={() => setSettingsTab(null)} onProfilesChanged={loadProfiles} />}
+    </AppCtx.Provider>
+  );
+}

@@ -28,12 +28,17 @@ router = APIRouter()
 
 OWNED = ("owned", "owned_via_omnibus")
 
-# Columns shared by every book list: slip count = date changes after the first assignment.
+# Columns shared by every book list. slip_count = date changes after the first assignment, only
+# for books not yet out or released in the last 3 months (Justin, December 20, 2026: an old
+# book's slip is noise). The full history stays at /api/books/{id}/date-history.
 BOOK_COLUMNS = """
     b.id, b.title, b.sequence, b.series_id, b.author_id, b.asin, b.isbn, b.edition_type, b.is_omnibus,
     b.release_date, b.release_status, b.ownership_status, b.match_confidence, b.narrator_mismatch,
     b.audible_plus, b.price_list, b.price_sale, b.price_currency, b.cover_path IS NOT NULL AS has_cover,
-    (SELECT count(*) FROM release_date_history h WHERE h.book_id = b.id AND h.old_date IS NOT NULL) AS slip_count,
+    b.covered_by_edition,
+    CASE WHEN b.release_status <> 'released' OR b.release_date >= date('now', '-3 months')
+         THEN (SELECT count(*) FROM release_date_history h WHERE h.book_id = b.id AND h.old_date IS NOT NULL)
+         ELSE 0 END AS slip_count,
     (SELECT group_concat(n.name, ', ') FROM book_narrators bn JOIN narrators n ON n.id = bn.narrator_id
       WHERE bn.book_id = b.id) AS narrators
 """

@@ -1,0 +1,24 @@
+@import "tailwindcss";
+@import "./themes.css";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Text on a solid accent fill; themes.css sets it per accent. */
+  --color-on-accent: oklch(14.7% 0.004 49.25);
+}
+
+@layer components {
+  .btn { @apply inline-flex items-center gap-1.5 rounded-md border border-stone-700 bg-stone-800 px-2.5 py-1.5 text-sm text-stone-100 hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-50; }
+  /* A solid accent fill looks the same in both modes: step 600 of the accent (400 once light mode
+     has flipped the scale). */
+  .accent-solid { @apply border-amber-600 bg-amber-600 text-on-accent; }
+  .btn-primary { @apply border-amber-600 bg-amber-600 text-on-accent hover:border-amber-500 hover:bg-amber-500; }
+  [data-mode="light"] .btn-primary { @apply border-amber-400 bg-amber-400; }
+  [data-mode="light"] .accent-solid { @apply border-amber-400 bg-amber-400; }
+  [data-mode="light"] .btn-primary { @apply hover:border-amber-300 hover:bg-amber-300; }
+  .btn-ghost { @apply border-transparent bg-transparent hover:bg-stone-800; }
+  .btn-sm { @apply px-2 py-1 text-xs; }
+  .input { @apply rounded-md border border-stone-700 bg-stone-900 px-2.5 py-1.5 text-sm text-stone-100 placeholder:text-stone-500 focus:border-amber-500 focus:outline-none; }
+  .card { @apply rounded-lg border border-stone-800 bg-stone-900/60; }
+  .badge { @apply inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium leading-none whitespace-nowrap; }
+}
