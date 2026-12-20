@@ -1,4 +1,4 @@
-import { Check, EyeOff, Hourglass, Lock, Pencil, RotateCcw, Unlock, X } from "lucide-react";
+import { BellRing, Check, EyeOff, Hourglass, Lock, Pencil, RotateCcw, Unlock, X } from "lucide-react";
 import { useState } from "react";
 import { api, type AuditRow, type Book, type EditionPref, type SeriesDetail, type TrackingMode } from "../api";
 import { useApp } from "../context";
@@ -26,6 +26,10 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
             {data.edition_preference !== "standard" && (
               <span className="badge bg-purple-900/60 text-purple-200">{data.edition_preference} edition</span>
             )}
+            <WatchAuthorButton
+              series={data}
+              onChange={(v) => setData({ ...data, author_watch_new_series: v ? 1 : 0 })}
+            />
             {data.mapping_locked ? (
               <span className="badge bg-stone-800 text-stone-300">
                 <Lock className="h-3 w-3" /> locked
@@ -50,6 +54,31 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
       {data && tab === "settings" && <SettingsTab series={data} reload={reload} setSeries={(s) => setData(s)} />}
       {data && tab === "audit" && <AuditTab series={data} />}
     </Drawer>
+  );
+}
+
+/** Follow the author: the nightly catalog sync adds any new series they start. */
+function WatchAuthorButton({ series, onChange }: { series: SeriesDetail; onChange: (v: boolean) => void }) {
+  const app = useApp();
+  const { busy, run } = useAction();
+  const on = !!series.author_watch_new_series;
+  return (
+    <button
+      className={cls("badge", on ? "bg-amber-900/60 text-amber-200" : "bg-stone-800 text-stone-300 hover:bg-stone-700")}
+      disabled={busy !== null}
+      title={on ? "New series by this author are added automatically. Click to stop." : "Add new series by this author automatically"}
+      onClick={async () => {
+        const ok = await run("watch", () => api.put("/api/authors/bulk", { ids: [series.author_id], changes: { watch_new_series: !on } }),
+          on ? `Stopped watching ${series.author_name}` : `Watching ${series.author_name} for new series`);
+        if (ok) {
+          onChange(!on);
+          app.changed();
+        }
+      }}
+    >
+      {busy ? <Spinner className="h-3 w-3" /> : <BellRing className="h-3 w-3" />}
+      {on ? "Watching for new series" : "Watch for new series"}
+    </button>
   );
 }
 

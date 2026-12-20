@@ -151,3 +151,21 @@ async def test_changes_from_other_sites_are_refused(tmp_path: Path) -> None:
         # Past the check: the narrator just doesn't exist.
         ok = await client.post("/api/narrators/nobody/follow", json={}, headers={**M2M, "Sec-Fetch-Site": "same-origin"})
         assert ok.status_code == 404
+
+
+async def test_watch_an_author_for_new_series_from_the_series_views(tmp_path: Path) -> None:
+    from tests.test_session4 import M2M
+
+    cfg = make_settings(tmp_path)
+    ids = await seeded(cfg)
+    _, client = await make_client(cfg, Upstream())
+    async with client:
+        before = (await client.get(f"/api/series/{ids['series']}")).json()
+        assert before["author_watch_new_series"] == 0
+        resp = await client.put("/api/authors/bulk", headers=M2M,
+                                json={"ids": [before["author_id"]], "changes": {"watch_new_series": True}})
+        assert resp.status_code == 200
+        after = (await client.get(f"/api/series/{ids['series']}")).json()
+        listed = (await client.get("/api/series")).json()
+    assert after["author_watch_new_series"] == 1
+    assert listed[0]["author_watch_new_series"] == 1

@@ -138,7 +138,8 @@ async def list_series(
     return await fetch_all(
         conn,
         f"""
-        SELECT s.id, s.title, s.author_id, a.name AS author_name, s.tracking_mode, s.include_novellas,
+        SELECT s.id, s.title, s.author_id, a.name AS author_name, a.watch_new_series AS author_watch_new_series,
+               s.tracking_mode, s.include_novellas,
                s.edition_preference, s.provider_mode, s.is_completed, s.mapping_locked, s.last_synced_at,
                s.audible_series_asin, s.hardcover_series_id,
                (SELECT count(*) FROM book_series bs JOIN books b ON b.id = bs.book_id
@@ -158,7 +159,8 @@ async def list_series(
 @router.get("/api/series/{series_id}")
 async def get_series(series_id: str, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     series = await fetch_one(
-        conn, "SELECT s.*, a.name AS author_name FROM series s JOIN authors a ON a.id = s.author_id WHERE s.id = ?",
+        conn, "SELECT s.*, a.name AS author_name, a.watch_new_series AS author_watch_new_series "
+        "FROM series s JOIN authors a ON a.id = s.author_id WHERE s.id = ?",
         (series_id,))
     if series is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "series not found")

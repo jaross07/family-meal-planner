@@ -135,6 +135,8 @@ export interface Series {
   title: string;
   author_id: string;
   author_name: string;
+  /** The catalog sync looks for new series by this author (book 1 of a series not tracked yet). */
+  author_watch_new_series: number;
   tracking_mode: TrackingMode;
   include_novellas: number;
   edition_preference: EditionPref;
