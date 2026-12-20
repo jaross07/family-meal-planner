@@ -21,6 +21,7 @@ from backend.db import get_write_lock, init_db, open_db
 from backend.edition_coverage import refresh_edition_coverage
 from backend.matcher import rebuild_search_index
 from backend.normalize import normalize_text, parse_sequence
+from backend.removals import apply_vanished_items, fetch_user_progress, store_user_progress
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,8 @@ def _extract_item_fields(item: dict[str, Any]) -> dict[str, Any]:
     description = (meta.get("description") or "").strip() or None
     rel_path = (item.get("relPath") or "").strip() or None
     added_at = item.get("addedAt")
+    size = item.get("size") if isinstance(item.get("size"), (int, float)) else media.get("size")
+    size_bytes = int(size) if isinstance(size, (int, float)) and size >= 0 else None
 
     return {
         "abs_item_id": str(item["id"]),
@@ -138,6 +141,7 @@ def _extract_item_fields(item: dict[str, Any]) -> dict[str, Any]:
         "publisher": publisher,
         "description": description,
         "rel_path": rel_path,
+        "size_bytes": size_bytes,
         "added_at": int(added_at) if added_at is not None else None,
     }
 
@@ -467,8 +471,9 @@ async def sync_abs_library(
                     # 1. Bulk upsert owned_items and remove items deleted from ABS.
                     await conn.executemany(
                         """
-                        INSERT INTO owned_items (abs_item_id, title, author_name, series_name, sequence, asin, isbn, rel_path, added_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO owned_items (abs_item_id, title, author_name, series_name, sequence, asin, isbn, rel_path, added_at,
+                                                 size_bytes)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(abs_item_id) DO UPDATE SET
                             title = excluded.title,
                             author_name = excluded.author_name,
@@ -477,7 +482,8 @@ async def sync_abs_library(
                             asin = excluded.asin,
                             isbn = excluded.isbn,
                             rel_path = excluded.rel_path,
-                            added_at = excluded.added_at
+                            added_at = excluded.added_at,
+                            size_bytes = excluded.size_bytes
                         """,
                         [
                             (
@@ -490,6 +496,7 @@ async def sync_abs_library(
                                 it["isbn"],
                                 it["rel_path"],
                                 it["added_at"],
+                                it["size_bytes"],
                             )
                             for it in extracted_items
                         ],
@@ -525,6 +532,13 @@ async def sync_abs_library(
                         )
                         profile_statuses.append(status)
                     await conn.commit()
+
+                # Every ABS user's listening, for the removal list (admin token; no per-user token).
+                user_progress = await fetch_user_progress(client, cfg)
+                if user_progress is not None:
+                    async with get_write_lock():
+                        await store_user_progress(conn, user_progress)
+                        await conn.commit()
 
                 # 3. Entity creation, watchlist re-linking & ownership realignment.
                 authors_upserted = 0
@@ -1054,6 +1068,12 @@ async def sync_abs_library(
                         await conn.execute("DELETE FROM authors WHERE id = ?", (old_author_id,))
                     if moved_authors:
                         await rebuild_search_index(conn)
+
+                    # 3c. Books whose library item was deleted from ABS: removed on purpose (on the
+                    # removal list) become ignored, the rest go back to missing.
+                    vanished = await apply_vanished_items(conn, owned_item_ids)
+                    if any(vanished.values()):
+                        logger.info("library items gone from ABS: %s", vanished)
 
                     # 4. Expire pending_ingest older than 24 hours back to missing.
                     cursor = await conn.execute(

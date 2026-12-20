@@ -85,7 +85,8 @@ async def dashboard(conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str,
                (SELECT count(*) FROM narrators WHERE followed = 1) AS narrators_followed,
                (SELECT count(*) FROM authors WHERE watch_new_series = 1 AND ignored = 0) AS authors_followed,
                (SELECT count(*) FROM books WHERE ownership_status = 'pending_ingest') AS acquiring,
-               (SELECT count(*) FROM notifications_log WHERE delivery_status = 'failed') AS notifications_failed
+               (SELECT count(*) FROM notifications_log WHERE delivery_status = 'failed') AS notifications_failed,
+               (SELECT count(*) FROM removal_requests WHERE status = 'open') AS removals_open
         """,
     )
     runs = await fetch_all(
