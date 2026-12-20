@@ -1,0 +1,34 @@
+# What the nightly seedbox backup copies, one path per line, relative to the
+# seedbox home folder (~ of luckycap33). Lines starting with # are ignored.
+# Paths that do not exist are skipped. Big, rebuildable parts (caches, cover
+# art, logs, app code) are left out by exclude.txt next to this file.
+# SQLite databases under these paths are copied with a consistent snapshot
+# (scripts/seedbox_snapshot_dbs.py), not straight off the live file.
+
+# Jellyfin (Whatbox app): settings, users, watch history, plugins.
+# (~/.local/share/jellyfin only holds transcodes, so it is not listed.)
+.config/jellyfin
+
+# Audiobookshelf: database, settings, per-book metadata and covers
+audiobookshelf_pure/config
+audiobookshelf_pure/metadata
+audiobookshelf_pure/docker-compose.yml
+
+# Seerr: only its config folder (database + settings.json); the rest is app code
+seerr/config
+
+# The *arr apps, download clients and sync
+.config/Sonarr
+.config/Radarr
+.config/Prowlarr
+.config/qBittorrent
+.local/share/qBittorrent
+.config/sabnzbd
+.config/syncthing
+.local/state/syncthing
+
+# Libation (Audible downloads), scripts and their local config
+libation
+Scripts
+bin
+cron

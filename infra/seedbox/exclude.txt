@@ -1,0 +1,60 @@
+# rsync exclude patterns for the nightly seedbox backup (see paths.txt).
+# These are all things the apps rebuild or download again by themselves.
+
+# Live SQLite files: copied as consistent snapshots instead
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Caches, logs, temp
+cache/
+Cache/
+.cache/
+transcodes/
+transcoding-temp/
+log/
+logs/
+Logs/
+*.log
+*.log.*
+*.tmp
+*.pid
+
+# Jellyfin: downloaded artwork (all of it is fetched again on a library scan)
+jellyfin/data/metadata/
+metadata/library/
+metadata/People/
+metadata/Studio/
+metadata/Genre/
+metadata/MusicGenre/
+metadata/artists/
+metadata/views/
+data/subtitles/
+data/attachments/
+data/keyframes/
+
+# Sonarr / Radarr / Prowlarr: cover art and their own backup zips
+MediaCover/
+Backups/
+UpdateLogs/
+
+# Audiobookshelf: streams, cache and its own backup zips
+audiobookshelf_pure/metadata/cache/
+audiobookshelf_pure/metadata/streams/
+audiobookshelf_pure/metadata/backups/
+audiobookshelf_pure/metadata/logs/
+
+# Syncthing index (rebuilt by rescanning)
+index-v0.14.0.db/
+index-v2/
+
+# Code dependencies
+node_modules/
+__pycache__/
