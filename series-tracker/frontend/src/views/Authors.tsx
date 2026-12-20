@@ -59,7 +59,7 @@ export function AuthorsView() {
             <li key={a.id} className="flex items-center gap-3 px-3 py-2">
               <PenLine className="h-4 w-4 shrink-0 text-stone-600" />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm">{a.name}</div>
+                <button className="truncate text-left text-sm hover:underline" onClick={() => app.openAuthor(a.id)}>{a.name}</button>
                 <div className="text-xs text-stone-500">
                   {a.series_count} series · {a.owned_count} owned
                 </div>
@@ -86,8 +86,7 @@ export function AuthorsView() {
           {releases.data?.map((b) => (
             <li key={b.id} className="flex items-center gap-3 px-3 py-2">
               <Cover book={b} size="sm" />
-              <button className="min-w-0 flex-1 text-left" onClick={() => b.series_id && app.openSeries(b.series_id)}
-                disabled={!b.series_id}>
+              <button className="min-w-0 flex-1 text-left" onClick={() => (b.series_id ? app.openSeries(b.series_id) : app.openAuthor(b.author_id))}>
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-sm">{b.title}</span>
                   <EditionBadge book={b} />

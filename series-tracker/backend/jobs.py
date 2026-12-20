@@ -106,6 +106,10 @@ async def job_catalog_sync(cfg: Settings) -> dict[str, Any]:
     eff = await resolve_settings(cfg)
     result = await sync_catalog(db_path=eff.db_path, settings=eff, today=local_today(eff))
     discovery = await discover_new_series(db_path=eff.db_path, settings=eff, today=local_today(eff))
+    if discovery.new_series_ids:
+        # Fill in a newly found series now rather than tomorrow, so it isn't listed with book 1 only.
+        await sync_catalog(db_path=eff.db_path, settings=eff, today=local_today(eff),
+                           series_ids=discovery.new_series_ids)
     return {"status": result.status, "series": result.series_processed, "failed": result.series_failed,
             "new_missing": result.new_missing, "discovery": _plain(discovery)}
 

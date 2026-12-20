@@ -284,6 +284,28 @@ export interface FollowedAuthor {
   owned_count: number;
 }
 
+export interface AuthorSeries {
+  id: string;
+  title: string;
+  tracking_mode: TrackingMode;
+  edition_preference: EditionPref;
+  is_completed: number;
+  last_synced_at: string | null;
+  owned_count: number;
+  missing_count: number;
+  upcoming_count: number;
+}
+
+export interface AuthorDetail {
+  id: string;
+  name: string;
+  watch_new_series: number;
+  ignored: number;
+  aliases: string[];
+  series: AuthorSeries[];
+  books: Book[];
+}
+
 export interface Narrator {
   id: string;
   name: string;

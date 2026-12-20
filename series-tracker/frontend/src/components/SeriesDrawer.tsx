@@ -10,6 +10,7 @@ import { Drawer, Empty, ErrorBox, Field, Loading, Spinner, Tabs, Toggle, useActi
 type Tab = "books" | "settings" | "audit";
 
 export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose: () => void }) {
+  const app = useApp();
   const [tab, setTab] = useState<Tab>("books");
   const { data, error, loading, reload, setData } = useLoad(() => api.get<SeriesDetail>(`/api/series/${seriesId}`), [seriesId]);
 
@@ -21,7 +22,9 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
       subtitle={
         data && (
           <span className="flex flex-wrap items-center gap-2">
-            {data.author_name}
+            <button className="hover:text-stone-100 hover:underline" onClick={() => app.openAuthor(data.author_id)} title="Open author page">
+              {data.author_name}
+            </button>
             <span className="badge bg-stone-800 text-stone-300">{MODE_LABEL[data.tracking_mode]}</span>
             {data.edition_preference !== "standard" && (
               <span className="badge bg-purple-900/60 text-purple-200">{data.edition_preference} edition</span>

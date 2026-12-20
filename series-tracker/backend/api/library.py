@@ -595,6 +595,49 @@ async def author_releases(limit: int = 50, conn: aiosqlite.Connection = Depends(
     )
 
 
+@router.get("/api/authors/{author_id}")
+async def get_author(author_id: str, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    """Author page: every series (with counts and tracking mode) and every book, series or not.
+
+    Books come with their primary series; the UI groups them under it. Books with no series
+    (standalones, or announced books Audible has not put in a series yet) have series_id NULL."""
+    author = await fetch_one(
+        conn, "SELECT id, name, watch_new_series, ignored, aliases_json FROM authors WHERE id = ?", (author_id,))
+    if author is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "author not found")
+    author["aliases"] = json.loads(author.pop("aliases_json") or "[]")
+    author["series"] = await fetch_all(
+        conn,
+        """
+        SELECT s.id, s.title, s.tracking_mode, s.edition_preference, s.is_completed, s.last_synced_at,
+               (SELECT count(*) FROM book_series bs JOIN books b ON b.id = bs.book_id
+                 WHERE bs.series_id = s.id AND b.ownership_status IN ('owned', 'owned_via_omnibus')) AS owned_count,
+               (SELECT count(*) FROM v_missing_books m WHERE m.series_id = s.id AND m.release_status = 'released')
+                 AS missing_count,
+               (SELECT count(*) FROM v_missing_books m WHERE m.series_id = s.id AND m.release_status <> 'released')
+                 AS upcoming_count
+        FROM series s WHERE s.author_id = ?
+        ORDER BY s.tracking_mode = 'ignored', s.title COLLATE NOCASE
+        """,
+        (author_id,),
+    )
+    author["books"] = await fetch_all(
+        conn,
+        f"""
+        SELECT {BOOK_COLUMNS}, a.name AS author_name, s.title AS series_title,
+               -- a book outside any series is wanted until owned (Missing only lists series books)
+               CASE WHEN b.series_id IS NULL THEN 1 ELSE b.id IN (SELECT id FROM v_missing_books) END AS wanted
+        FROM books b JOIN authors a ON a.id = b.author_id
+        LEFT JOIN series s ON s.id = b.series_id
+        WHERE b.author_id = ? AND b.ownership_status <> 'ignored'
+        ORDER BY b.sequence_num IS NULL, b.sequence_num, b.release_date, b.title
+        LIMIT 2000
+        """,
+        (author_id,),
+    )
+    return author
+
+
 # -- watchlist & upstream search ----------------------------------------------------------------
 
 

@@ -226,7 +226,9 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
                   </span>
                 </td>
                 <td className="py-2 pr-3 text-stone-400">
-                  {s.author_name}
+                  <button className="text-left hover:text-stone-200 hover:underline" onClick={() => app.openAuthor(s.author_id)}>
+                    {s.author_name}
+                  </button>
                   {s.author_watch_new_series ? (
                     <BellRing className="ml-1.5 inline h-3.5 w-3.5 align-[-2px] text-amber-400" aria-label="Following this author" />
                   ) : null}

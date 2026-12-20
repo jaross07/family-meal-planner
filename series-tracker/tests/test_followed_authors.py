@@ -134,3 +134,48 @@ async def test_followed_author_books_outside_a_series(tmp_path: Path) -> None:
     assert len(await rows(cfg.db_path, "SELECT * FROM books WHERE asin = 'OW1'")) == 1
     launch = await rows(cfg.db_path, "SELECT * FROM notifications_log WHERE event_type = 'new_series_launch'")
     assert [n["delivery_status"] for n in launch] == ["suppressed"]
+
+
+async def test_author_page_lists_series_and_books_outside_a_series(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    ids = await seed(cfg.db_path, "Will Wight", "Cradle", [{"title": "Unsouled", "sequence": "1", "asin": "CR1"}],
+                     audible_series_asin="CRADLE")
+    async with open_db(cfg.db_path) as conn:
+        await add_watch_author(conn, "Will Wight")
+        await conn.commit()
+    fake = FakeAudible()
+    fake.search_results = lambda params: [product("OW1", "Overworld", None, release="2027-03-23", **WIGHT)]
+    await discover_new_series(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY)
+
+    _, client = await make_client(cfg, Upstream())
+    async with client:
+        page = (await client.get(f"/api/authors/{ids['author']}")).json()
+        assert (await client.get("/api/authors/nobody")).status_code == 404
+    assert page["name"] == "Will Wight" and page["watch_new_series"] == 1
+    assert [(s["title"], s["owned_count"], s["tracking_mode"]) for s in page["series"]] == [("Cradle", 1, "full_series")]
+    books = {b["title"]: b for b in page["books"]}
+    assert books["Unsouled"]["series_id"] == ids["series"] and books["Unsouled"]["ownership_status"] == "owned"
+    assert books["Overworld"]["series_id"] is None and books["Overworld"]["wanted"] == 1
+
+
+async def test_catalog_job_fills_in_a_newly_found_series(tmp_path: Path, monkeypatch) -> None:
+    from backend import jobs
+    from backend.discovery import DiscoveryResult
+
+    synced: list[list[str] | None] = []
+
+    async def fake_sync(**kwargs):
+        synced.append(kwargs.get("series_ids"))
+        return type("R", (), {"status": "success", "series_processed": 0, "series_failed": 0, "new_missing": 0})()
+
+    async def fake_discover(**kwargs):
+        return DiscoveryResult(series_created=1, new_series_ids=["s-new"])
+
+    async def same(cfg):
+        return cfg
+
+    monkeypatch.setattr(jobs, "sync_catalog", fake_sync)
+    monkeypatch.setattr(jobs, "discover_new_series", fake_discover)
+    monkeypatch.setattr(jobs, "resolve_settings", same)
+    await jobs.job_catalog_sync(settings(tmp_path))
+    assert synced == [None, ["s-new"]]

@@ -155,7 +155,9 @@ export function MissingView() {
               >
                 {g.series || "No series"}
               </button>
-              <span className="truncate text-sm text-stone-500">{g.author}</span>
+              <button className="truncate text-sm text-stone-500 hover:text-stone-300 hover:underline" onClick={() => app.openAuthor(g.books[0].author_id)}>
+                {g.author}
+              </button>
             </div>
             <ul className="space-y-1.5">
               {g.books.map((b) => (

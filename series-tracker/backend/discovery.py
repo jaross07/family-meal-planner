@@ -284,6 +284,7 @@ class DiscoveryResult:
     series_created: int = 0
     standalone_added: int = 0
     alerts: int = 0
+    new_series_ids: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -392,6 +393,7 @@ async def discover_new_series(
                         info = SeriesInfo(series_id, ref.name, author["id"], "full_series", "standard", True)
                         upserted = await upsert_upstream_book(conn, info, book, ref.sequence, ctx)
                         result.series_created += 1
+                        result.new_series_ids.append(series_id)
                         alert = recent and not announced
                         if await queue_event(
                             conn,

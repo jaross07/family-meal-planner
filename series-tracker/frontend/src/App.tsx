@@ -12,6 +12,7 @@ import { cls } from "./util";
 import { HygieneView } from "./views/Hygiene";
 import { MissingView } from "./views/Missing";
 import { AuthorsView } from "./views/Authors";
+import { AuthorDrawer } from "./components/AuthorDrawer";
 import { NarratorsView } from "./views/Narrators";
 import { SeriesListView } from "./views/SeriesList";
 import { UpNextView } from "./views/UpNext";
@@ -32,6 +33,7 @@ export default function App() {
   const [viewKey, setViewKey] = useState(0);
   const [initialQuery, setInitialQuery] = useState("");
   const [seriesId, setSeriesId] = useState<string | null>(null);
+  const [authorId, setAuthorId] = useState<string | null>(null);
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<"keys" | "system" | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
@@ -124,6 +126,10 @@ export default function App() {
   const ctx = useMemo(
     () => ({
       openSeries: (id: string) => setSeriesId(id),
+      openAuthor: (id: string) => {
+        setSeriesId(null);
+        setAuthorId(id);
+      },
       openDateHistory: (id: string) => setHistoryId(id),
       changed: () => void loadStats(),
       profileId,
@@ -133,7 +139,10 @@ export default function App() {
 
   async function onSearchPick(hit: SearchHit) {
     if (hit.entity_type === "series") setSeriesId(hit.entity_id);
-    else if (hit.entity_type === "author") go("series", hit.author_name ?? "");
+    else if (hit.entity_type === "author") {
+      setSeriesId(null);
+      setAuthorId(hit.entity_id);
+    }
     else if (hit.entity_type === "narrator") go("narrators", hit.narrator ?? "");
     else if (hit.series_title) {
       // A book: open the series it belongs to.
@@ -248,6 +257,7 @@ export default function App() {
         </main>
       </div>
 
+      {authorId && <AuthorDrawer authorId={authorId} onClose={() => setAuthorId(null)} />}
       {seriesId && <SeriesDrawer seriesId={seriesId} onClose={() => setSeriesId(null)} />}
       {historyId && <DateHistoryModal bookId={historyId} onClose={() => setHistoryId(null)} />}
       {settingsTab && <SettingsDrawer initialTab={settingsTab} onClose={() => setSettingsTab(null)} onProfilesChanged={loadProfiles} />}
