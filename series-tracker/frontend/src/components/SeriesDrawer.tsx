@@ -1,10 +1,11 @@
 import { BellRing, Check, EyeOff, Hourglass, Lock, Pencil, RotateCcw, Unlock, X } from "lucide-react";
 import { useState } from "react";
-import { api, type AuditRow, type Book, type EditionPref, type SeriesDetail, type TrackingMode } from "../api";
+import { api, type AuditRow, type Book, type EditionPref, type RemovalTargets, type SeriesDetail, type TrackingMode } from "../api";
 import { useApp } from "../context";
 import { MODE_LABEL } from "../views/SeriesList";
 import { bookState, cls, editionMatches, fmtDate, fmtTimestamp, seqLabel, splitEditionProgress } from "../util";
 import { Cover, CopyButton, DealBadges, EditionBadge, SlipBadge, StateBadge } from "./book";
+import { NoLongerWantedButton } from "./Removal";
 import { Drawer, Empty, ErrorBox, Field, Loading, Spinner, Tabs, Toggle, useAction, useLoad } from "./ui";
 
 type Tab = "books" | "settings" | "audit";
@@ -13,6 +14,8 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
   const app = useApp();
   const [tab, setTab] = useState<Tab>("books");
   const { data, error, loading, reload, setData } = useLoad(() => api.get<SeriesDetail>(`/api/series/${seriesId}`), [seriesId]);
+  const removals = useLoad(() => api.get<RemovalTargets>("/api/removals/targets"), [seriesId, app.version]);
+  const onServer = data?.books.some((b) => b.on_server) ?? false;
 
   return (
     <Drawer
@@ -33,6 +36,16 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
               series={data}
               onChange={(v) => setData({ ...data, author_watch_new_series: v ? 1 : 0 })}
             />
+            {(onServer || removals.data?.series[data.id]) && (
+              <NoLongerWantedButton
+                kind="series"
+                id={data.id}
+                title={data.title}
+                target={removals.data?.series[data.id]}
+                label="Series no longer wanted"
+                onChange={removals.reload}
+              />
+            )}
             {data.mapping_locked ? (
               <span className="badge bg-stone-800 text-stone-300">
                 <Lock className="h-3 w-3" /> locked
@@ -53,7 +66,9 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
       />
       {loading && !data && <Loading />}
       {error && <ErrorBox error={error} retry={reload} />}
-      {data && tab === "books" && <BooksTab series={data} reload={reload} />}
+      {data && tab === "books" && (
+        <BooksTab series={data} reload={reload} removals={removals.data} seriesMarked={!!removals.data?.series[data.id]} onRemovalChange={removals.reload} />
+      )}
       {data && tab === "settings" && <SettingsTab series={data} reload={reload} setSeries={(s) => setData(s)} />}
       {data && tab === "audit" && <AuditTab series={data} />}
     </Drawer>
@@ -87,7 +102,19 @@ function WatchAuthorButton({ series, onChange }: { series: SeriesDetail; onChang
 
 // -- books ------------------------------------------------------------------------------------------
 
-function BooksTab({ series, reload }: { series: SeriesDetail; reload: () => void }) {
+function BooksTab({
+  series,
+  reload,
+  removals,
+  seriesMarked,
+  onRemovalChange,
+}: {
+  series: SeriesDetail;
+  reload: () => void;
+  removals: RemovalTargets | null;
+  seriesMarked: boolean;
+  onRemovalChange: () => void;
+}) {
   const app = useApp();
   const { busy, run } = useAction();
   const [editSeq, setEditSeq] = useState<string | null>(null);
@@ -188,6 +215,9 @@ function BooksTab({ series, reload }: { series: SeriesDetail; reload: () => void
                 )}
               </div>
               <div className="flex shrink-0 flex-col items-end gap-1.5">
+                {!seriesMarked && (b.on_server || removals?.books[b.id]) ? (
+                  <NoLongerWantedButton kind="book" id={b.id} title={b.title} target={removals?.books[b.id]} label="Not wanted" onChange={onRemovalChange} />
+                ) : null}
                 {state === "missing" && (
                   <div className="flex gap-1.5">
                     <CopyButton book={{ title: b.title, author_name: series.author_name }} />

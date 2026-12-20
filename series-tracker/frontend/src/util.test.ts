@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Book } from "./api";
-import { bookState, copyLabel, fmtDate, editionMatches, monthGrid, partInfo, splitEditionProgress, toDayKey } from "./util";
+import { bookState, copyLabel, fmtBytes, fmtDate, editionMatches, monthGrid, partInfo, splitEditionProgress, toDayKey } from "./util";
 
 function book(over: Partial<Book>): Book {
   return {
@@ -65,5 +65,15 @@ describe("helpers", () => {
     expect(days).toHaveLength(42);
     expect(days[0].getDay()).toBe(0);
     expect(toDayKey(days[0])).toBe("2026-11-29");
+  });
+});
+
+describe("fmtBytes", () => {
+  it("formats sizes for the removal list", () => {
+    expect(fmtBytes(null)).toBe("");
+    expect(fmtBytes(0)).toBe("");
+    expect(fmtBytes(512)).toBe("512 B");
+    expect(fmtBytes(620_000_000)).toBe("620 MB");
+    expect(fmtBytes(1_460_000_000)).toBe("1.5 GB");
   });
 });

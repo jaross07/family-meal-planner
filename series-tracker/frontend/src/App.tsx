@@ -1,4 +1,4 @@
-import { BookAudio, LogOut } from "lucide-react";
+import { BookAudio } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Me, type ReviewBook, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
 import { DateHistoryModal } from "./components/DateHistory";
@@ -6,6 +6,7 @@ import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton } fro
 import { SeriesDrawer } from "./components/SeriesDrawer";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { PROFILE_KEY } from "./components/SignIn";
+import { UserMenu } from "./components/UserMenu";
 import { ThemePicker } from "./components/ThemePicker";
 import { errorText, useToast } from "./components/ui";
 import { AppCtx } from "./context";
@@ -15,12 +16,13 @@ import { MissingView } from "./views/Missing";
 import { AuthorsView } from "./views/Authors";
 import { AuthorDrawer } from "./components/AuthorDrawer";
 import { NarratorsView } from "./views/Narrators";
+import { RemovalsView } from "./views/Removals";
 import { SeriesListView } from "./views/SeriesList";
 import { UpNextView } from "./views/UpNext";
 import { UpcomingView } from "./views/Upcoming";
 
-type View = "missing" | "upcoming" | "up-next" | "series" | "authors" | "narrators" | "hygiene";
-const VIEWS: View[] = ["missing", "upcoming", "up-next", "series", "authors", "narrators", "hygiene"];
+type View = "missing" | "upcoming" | "up-next" | "series" | "authors" | "narrators" | "removals" | "hygiene";
+const VIEWS: View[] = ["missing", "upcoming", "up-next", "series", "authors", "narrators", "removals", "hygiene"];
 
 function viewFromHash(): View {
   const v = window.location.hash.replace(/^#\/?/, "").split("?")[0] as View;
@@ -156,8 +158,10 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
       },
       version,
       profileId,
+      username: me.username,
+      admin,
     }),
-    [loadStats, profileId, version],
+    [loadStats, profileId, version, me.username, admin],
   );
 
   async function onSearchPick(hit: SearchHit) {
@@ -187,6 +191,7 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
     { id: "series", label: "Series", count: stats?.series_tracked },
     { id: "authors", label: "Authors", count: stats?.authors_followed },
     { id: "narrators", label: "Narrators", count: stats?.narrators_followed },
+    { id: "removals", label: "Removal list", count: stats?.removals_open || undefined, tone: "text-rose-300" },
     ...(admin ? [{ id: "hygiene" as View, label: "Hygiene" }] : []),
   ];
 
@@ -205,12 +210,7 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
               <ScanButton running={health?.jobs.running.includes("abs_sync") ?? false} onStarted={loadHealth} />
               <ThemePicker />
               {admin && <SettingsButton onClick={() => setSettingsTab("keys")} alert={(stats?.notifications_failed ?? 0) > 0} />}
-              {me.login_required && (
-                <button className="btn btn-ghost" onClick={onSignOut} title={`Signed in as ${me.username}. Sign out`} aria-label="Sign out">
-                  <LogOut className="h-4 w-4" />
-                  <span className="hidden text-xs text-stone-400 lg:inline">{me.username}</span>
-                </button>
-              )}
+              {me.login_required && <UserMenu username={me.username} admin={admin} onSignOut={onSignOut} />}
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-0">
@@ -304,6 +304,7 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
           {view === "series" && <SeriesListView initialQuery={initialQuery} />}
           {view === "authors" && <AuthorsView />}
           {view === "narrators" && <NarratorsView initialQuery={initialQuery} />}
+          {view === "removals" && <RemovalsView />}
           {view === "hygiene" && admin && <HygieneView />}
         </main>
       </div>
