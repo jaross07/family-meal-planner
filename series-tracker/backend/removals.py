@@ -51,21 +51,25 @@ async def covered_items(conn: aiosqlite.Connection, req: dict[str, Any]) -> list
     """The library items on the server a request covers now: the book's item, or every owned item
     of the series (each item once, even when an omnibus covers several books)."""
     if req["kind"] == "book":
-        where, param = "b.id = ?", req["book_id"]
+        where, params = "b.id = ?", (req["book_id"],)
+        order_series = "b.series_id"
     else:
-        where, param = "b.id IN (SELECT book_id FROM book_series WHERE series_id = ?)", req["series_id"]
+        # Listed in the order of the marked series, also for books whose main series is another.
+        where, params = "b.id IN (SELECT book_id FROM book_series WHERE series_id = ?)", (req["series_id"],)
+        order_series = "?"
+        params = (req["series_id"], *params)
     cursor = await conn.execute(
         f"""
         SELECT b.abs_item_id, COALESCE(oi.title, min(b.title)) AS title, oi.rel_path, oi.size_bytes,
                min(COALESCE(bs.sequence_num, 1e9)) AS pos
         FROM books b
         LEFT JOIN owned_items oi ON oi.abs_item_id = b.abs_item_id
-        LEFT JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = b.series_id
+        LEFT JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = {order_series}
         WHERE {where} AND b.ownership_status IN ('owned', 'owned_via_omnibus') AND b.abs_item_id IS NOT NULL
         GROUP BY b.abs_item_id
         ORDER BY pos, oi.title
         """,
-        (param,),
+        params,
     )
     rows = [dict(r) for r in await cursor.fetchall()]
     await cursor.close()

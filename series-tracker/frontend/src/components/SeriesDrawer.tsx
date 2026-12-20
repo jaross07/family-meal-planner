@@ -3,7 +3,7 @@ import { useState } from "react";
 import { api, type AuditRow, type Book, type EditionPref, type RemovalTargets, type SeriesDetail, type TrackingMode } from "../api";
 import { useApp } from "../context";
 import { MODE_LABEL } from "../views/SeriesList";
-import { bookState, cls, editionMatches, fmtDate, fmtTimestamp, seqLabel, splitEditionProgress } from "../util";
+import { OWNED, bookState, cls, editionMatches, fmtDate, fmtTimestamp, seqLabel, splitEditionProgress } from "../util";
 import { Cover, CopyButton, DealBadges, EditionBadge, SlipBadge, StateBadge } from "./book";
 import { NoLongerWantedButton } from "./Removal";
 import { Drawer, Empty, ErrorBox, Field, Loading, Spinner, Tabs, Toggle, useAction, useLoad } from "./ui";
@@ -15,7 +15,7 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
   const [tab, setTab] = useState<Tab>("books");
   const { data, error, loading, reload, setData } = useLoad(() => api.get<SeriesDetail>(`/api/series/${seriesId}`), [seriesId]);
   const removals = useLoad(() => api.get<RemovalTargets>("/api/removals/targets"), [seriesId, app.version]);
-  const onServer = data?.books.some((b) => b.on_server) ?? false;
+  const onServer = data?.books.some((b) => b.on_server && OWNED.has(b.ownership_status)) ?? false;
 
   return (
     <Drawer
@@ -215,7 +215,7 @@ function BooksTab({
                 )}
               </div>
               <div className="flex shrink-0 flex-col items-end gap-1.5">
-                {!seriesMarked && (b.on_server || removals?.books[b.id]) ? (
+                {!seriesMarked && ((b.on_server && OWNED.has(b.ownership_status)) || removals?.books[b.id]) ? (
                   <NoLongerWantedButton kind="book" id={b.id} title={b.title} target={removals?.books[b.id]} label="Not wanted" onChange={onRemovalChange} />
                 ) : null}
                 {state === "missing" && (

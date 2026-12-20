@@ -53,7 +53,7 @@ export function RemovalsView() {
       {open.length === 0 && <Empty>Nothing is waiting to be removed.</Empty>}
       <div className="space-y-3">
         {open.map((r) => (
-          <RequestCard key={r.id} req={r} reload={reload} onDelete={() => setDeleting(r)} />
+          <RequestCard key={r.id} req={r} onDelete={() => setDeleting(r)} />
         ))}
       </div>
       {decided.length > 0 && (
@@ -85,7 +85,6 @@ export function RemovalsView() {
           onClose={() => setDeleting(null)}
           onDone={() => {
             setDeleting(null);
-            reload();
             app.changed();
           }}
         />
@@ -94,16 +93,14 @@ export function RemovalsView() {
   );
 }
 
-function RequestCard({ req, reload, onDelete }: { req: RemovalRequest; reload: () => void; onDelete: () => void }) {
+function RequestCard({ req, onDelete }: { req: RemovalRequest; onDelete: () => void }) {
   const app = useApp();
   const { busy, run } = useAction();
   const [showItems, setShowItems] = useState(false);
 
   async function act(key: string, fn: () => Promise<unknown>, msg: string) {
-    if (await run(key, fn, msg)) {
-      reload();
-      app.changed();
-    }
+    // changed() bumps the version the list loads on, so this reloads it too.
+    if (await run(key, fn, msg)) app.changed();
   }
 
   const others = req.listening.filter((l) => l.username !== req.requested_by && (l.in_progress || l.recent));
