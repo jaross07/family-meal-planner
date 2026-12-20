@@ -57,6 +57,15 @@ query SeriesById($id: Int!) {
     % _BOOK_FIELDS
 )
 
+BOOK_BY_SLUG_QUERY = (
+    """
+query BookBySlug($slug: String!) {
+  books(where: {slug: {_eq: $slug}}, limit: 1) { %s }
+}
+"""
+    % _BOOK_FIELDS
+)
+
 # Hardcover disables _like/_ilike/_regex (403), so name lookup goes through the Typesense-backed
 # `search` query. `results` is raw Typesense JSON: {"hits": [{"document": {...}}], ...}.
 SERIES_SEARCH_QUERY = """
@@ -126,6 +135,20 @@ class HardcoverProvider(BaseProvider):
                 else 1
             )
         return rows
+
+    async def get_book_by_slug(self, slug: str) -> ProviderBook | None:
+        """A hardcover.app/books/<slug> page as a ProviderBook (ASIN from its newest audio edition)."""
+        data = await self.query(BOOK_BY_SLUG_QUERY, {"slug": slug})
+        rows = require(self.name, data, "books", list)
+        if not rows or not isinstance(rows[0], dict):
+            return None
+        book = parse_book(rows[0])
+        # Every audio edition's ASIN, oldest first: a link means the book, and the original release
+        # is a better pick than the newest re-release.
+        editions = [e for e in rows[0].get("editions") or [] if isinstance(e, dict) and e.get("asin")]
+        editions.sort(key=lambda e: e.get("release_date") or "9999")
+        book.provider_ids["audio_asins"] = [e["asin"] for e in editions]
+        return book
 
     async def get_series(self, series_id: int) -> ProviderSeries | None:
         data = await self.query(SERIES_BY_ID_QUERY, {"id": int(series_id)})

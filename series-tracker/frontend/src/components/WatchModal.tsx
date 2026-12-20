@@ -1,9 +1,9 @@
-import { Eye, Search, UserPlus } from "lucide-react";
+import { Eye, Link2, Search, UserPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { api, type UpstreamHit } from "../api";
+import { api, type UpstreamHit, type WatchLinkConfirm, type WatchLinkResult } from "../api";
 import { useApp } from "../context";
 import { fmtDate } from "../util";
-import { Empty, ErrorBox, Field, Modal, Spinner, Toggle, errorText, useAction } from "./ui";
+import { Empty, ErrorBox, Field, Modal, Spinner, Toggle, errorText, useAction, useToast } from "./ui";
 
 /** Watchlist: search Audible, then watch a series it shows, or follow an author for new books and series. */
 export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
@@ -15,6 +15,38 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
   const [searching, setSearching] = useState(false);
   const [newSeries, setNewSeries] = useState(true);
   const { busy, run } = useAction();
+  const toast = useToast();
+  const [link, setLink] = useState("");
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [confirm, setConfirm] = useState<WatchLinkConfirm | null>(null);
+
+  async function addLink(e: FormEvent | null, value = link.trim()) {
+    e?.preventDefault();
+    if (!value) return;
+    setAdding(true);
+    setLinkError(null);
+    setConfirm(null);
+    try {
+      const r = await api.post<WatchLinkResult | WatchLinkConfirm>("/api/watchlist/link", { link: value });
+      if (r.kind === "confirm") {
+        setConfirm(r);
+        return;
+      }
+      onAdded();
+      app.changed();
+      if (r.owned) toast(`You already own ${r.title}.`);
+      else if (r.kind === "series") toast(`Found ${r.title}. Tracking ${r.series_title}; its books are being filled in now.`);
+      else toast(`Watching ${r.title}. It isn't in a series, so it's tracked on its own.`);
+      if (r.kind === "series" && r.series_id) app.openSeries(r.series_id);
+      else if (r.author_id) app.openAuthor(r.author_id);
+      onClose();
+    } catch (err) {
+      setLinkError(errorText(err));
+    } finally {
+      setAdding(false);
+    }
+  }
 
   async function search(e?: FormEvent) {
     e?.preventDefault();
@@ -70,11 +102,35 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
   }
 
   return (
-    <Modal title="Watch an author or series" onClose={onClose}>
+    <Modal title="Track a book, series or author" onClose={onClose}>
+      <form className="mb-4 space-y-2 border-b border-stone-800 pb-4" onSubmit={addLink}>
+        <Field label="Paste a link" hint="An Audible, Amazon, Hardcover or Goodreads book page, or an Audible ID. A book in a series tracks the whole series; otherwise the book is tracked on its own.">
+          <div className="flex gap-2">
+            <input className="input flex-1" value={link} onChange={(e) => setLink(e.target.value)} maxLength={2000}
+              placeholder="https://www.audible.com/pd/..." autoFocus aria-label="Book link" />
+            <button className="btn btn-primary" disabled={adding || !link.trim()}>
+              {adding ? <Spinner /> : <Link2 className="h-4 w-4" />} Track
+            </button>
+          </div>
+        </Field>
+        {linkError && <ErrorBox error={linkError} />}
+        {confirm && (
+          <div className="flex items-center gap-2 rounded-md border border-stone-700 bg-stone-900 px-3 py-2 text-sm">
+            <span className="min-w-0 flex-1">
+              Is this the book? <b>{confirm.title}</b> by {confirm.authors.join(", ") || "unknown author"}
+              {confirm.series_title && <> ({confirm.series_title})</>}
+            </span>
+            <button type="button" className="btn btn-sm btn-primary" disabled={adding} onClick={() => addLink(null, confirm.asin)}>
+              Track it
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => setConfirm(null)}>No</button>
+          </div>
+        )}
+      </form>
       <form className="mb-4 space-y-3" onSubmit={search}>
         <Field label="Search Audible">
           <div className="flex gap-2">
-            <input className="input flex-1" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Title or series" autoFocus />
+            <input className="input flex-1" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Title or series" />
             <button className="btn btn-primary" disabled={searching || q.trim().length < 2}>
               {searching ? <Spinner /> : <Search className="h-4 w-4" />} Search
             </button>

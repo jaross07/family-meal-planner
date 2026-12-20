@@ -129,7 +129,7 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
         </label>
         {loading && <Spinner />}
         <button className="btn btn-sm ml-auto" onClick={() => setWatch(true)}>
-          <Plus className="h-4 w-4" /> Watch author or series
+          <Plus className="h-4 w-4" /> Track book, series or author
         </button>
       </div>
 

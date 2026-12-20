@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -11,20 +14,24 @@ from typing import Any, Literal
 import aiosqlite
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.api.deps import base_settings, current_settings, fetch_all, fetch_one, get_conn, page, require_row
 from backend.audit import audit, audit_changes
 from backend.auth import Actor, require_actor
 from backend.db import get_write_lock
+from backend.catalog_sync import sync_catalog
 from backend.discovery import add_watch_author, add_watch_series
 from backend.edition_coverage import refresh_edition_coverage
+from backend.jobs import local_today
 from backend.normalize import normalize_text
 from backend.providers.audible import AudibleProvider
 from backend.providers.base import ProviderError
+from backend.watch_link import NOT_FOUND_ELSEWHERE, NOT_ON_AUDIBLE, LinkError, parse_link, resolve_link, watch_book
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 OWNED = ("owned", "owned_via_omnibus")
 
@@ -35,7 +42,7 @@ BOOK_COLUMNS = """
     b.id, b.title, b.sequence, b.series_id, b.author_id, b.asin, b.isbn, b.edition_type, b.is_omnibus,
     b.release_date, b.release_status, b.ownership_status, b.match_confidence, b.narrator_mismatch,
     b.audible_plus, b.price_list, b.price_sale, b.price_currency, b.cover_path IS NOT NULL AS has_cover,
-    b.covered_by_edition,
+    b.covered_by_edition, b.watched,
     CASE WHEN b.release_status <> 'released' OR b.release_date >= date('now', '-3 months')
          THEN (SELECT count(*) FROM release_date_history h WHERE h.book_id = b.id AND h.old_date IS NOT NULL)
          ELSE 0 END AS slip_count,
@@ -669,6 +676,82 @@ async def watch_series(body: WatchSeriesIn, actor: Actor = Depends(require_actor
         await audit(conn, actor, "series", series_id, "watchlist", None, body.title.strip())
         await conn.commit()
     return {"series_id": series_id}
+
+
+def _log_task_failure(task: asyncio.Task[Any]) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("series sync after a pasted link failed", exc_info=task.exception())
+
+
+class WatchLinkIn(BaseModel):
+    link: str = Field(min_length=10, max_length=2000)
+
+
+@router.post("/api/watchlist/link", status_code=status.HTTP_201_CREATED)
+async def watch_link(body: WatchLinkIn, request: Request, actor: Actor = Depends(require_actor),
+                     conn: aiosqlite.Connection = Depends(get_conn)) -> Any:
+    """Track a book from a pasted Audible/Amazon link: its series, or the book alone if it has none."""
+    try:
+        link = parse_link(body.link)
+    except LinkError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    cfg = await current_settings(request, conn)
+    audible = AudibleProvider(regions=cfg.audible_regions_list or ["us"], transport=request.app.state.transport)
+    try:
+        # Outside the write lock: these are network calls.
+        book, sure = await resolve_link(link, audible, cfg.HARDCOVER_API_KEY, request.app.state.transport)
+    except LinkError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except (ProviderError, httpx.HTTPError) as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"{getattr(exc, 'provider', 'Lookup').title()} lookup failed; "
+                            "try again later") from exc
+    finally:
+        await audible.aclose()
+    if book is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_ON_AUDIBLE if link.kind == "asin" else NOT_FOUND_ELSEWHERE)
+    asin = book.asin or link.value
+    if not sure:
+        # Matched by title alone: show it and let the user confirm (the UI re-sends the ASIN).
+        return JSONResponse({"kind": "confirm", "asin": asin, "title": book.title, "authors": book.authors,
+                             "series_title": book.primary_series.name if book.primary_series else None})
+    async with get_write_lock():
+        try:
+            found = await watch_book(conn, book, local_today(cfg))
+        except LookupError as exc:
+            await conn.rollback()
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        await audit(conn, actor, "series" if found.kind == "series" else "book",
+                    found.series_id or found.book_id or asin, "watch_link", None, asin)
+        await conn.commit()
+    if found.kind == "series" and found.series_id:
+        # Fill the series in now (one-series catalog sync) instead of at the nightly run.
+        task = asyncio.create_task(sync_catalog(db_path=cfg.db_path, settings=cfg, transport=request.app.state.transport,
+                                                series_ids=[found.series_id], today=local_today(cfg)))
+        background: set[asyncio.Task[Any]] = request.app.state.background
+        background.add(task)
+        task.add_done_callback(background.discard)
+        task.add_done_callback(_log_task_failure)
+    return {"asin": asin, **asdict(found)}
+
+
+class WatchBookIn(BaseModel):
+    watched: bool
+
+
+@router.put("/api/books/{book_id}/watch")
+async def watch_one_book(book_id: str, body: WatchBookIn, actor: Actor = Depends(require_actor),
+                         conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    """Watch or stop watching a book that is in no series (a series book follows its series)."""
+    book = await require_row(conn, "books", book_id)
+    if book["series_id"] is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "this book is in a series; track the series instead")
+    async with get_write_lock():
+        if await audit_changes(conn, actor, "book", book_id, book, {"watched": int(body.watched)}):
+            await conn.execute("UPDATE books SET watched = ? WHERE id = ?", (int(body.watched), book_id))
+        await conn.commit()
+    return {"id": book_id, "watched": body.watched}
 
 
 @router.get("/api/upstream/search")

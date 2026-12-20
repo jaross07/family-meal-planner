@@ -47,6 +47,8 @@ def create_app(
         try:
             yield
         finally:
+            for task in list(app.state.background):  # one-off syncs started by API calls
+                task.cancel()
             scheduler = getattr(app.state, "scheduler", None)
             if scheduler is not None and scheduler.running:
                 scheduler.shutdown(wait=False)
@@ -55,6 +57,7 @@ def create_app(
                   docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
     app.state.settings = cfg
     app.state.transport = transport
+    app.state.background = set()  # one-off tasks started by API calls (kept referenced until done)
     app.state.jwks = JWKSCache(transport)
     app.state.runner = JobRunner(cfg)
     app.state.scheduler = None
