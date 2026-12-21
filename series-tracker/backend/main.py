@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from backend import login
-from backend.api import library, profiles, removals, system
+from backend.api import availability, library, profiles, removals, system
 from backend.auth import JWKSCache
 from backend.config import PROJECT_DIR, Settings, get_settings
 from backend.db import init_db, open_db
@@ -70,6 +70,7 @@ def create_app(
     app.include_router(profiles.router)
     app.include_router(library.router)
     app.include_router(removals.router)
+    app.include_router(availability.router)
 
     dist = PROJECT_DIR / "frontend" / "dist"
     if dist.is_dir():  # Session 5's built UI; the API works without it

@@ -6,6 +6,7 @@ import { MODE_LABEL } from "../views/SeriesList";
 import { OWNED, bookState, cls, editionMatches, fmtDate, fmtTimestamp, seqLabel, splitEditionProgress } from "../util";
 import { Cover, CopyButton, DealBadges, EditionBadge, SlipBadge, StateBadge } from "./book";
 import { NoLongerWantedButton } from "./Removal";
+import { UsenetBadge } from "./Usenet";
 import { Drawer, Empty, ErrorBox, Field, Loading, Spinner, Tabs, Toggle, useAction, useLoad } from "./ui";
 
 type Tab = "books" | "settings" | "audit";
@@ -202,6 +203,7 @@ function BooksTab({
                   {b.match_confidence === "fuzzy" && <span className="badge bg-stone-800 text-stone-400">fuzzy match</span>}
                   <DealBadges book={b} />
                   <SlipBadge book={b} onOpen={() => app.openDateHistory(b.id)} />
+                  {state === "missing" && <UsenetBadge book={{ ...b, author_name: series.author_name }} />}
                 </div>
                 <div className="mt-1 truncate text-xs text-stone-500">
                   {b.release_status === "released" ? (b.release_date ? `Released ${fmtDate(b.release_date)}` : "Release date unknown") : fmtDate(b.release_date)}

@@ -48,6 +48,19 @@ class Settings(BaseSettings):
     AUDIBLE_REGIONS: str = "us,uk"
     ALLOWED_LANGUAGES: str = "en"
 
+    # Usenet availability (Phase 2): search through Prowlarr, send to SABnzbd (admins only)
+    PROWLARR_URL: str = ""
+    PROWLARR_API_KEY: str = ""
+    PROWLARR_CATEGORIES: str = "3030"  # Newznab Audio > Audiobook
+    SABNZBD_URL: str = ""
+    SABNZBD_API_KEY: str = ""
+    SABNZBD_CATEGORY: str = "audiobooks"
+    # The nightly sweep searches at most this many missing books (indexers cap API calls per day),
+    # never-checked first, then the oldest check; 0 turns the sweep off. A book is not searched
+    # again by the sweep within USENET_RECHECK_DAYS.
+    USENET_SWEEP_PER_NIGHT: int = Field(default=100, ge=0, le=1000)
+    USENET_RECHECK_DAYS: int = Field(default=7, ge=1, le=365)
+
     # Notifications & digest schedule
     WEBHOOK_URL: str = ""
     NOTIFY_MODE: Literal["instant", "digest", "hybrid"] = "hybrid"
@@ -74,7 +87,7 @@ class Settings(BaseSettings):
     # Folder with the VM backup's backup.json / drill.json (docs/BACKUP.md); empty hides it.
     VM_BACKUP_STATUS_DIR: str = Field(default_factory=_default_backup_status_dir)
 
-    @field_validator("ABS_URL", "CF_ACCESS_TEAM_DOMAIN", mode="before")
+    @field_validator("ABS_URL", "CF_ACCESS_TEAM_DOMAIN", "PROWLARR_URL", "SABNZBD_URL", mode="before")
     @classmethod
     def _strip_trailing_slash(cls, value: object) -> str:
         if value is None:
@@ -119,6 +132,18 @@ class Settings(BaseSettings):
     @property
     def login_allowed_users(self) -> set[str]:
         return {u.strip().lower() for u in self.LOGIN_ALLOWED_USERS.split(",") if u.strip()}
+
+    @property
+    def prowlarr_categories_list(self) -> list[int]:
+        return [int(c) for c in self.PROWLARR_CATEGORIES.replace(" ", "").split(",") if c.isdigit()]
+
+    @property
+    def usenet_search_configured(self) -> bool:
+        return bool(self.PROWLARR_URL and self.PROWLARR_API_KEY)
+
+    @property
+    def usenet_send_configured(self) -> bool:
+        return bool(self.SABNZBD_URL and self.SABNZBD_API_KEY and self.SABNZBD_CATEGORY)
 
     @property
     def has_abs_credentials(self) -> bool:

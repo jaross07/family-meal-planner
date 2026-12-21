@@ -12,6 +12,8 @@ const PROVIDER_LABEL: Record<string, string> = {
   apple_books: "Apple",
   abs_community: "Community",
   google_books: "Google",
+  prowlarr: "Prowlarr",
+  sabnzbd: "SABnzbd",
 };
 
 const DOT = {

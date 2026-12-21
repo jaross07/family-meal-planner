@@ -11,6 +11,7 @@
 | flush             | every 15 min    |
 | backup            | daily 03:00     |
 | backup_verify     | Sun 04:00       |
+| usenet_sweep      | daily 03:30     |
 
 Each job runs at most once at a time (``max_instances=1``), missed runs are coalesced, and a
 crashed job is logged without stopping the scheduler. The same runner backs
@@ -105,6 +106,8 @@ def build_scheduler(cfg: Settings, runner: JobRunner,
     # 03:00 so the VM backup at 03:15 (scripts/backup.sh) copies tonight's snapshot, not last night's.
     add("backup", CronTrigger(hour=3, minute=0, timezone=tz))
     add("backup_verify", CronTrigger(day_of_week="sun", hour=4, minute=0, timezone=tz))
+    # Inside the VM's 03:00-04:59 no-deploy window, so an auto-deploy doesn't cut the sweep short.
+    add("usenet_sweep", CronTrigger(hour=3, minute=30, timezone=tz))
     return scheduler
 
 

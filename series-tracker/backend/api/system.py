@@ -129,6 +129,19 @@ async def _test_setting(request: Request, cfg: Settings, key: str, value: str) -
                     await provider.aclose()
             if not result.is_healthy:
                 raise ValueError(f"{name} probe: {result.status}")
+        elif key in ("PROWLARR_API_KEY", "SABNZBD_API_KEY"):
+            from backend.health import download_providers
+
+            name = "prowlarr" if key == "PROWLARR_API_KEY" else "sabnzbd"
+            provider = download_providers(trial, transport=transport).get(name)
+            if provider is None:
+                raise ValueError(f"set {'PROWLARR_URL' if name == 'prowlarr' else 'SABNZBD_URL'} in .env first")
+            try:
+                result = await provider.health_check()
+            finally:
+                await provider.aclose()
+            if not result.is_healthy:
+                raise ValueError(f"{name} probe: {result.status}: {result.error_message or ''}".rstrip(": "))
         elif key == "WEBHOOK_URL":
             if value:
                 await dispatcher.make_sender(value, transport)("test", "Series tracker", "Test notification")
@@ -204,7 +217,7 @@ async def delete_setting(
 
 class TriggerIn(BaseModel):
     job: Literal["abs_sync", "health", "catalog_sync", "release_check", "narrator_scan", "digest",
-                 "flush", "backup", "backup_verify"]
+                 "flush", "backup", "backup_verify", "usenet_sweep"]
 
 
 def _start(request: Request, job: str) -> dict[str, Any]:
