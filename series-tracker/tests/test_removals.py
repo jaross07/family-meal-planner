@@ -290,3 +290,18 @@ async def test_sync_leaves_books_alone_when_most_of_the_library_vanishes(tmp_pat
     await sync(cfg, fake)
     owned = await rows(cfg.db_path, "SELECT count(*) AS n FROM books WHERE ownership_status = 'owned'")
     assert owned[0]["n"] == 30
+
+
+async def test_signed_in_user_is_named_even_with_the_dev_proxy_secret(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path, LOGIN_REQUIRED=True)
+    ids = await library(cfg)
+    _, kid = await make_client(cfg, ABSWithLibrary())
+    async with kid:
+        await sign_in(kid, "kid", "pw-kid")
+        resp = await kid.post("/api/removals", json={"kind": "book", "book_id": ids["Book One"]}, headers=M2M)
+        assert resp.status_code == 201
+        entry = (await kid.get("/api/removals", headers=M2M)).json()["requests"][0]
+        assert entry["requested_by"] == "Kid" and entry["mine"]
+        # Still a regular user: no admin decisions through the proxy.
+        resp = await kid.post(f"/api/removals/{entry['id']}/decide", json={"decision": "kept"}, headers=M2M)
+        assert resp.status_code == 403

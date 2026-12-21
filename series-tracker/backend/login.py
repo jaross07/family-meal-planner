@@ -235,6 +235,9 @@ async def login_middleware(request: Request, call_next: Any) -> Any:
             request.state.user = await session_user(request)
         return await call_next(request)
     if _has_write_secret(request):
+        # Scripts need no sign-in. A signed-in browser behind the local dev proxy (which adds the
+        # secret) still acts as its ABS user, so marks and the audit name the person.
+        request.state.user = await session_user(request)
         return await call_next(request)
     user = await session_user(request)
     if user is None:

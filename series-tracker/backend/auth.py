@@ -112,14 +112,14 @@ async def require_actor(request: Request) -> Actor:
     # here with it. Browsers mark such requests; only the tracker's own pages may make changes.
     if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "changes must come from the tracker's own pages")
-    secret = request.headers.get(WRITE_SECRET_HEADER)
-    if secret and cfg.API_WRITE_SECRET and hmac.compare_digest(secret.encode(), cfg.API_WRITE_SECRET.encode()):
-        return Actor("m2m", "m2m")
     # Signed in with an Audiobookshelf account (backend/login.py): the middleware already checked
-    # the session, and with sign-in on nothing else gets this far.
+    # the session. It wins over the write secret, which the local dev proxy adds to every request.
     user = getattr(request.state, "user", None)
     if user is not None:
         return Actor(user.username, "person")
+    secret = request.headers.get(WRITE_SECRET_HEADER)
+    if secret and cfg.API_WRITE_SECRET and hmac.compare_digest(secret.encode(), cfg.API_WRITE_SECRET.encode()):
+        return Actor("m2m", "m2m")
     if cfg.LOGIN_REQUIRED:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "sign_in_required")
     token = request.headers.get(CF_JWT_HEADER)
