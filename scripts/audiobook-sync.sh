@@ -33,6 +33,9 @@ MAX_DROP_PCT="${MAX_DROP_PCT:-10}"        # refuse when the library shrank by mo
 MIN_FILES="${MIN_FILES:-100}"             # refuse when the library has fewer files than this
 MAX_DURATION="${MAX_DURATION:-20h}"       # stop starting new uploads after this long
 TRANSFERS="${TRANSFERS:-4}"
+# rclone keeps up to TRANSFERS chunks per large file in memory, so the upload
+# uses up to TRANSFERS x TRANSFERS x B2_CHUNK_SIZE of RAM (4 x 4 x 32M = 512 MB).
+B2_CHUNK_SIZE="${B2_CHUNK_SIZE:-32M}"
 BWLIMIT="${BWLIMIT:-}"                    # e.g. 20M (bytes/s); empty = no limit
 AUDIOBOOKS_WARN_GB="${AUDIOBOOKS_WARN_GB:-2000}"
 STATUS_DIR="${STATUS_DIR:-$HOME/backups/status}"
@@ -99,7 +102,7 @@ main() {
   #    newer versions); here it only means the rest is picked up next night.
   local runlog="$STATE_DIR/last-run.log" rc=0
   local args=(sync "$SRC" "$DEST" "${filters[@]}" --max-delete "$MAX_DELETE"
-              --transfers "$TRANSFERS" --checkers 8 --fast-list --retries 5 --low-level-retries 20
+              --transfers "$TRANSFERS" --b2-chunk-size "$B2_CHUNK_SIZE" --checkers 8 --fast-list --retries 5 --low-level-retries 20
               --max-duration "$MAX_DURATION" --cutoff-mode soft
               --use-json-log --log-level INFO --stats 10m --stats-log-level NOTICE)
   [ -n "$BWLIMIT" ] && args+=(--bwlimit "$BWLIMIT")
@@ -128,7 +131,7 @@ PY
     false
   fi
   if [ "$rc" != 0 ] && grep -q 'max transfer duration reached' "$runlog" \
-     && ! grep '"level":"error"' "$runlog" | grep -v 'max transfer duration reached\|Fatal error received' | grep -q .; then
+     && ! grep '"level":"error"' "$runlog" | grep -v 'max transfer duration reached\|Fatal error received\|not deleting' | grep -q .; then
     rc=10
   fi
   case "$rc" in

@@ -51,9 +51,25 @@ if [ ! -f "$SEEDBOX_SSH_KEY" ] || ! ssh-keygen -F "${SEEDBOX_HOST#*@}" >/dev/nul
   echo "No seedbox ssh key or known host yet: run scripts/setup-seedbox-backup.sh first."
   exit 1
 fi
-# known_hosts_file makes rclone check the seedbox's host key, like ssh does.
+# rclone 1.60 checks the host key against known_hosts_file but can't pick
+# which key type to ask for, so it needs every key type the seedbox has (the
+# settings backup only saved the ed25519 one). Read them over an ssh
+# connection that the saved ed25519 key already verified.
+KNOWN_HOSTS="$HOME/.config/fmp/whatbox_known_hosts"
+mkdir -p "$(dirname "$KNOWN_HOSTS")"
+ssh -i "$SEEDBOX_SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 "$SEEDBOX_HOST" \
+    'cat /etc/ssh/ssh_host_*_key.pub' 2>/dev/null \
+  | awk -v h="${SEEDBOX_HOST#*@}" 'NF >= 2 && $1 ~ /^(ssh|ecdsa)-/ { print h, $1, $2 }' > "$KNOWN_HOSTS.new" || true
+if [ -s "$KNOWN_HOSTS.new" ]; then
+  mv "$KNOWN_HOSTS.new" "$KNOWN_HOSTS"
+else
+  rm -f "$KNOWN_HOSTS.new"
+  echo "Could not read the seedbox's host keys; using ~/.ssh/known_hosts (may fail with 'key mismatch')."
+  cp ~/.ssh/known_hosts "$KNOWN_HOSTS"
+fi
+echo "Seedbox host keys: $(awk '{ print $2 }' "$KNOWN_HOSTS" | paste -sd ' ')"
 rclone config create "$SFTP_REMOTE" sftp host="${SEEDBOX_HOST#*@}" user="${SEEDBOX_HOST%@*}" \
-  key_file="$SEEDBOX_SSH_KEY" known_hosts_file="$HOME/.ssh/known_hosts" shell_type=unix \
+  key_file="$SEEDBOX_SSH_KEY" known_hosts_file="$KNOWN_HOSTS" shell_type=unix \
   md5sum_command=md5sum sha1sum_command=sha1sum >/dev/null
 echo "Top folders in ${SRC#*:}:"
 rclone lsf --dirs-only --max-depth 1 "$SRC" | head -n 5
@@ -131,12 +147,19 @@ else
 fi
 
 say "Timers"
-for unit in fmp-audiobook-sync.service fmp-audiobook-sync.timer fmp-audiobook-verify.service fmp-audiobook-verify.timer; do
-  sudo install -m 0644 "$REPO_DIR/infra/systemd/$unit" "/etc/systemd/system/$unit"
-done
-sudo systemctl daemon-reload
-sudo systemctl enable --now fmp-audiobook-sync.timer fmp-audiobook-verify.timer
-systemctl list-timers 'fmp-audiobook*'
+# The units run the scripts from the VM's main checkout; until this is merged
+# and deployed there, leave them off (setup run from a test checkout).
+if [ ! -x /home/ubuntu/family-meal-planner/scripts/audiobook-sync.sh ]; then
+  echo "~/family-meal-planner doesn't have the audiobook scripts yet (not merged/deployed),"
+  echo "so the timers are not installed. Re-run this script from there after the merge."
+else
+  for unit in fmp-audiobook-sync.service fmp-audiobook-sync.timer fmp-audiobook-verify.service fmp-audiobook-verify.timer; do
+    sudo install -m 0644 "$REPO_DIR/infra/systemd/$unit" "/etc/systemd/system/$unit"
+  done
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now fmp-audiobook-sync.timer fmp-audiobook-verify.timer
+  systemctl list-timers 'fmp-audiobook*'
+fi
 
 say "SAVE THIS in your password manager (as a secure note)"
 echo "Without it the audiobook backup can't be read if the VM is lost. It is an"

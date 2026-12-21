@@ -3,7 +3,7 @@
 # (docs/AUDIOBOOK_BACKUP.md). Run from the VM.
 #
 # Picks VERIFY_FILES random books' files (up to VERIFY_MAX_GB in all) that are
-# older than two days on the seedbox, so last night's backup has them,
+# older than two days on the seedbox and already in the backup,
 # downloads each from both the seedbox and B2 (decrypting it) and compares the
 # contents byte for byte. Nothing is written to disk. Writes
 # $STATUS_DIR/audiobooks-verify.json.
@@ -57,7 +57,19 @@ main() {
   trap 'rm -f "$LISTING" "$SAMPLE"' EXIT
   local listing="$LISTING" sample="$SAMPLE"
   rclone lsf -R --files-only --format sp --separator $'\t' --min-age 2d "${filters[@]}" "$SRC" > "$listing"
-  FAIL_MSG="No files older than two days on the seedbox to check."
+  # Only files the backup already holds: the organizer moves books in with
+  # their old dates, so "older than two days" alone could pick one that
+  # arrives after last night's run. Files missing from B2 are the sync's job.
+  FAIL_MSG="Could not list the backup in B2 ($DEST)."
+  rclone lsf -R --files-only "$DEST" > "$sample"
+  python3 - "$listing" "$sample" <<'PY'
+import sys
+src, dest = sys.argv[1], sys.argv[2]
+have = set(open(dest, encoding="utf-8", errors="surrogateescape").read().splitlines())
+rows = [l for l in open(src, encoding="utf-8", errors="surrogateescape") if l.rstrip("\n").partition("\t")[2] in have]
+open(src, "w", encoding="utf-8", errors="surrogateescape").writelines(rows)
+PY
+  FAIL_MSG="No files older than two days that are in both the seedbox and B2 to check."
   [ -s "$listing" ]
 
   # Random files, skipping any that would take the total past VERIFY_MAX_GB.
