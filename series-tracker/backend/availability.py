@@ -120,6 +120,8 @@ def score_release(book: BookRef, release_title: str) -> float | None:
     if _ABRIDGED.search(rel_text) and "unabridged" not in rel:
         return None
     title_words = _significant(main_title(book.title, book.series_title)) or _tokens(book.title)
+    # "Carl's" normalizes to "carl s"; a lone letter is noise that release names often drop.
+    title_words = [w for w in title_words if len(w) > 1 or w.isdigit()] or title_words
     if not title_words or not all(w in rel for w in title_words):
         return None
     title_numbers = set(_NUMBER.findall(" ".join(title_words)))
@@ -229,7 +231,8 @@ async def search_usenet(conn: aiosqlite.Connection, cfg: Settings, book_id: str,
     book = await _book_ref(conn, book_id)
     if book is None:
         raise LookupError("book not found")
-    provider = _prowlarr(cfg, transport)
+    # No retry: someone is waiting, and Cloudflare gives up on a request after 100 seconds.
+    provider = _prowlarr(cfg, transport, max_retries=0)
     try:
         query, count, hits, error = await _search_one(provider, book)
     finally:
@@ -263,6 +266,10 @@ class SendError(RuntimeError):
     """A send that failed in a way the person should see (no secrets in the message)."""
 
 
+class AlreadySent(RuntimeError):
+    """The same release was sent for this book in the last day."""
+
+
 async def send_to_sabnzbd(conn: aiosqlite.Connection, cfg: Settings, book_id: str, guid: str, sent_by: str,
                           transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
     """Fetch the release's NZB through Prowlarr and queue it in SABnzbd's audiobooks category.
@@ -279,6 +286,13 @@ async def send_to_sabnzbd(conn: aiosqlite.Connection, cfg: Settings, book_id: st
         raise LookupError("that release is no longer listed for this book; check again")
     if not hit["download_url"]:
         raise SendError("this release has no download link")
+    cursor = await conn.execute(
+        "SELECT sent_by, sent_at FROM availability_sends WHERE book_id = ? AND guid = ? AND status = 'sent' "
+        "AND sent_at >= datetime('now', '-1 day')", (book_id, guid))
+    earlier = await cursor.fetchone()
+    await cursor.close()
+    if earlier is not None:  # a double click, or two admins at once: SABnzbd would download it twice
+        raise AlreadySent(f"{earlier['sent_by']} already sent this release at {earlier['sent_at']} UTC")
     prowlarr = _prowlarr(cfg, transport)
     sab = SABnzbdClient(cfg.SABNZBD_URL, cfg.SABNZBD_API_KEY, cfg.SABNZBD_CATEGORY, transport=transport)
     job_id: str | None = None

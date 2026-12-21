@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from backend.api.deps import current_settings, get_conn, require_row
 from backend.audit import audit
 from backend.auth import Actor, require_actor
-from backend.availability import SendError, availability_for, search_usenet, send_to_sabnzbd, usenet_status
+from backend.availability import AlreadySent, SendError, availability_for, search_usenet, send_to_sabnzbd, usenet_status
 from backend.db import get_write_lock
 from backend.login import require_admin
 
@@ -66,6 +66,8 @@ async def book_usenet_send(book_id: str, body: SendIn, request: Request, actor: 
         result = await send_to_sabnzbd(conn, cfg, book_id, body.guid, actor.name, transport=request.app.state.transport)
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except AlreadySent as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except SendError as exc:
         logger.warning("SABnzbd send for %s failed: %s", book_id, exc)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Couldn't send it to SABnzbd: {exc}") from exc

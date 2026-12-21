@@ -58,11 +58,16 @@ class Usenet(ABSLogin):
         self.sab_added: list[httpx.Request] = []
         self.sab_answer: dict[str, Any] = {"status": True, "nzo_ids": ["SABnzbd_nzo_1"]}
         self.sab_cats = ["*", "audiobooks", "tv"]
+        self.redirect_to_indexer = False
+        self.indexer_requests: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         url = request.url
+        if url.host == "indexer.example":
+            self.indexer_requests.append(request)
+            return httpx.Response(200, content=self.nzb)
         if url.host == "prowlarr.example":
-            assert request.headers.get("X-Api-Key") == "prowl-key"
+            assert request.headers.get("X-Api-Key") == "prowl-key" or url.path.endswith("/download")
             if url.path == "/api/v1/search":
                 params = parse_qs(url.query.decode())
                 self.searches.append(params)
@@ -75,6 +80,8 @@ class Usenet(ABSLogin):
                 return httpx.Response(200, json=[{"id": 7, "enable": True, "protocol": "usenet"}])
             if url.path.endswith("/download"):
                 self.downloads.append(str(url))
+                if self.redirect_to_indexer:
+                    return httpx.Response(302, headers={"Location": "https://indexer.example/getnzb/abc"})
                 return httpx.Response(200, content=self.nzb)
         if url.host == "sab.example" and url.path == "/api":
             params = dict(url.params)
@@ -124,6 +131,8 @@ def test_release_matching_rules() -> None:
     vol = BookRef("v", "The Wandering Inn, Volume 2", "Pirateaba", "The Wandering Inn")
     assert score_release(vol, "Pirateaba - The Wandering Inn Volume 2 [m4b]") is not None
     assert score_release(vol, "Pirateaba - The Wandering Inn Volume 3 [m4b]") is None
+    carl = BookRef("c", "Carl's Doomsday Scenario", "Matt Dinniman", "Dungeon Crawler Carl")
+    assert score_release(carl, "Matt Dinniman - Dungeon Crawler Carl 2 - Carls Doomsday Scenario") is not None
 
     assert main_title("Unsouled: Cradle, Book 1") == "Unsouled"
     assert main_title("Magician: Apprentice") == "Magician: Apprentice"  # short main part keeps its subtitle
@@ -191,6 +200,9 @@ async def test_check_and_send_admins_only(tmp_path: Path) -> None:
         resp = await justin.post(f"/api/books/{ids['Soulsmith']}/usenet/send", json={"guid": "g-good"})
         assert resp.status_code == 200, resp.text
         assert resp.json()["marked_acquiring"] and resp.json()["client_job_id"] == "SABnzbd_nzo_1"
+        # A second click on the same release doesn't queue it twice.
+        resp = await justin.post(f"/api/books/{ids['Soulsmith']}/usenet/send", json={"guid": "g-good"})
+        assert resp.status_code == 409 and "already sent" in resp.json()["detail"] and len(upstream.sab_added) == 1
 
     assert "apikey=prowl-key" in upstream.downloads[0]
     sent = upstream.sab_added[0]
@@ -205,7 +217,7 @@ async def test_check_and_send_admins_only(tmp_path: Path) -> None:
     assert [a["field"] for a in audit] == ["usenet_send", "ownership_status"]
 
 
-async def test_failed_send_is_recorded_and_book_stays_missing(tmp_path: Path) -> None:
+async def test_failed_sends_are_recorded_and_the_key_never_leaks(tmp_path: Path) -> None:
     cfg = usenet_settings(tmp_path)
     ids = await wanted_library(cfg)
     upstream = Usenet()
@@ -226,8 +238,15 @@ async def test_failed_send_is_recorded_and_book_stays_missing(tmp_path: Path) ->
 
         avail = (await client.get(f"/api/books/{ids['Soulsmith']}/availability", headers=M2M)).json()
         assert [s["status"] for s in avail["sends"]] == ["failed", "failed"]
-    book = (await rows(cfg.db_path, "SELECT ownership_status FROM books WHERE id = ?", (ids["Soulsmith"],)))[0]
-    assert book["ownership_status"] == "missing"
+
+        # Prowlarr redirecting to the indexer: the Prowlarr key must not follow.
+        upstream.nzb = NZB
+        upstream.redirect_to_indexer = True
+        resp = await client.post(f"/api/books/{ids['Soulsmith']}/usenet/send", json={"guid": "g1"}, headers=M2M)
+        assert resp.status_code == 200, resp.text
+        leaked = upstream.indexer_requests[0]
+        assert "prowl-key" not in str(leaked.url) and "x-api-key" not in leaked.headers
+    assert len(upstream.sab_added) == 2  # the refused one and the one that worked; the bad NZB never got there
 
 
 async def test_not_configured(tmp_path: Path) -> None:

@@ -122,8 +122,10 @@ class ProwlarrProvider(BaseProvider):
         if not self.configured:
             raise ProviderError(self.name, "PROWLARR_URL and PROWLARR_API_KEY must be set")
         # request() also enforces the host allowlist, so a stored URL can't point anywhere else.
+        # The key goes in the query only, never in a header: Prowlarr may redirect to the indexer,
+        # and httpx would carry a custom header there (a redirect doesn't carry the old query).
         resp = await self.request("GET", _with_api_key(download_url, self.api_key),
-                                  headers={**self._headers(), "Accept": "application/x-nzb, */*"})
+                                  headers={"Accept": "application/x-nzb, */*"})
         body = resp.content
         if len(body) > MAX_NZB_BYTES:
             raise ProviderError(self.name, "the NZB file is too large")
