@@ -206,11 +206,14 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
             </a>
             <SearchBox onPick={onSearchPick} />
             <div className="ml-auto flex items-center gap-2">
-              <ProfileSwitcher profiles={profiles} value={profileId} onChange={setProfileId} />
+              {/* Signed in, the profile choice lives in the user menu; without sign-in it stays here. */}
+              {!me.login_required && <ProfileSwitcher profiles={profiles} value={profileId} onChange={setProfileId} />}
               <ScanButton running={health?.jobs.running.includes("abs_sync") ?? false} onStarted={loadHealth} />
               <ThemePicker />
               {admin && <SettingsButton onClick={() => setSettingsTab("keys")} alert={(stats?.notifications_failed ?? 0) > 0} />}
-              {me.login_required && <UserMenu username={me.username} admin={admin} onSignOut={onSignOut} />}
+              {me.login_required && (
+                <UserMenu username={me.username} admin={admin} onSignOut={onSignOut} profiles={profiles} profileId={profileId} onProfile={setProfileId} />
+              )}
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-0">
