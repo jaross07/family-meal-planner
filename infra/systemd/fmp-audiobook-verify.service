@@ -1,0 +1,15 @@
+[Unit]
+Description=Monthly check that a sample of the audiobooks in B2 match the seedbox
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+EnvironmentFile=-/etc/default/fmp-audiobook-backup
+ExecStart=/home/ubuntu/family-meal-planner/scripts/audiobook-verify.sh
+Nice=10
+IOSchedulingClass=idle
+# Waits for a running backup to finish first.
+TimeoutStartSec=24h

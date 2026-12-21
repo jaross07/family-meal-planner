@@ -38,10 +38,6 @@ set up on the VM 2026-12-20.
 
 ### To do
 
-- **Phase 2: back up audiobooks to Backblaze B2.** Books only, not podcasts
-  or video; about $9 a month for ~1.3 TB. Waiting on Justin to open a B2
-  account and make a private bucket. Plan is in docs/SEEDBOX_BACKUP.md,
-  "Phase 2". (2026-12-20)
 - **Delete the old manual ABS backups on the seedbox** once the first backup
   is confirmed: `~/abs_backup.tar.gz` and `~/abs_backup_2026-12-07_2315.tar.gz`
   (3.7 GB together). (2026-12-20)
@@ -52,6 +48,36 @@ set up on the VM 2026-12-20.
   `OFFSITE_MAX_GB=8` in the same bucket the seedbox backup now shares, and
   the R2 free tier is 10 GB for the whole bucket. Something like 6 GB would
   keep the two under 10 GB together. (2026-12-20)
+
+## Audiobook backup (Whatbox audiobooks to Backblaze B2)
+
+Docs: [docs/AUDIOBOOK_BACKUP.md](docs/AUDIOBOOK_BACKUP.md). Phase 2 of the
+seedbox backup, built 2026-12-21. B2 bucket `nobleshrew-audiobooks` and its
+key made by Justin 2026-12-21.
+
+### Monitor / follow up
+
+- **Watch the first upload finish.** About 1.3 TB; each night's run stops
+  after 20 hours with a "Not finished" warning until it is done. Done when
+  `~/backups/status/audiobooks.json` shows `"complete": true`. Then run the
+  check once by hand (`sudo systemctl start fmp-audiobook-verify.service`).
+  (2026-12-21)
+- **Check the B2 bill after the first month.** Expected about $9 a month for
+  1.3 TB plus 30 days of deleted versions; the tracker shows the bucket size.
+  (2026-12-21)
+- **Try a point-in-time restore once on real B2.** Copy a throwaway file into
+  `~/media/Audiobooks` on the seedbox, let one nightly run back it up, delete
+  it, let the next run hide it, then bring it back with
+  `audiobook-restore.sh --at <time before the delete> to-seedbox <its folder>`.
+  The stand-in test couldn't cover `--at`. (2026-12-21)
+
+### To do
+
+Nothing yet.
+
+### Enhancements / ideas
+
+Nothing yet.
 
 ## Whatbox seedbox (MediaServer repo)
 

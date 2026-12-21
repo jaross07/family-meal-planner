@@ -1,0 +1,17 @@
+[Unit]
+Description=Nightly backup of the seedbox audiobooks to Backblaze B2
+Wants=network-online.target
+After=network-online.target
+# Named "sync", not "backup", on purpose: auto-deploy waits while any
+# fmp-*backup* unit runs, and the first upload runs most of each day.
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+EnvironmentFile=-/etc/default/fmp-audiobook-backup
+ExecStart=/home/ubuntu/family-meal-planner/scripts/audiobook-sync.sh
+Nice=10
+IOSchedulingClass=idle
+# MAX_DURATION (20h) stops new uploads; this is the hard stop.
+TimeoutStartSec=23h

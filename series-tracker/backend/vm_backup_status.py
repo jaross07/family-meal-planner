@@ -8,7 +8,8 @@ Judging follows the writer's rules: red when a run failed, the backup is more th
 (a missed night) or the drill more than 8 days old; amber when a run reported a warning; green
 otherwise. A missing file means that job has not run yet; for the optional seedbox files
 (docs/SEEDBOX_BACKUP.md) and the auto-deploy's deploy.json (docs/DEPLOY.md) it means that isn't
-set up, and they are left out.
+set up, and they are left out. The same goes for the audiobook backup's audiobooks.json and
+audiobooks-verify.json (docs/AUDIOBOOK_BACKUP.md).
 """
 
 from __future__ import annotations
@@ -25,11 +26,15 @@ MAX_AGE = {
     # so a missing file means "not set up" and is left out rather than shown.
     "seedbox": timedelta(hours=36),
     "seedbox-drill": timedelta(days=8),
+    # The audiobook backup to Backblaze B2 (docs/AUDIOBOOK_BACKUP.md): nightly, plus a check on the
+    # first Sunday of each month. Optional like the seedbox files.
+    "audiobooks": timedelta(hours=36),
+    "audiobooks-verify": timedelta(days=40),
     # scripts/auto-deploy.sh writes deploy.json only when it deploys or fails, so age means
     # nothing; a failure (red) is what matters. Optional: missing until auto-deploy is set up.
     "deploy": timedelta(days=36500),
 }
-OPTIONAL = ("seedbox", "seedbox-drill", "deploy")
+OPTIONAL = ("seedbox", "seedbox-drill", "audiobooks", "audiobooks-verify", "deploy")
 MAX_FILE_BYTES = 64 * 1024
 LEVELS = ("unknown", "green", "amber", "red")
 
@@ -87,7 +92,7 @@ def judge(kind: str, data: dict[str, Any] | None, now: datetime, error: str | No
     if isinstance(data.get("local"), dict):
         local = data["local"]
         out["local_bytes"] = local.get("bytes") if isinstance(local.get("bytes"), int) else None
-    if isinstance(data.get("offsite"), dict):  # backup.json and seedbox.json
+    if isinstance(data.get("offsite"), dict):  # backup.json, seedbox.json and audiobooks.json
         offsite = data["offsite"]
         out["offsite"] = {k: offsite.get(k) for k in ("status", "total_bytes", "warn_bytes", "max_bytes")
                           if isinstance(offsite.get(k), (int, str))}
@@ -97,6 +102,16 @@ def judge(kind: str, data: dict[str, Any] | None, now: datetime, error: str | No
         box = data["seedbox"]
         out["seedbox"] = {k: box.get(k) for k in ("databases", "media_files", "media_bytes", "bucket_bytes")
                           if isinstance(box.get(k), int)}
+    if kind == "audiobooks" and isinstance(data.get("audiobooks"), dict):
+        books = data["audiobooks"]
+        out["audiobooks"] = {k: books.get(k) for k in ("files", "bytes", "copied_files", "copied_bytes", "deleted_files")
+                             if isinstance(books.get(k), int) and not isinstance(books.get(k), bool)}
+        if isinstance(books.get("complete"), bool):
+            out["audiobooks"]["complete"] = books["complete"]
+    if kind == "audiobooks-verify" and isinstance(data.get("verify"), dict):
+        check = data["verify"]
+        out["verify"] = {k: check.get(k) for k in ("files", "bytes", "differences")
+                         if isinstance(check.get(k), int) and not isinstance(check.get(k), bool)}
     return out
 
 
