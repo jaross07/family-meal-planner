@@ -123,6 +123,8 @@ export type EditionPref = "standard" | "dramatized" | "both";
 
 export interface Book {
   id: string;
+  /** Owned and linked to a library item in Audiobookshelf. */
+  on_server?: number;
   title: string;
   sequence: string | null;
   series_id: string | null;
@@ -196,6 +198,7 @@ export interface Stats {
   authors_followed: number;
   acquiring: number;
   notifications_failed: number;
+  removals_open?: number;
   last_runs: { job_type: string; status: string; started_at: string; finished_at: string | null }[];
 }
 
@@ -425,4 +428,68 @@ export interface UpstreamHit {
   release_date: string | null;
   owned: boolean;
   series: { name: string; sequence: string | null; asin: string | null }[];
+}
+
+// -- removal list (backend/api/removals.py) ------------------------------------------------------
+
+export interface RemovalItem {
+  abs_item_id: string;
+  title: string;
+  rel_path?: string | null;
+  size_bytes: number | null;
+  abs_link?: string | null;
+}
+
+export interface RemovalListening {
+  username: string;
+  title: string | null;
+  progress: number;
+  is_finished: boolean;
+  in_progress: boolean;
+  recent: boolean;
+  on_request: boolean;
+  last_update: number | null;
+}
+
+export interface RemovalRequest {
+  id: string;
+  kind: "book" | "series";
+  book_id: string | null;
+  series_id: string | null;
+  title: string;
+  author_name: string | null;
+  series_title: string | null;
+  sequence: string | null;
+  has_cover: boolean;
+  requested_by: string;
+  note: string | null;
+  status: "open" | "kept" | "removed" | "withdrawn";
+  created_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  items: RemovalItem[];
+  size_bytes: number;
+  still_wanted_by: { username: string; created_at: string }[];
+  listening: RemovalListening[];
+  warning: boolean;
+  mine: boolean;
+  i_still_want: boolean;
+}
+
+export interface RemovalList {
+  requests: RemovalRequest[];
+  open_count: number;
+  open_bytes: number;
+  listening_fresh: boolean;
+}
+
+export interface RemovalTarget {
+  id: string;
+  kind: "book" | "series";
+  requested_by: string;
+}
+
+export interface RemovalTargets {
+  books: Record<string, RemovalTarget>;
+  series: Record<string, RemovalTarget>;
 }

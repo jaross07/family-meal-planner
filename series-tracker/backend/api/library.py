@@ -42,7 +42,7 @@ BOOK_COLUMNS = """
     b.id, b.title, b.sequence, b.series_id, b.author_id, b.asin, b.isbn, b.edition_type, b.is_omnibus,
     b.release_date, b.release_status, b.ownership_status, b.match_confidence, b.narrator_mismatch,
     b.audible_plus, b.price_list, b.price_sale, b.price_currency, b.cover_path IS NOT NULL AS has_cover,
-    b.covered_by_edition, b.watched,
+    b.covered_by_edition, b.watched, b.abs_item_id IS NOT NULL AS on_server,
     CASE WHEN b.release_status <> 'released' OR b.release_date >= date('now', '-3 months')
          THEN (SELECT count(*) FROM release_date_history h WHERE h.book_id = b.id AND h.old_date IS NOT NULL)
          ELSE 0 END AS slip_count,
@@ -85,7 +85,8 @@ async def dashboard(conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str,
                (SELECT count(*) FROM narrators WHERE followed = 1) AS narrators_followed,
                (SELECT count(*) FROM authors WHERE watch_new_series = 1 AND ignored = 0) AS authors_followed,
                (SELECT count(*) FROM books WHERE ownership_status = 'pending_ingest') AS acquiring,
-               (SELECT count(*) FROM notifications_log WHERE delivery_status = 'failed') AS notifications_failed
+               (SELECT count(*) FROM notifications_log WHERE delivery_status = 'failed') AS notifications_failed,
+               (SELECT count(*) FROM removal_requests WHERE status = 'open') AS removals_open
         """,
     )
     runs = await fetch_all(

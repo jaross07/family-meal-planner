@@ -9,6 +9,9 @@ export interface AppActions {
   /** Bumped by changed(): open drawers reload when something else edited the data. */
   version: number;
   profileId: string | null;
+  /** Who is signed in (null with sign-in turned off) and whether they are an ABS admin. */
+  username: string | null;
+  admin: boolean;
 }
 
 export const AppCtx = createContext<AppActions>({
@@ -18,6 +21,8 @@ export const AppCtx = createContext<AppActions>({
   changed: () => {},
   version: 0,
   profileId: null,
+  username: null,
+  admin: false,
 });
 
 export const useApp = () => useContext(AppCtx);

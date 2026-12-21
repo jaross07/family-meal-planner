@@ -182,3 +182,16 @@ export function bookContext(b: Pick<Book, "series_title" | "sequence" | "author_
   if (b.series_title) return `${b.series_title} ${seqLabel(b.sequence)}`.trim() + (b.author_name ? ` · ${b.author_name}` : "");
   return `${b.author_name ?? "Unknown author"} · not in a series`;
 }
+
+/** "1.4 GB" / "620 MB" for a byte count; "" when unknown. */
+export function fmtBytes(bytes: number | null | undefined): string {
+  if (!bytes || bytes <= 0) return "";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = bytes;
+  let i = 0;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
