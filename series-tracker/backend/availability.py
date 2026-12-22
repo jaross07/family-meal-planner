@@ -3,7 +3,7 @@
 Usenet, Justin's picks:
 
 * searched through Prowlarr's Usenet indexers, audiobook category only;
-* a nightly sweep (``usenet_sweep``, 03:30 Pacific) and an on-demand check from a book;
+* a nightly sweep (``usenet_sweep``, 03:05 Pacific) and an on-demand check from a book;
 * only Audiobookshelf admins can send a release to SABnzbd.
 
 Indexers cap API calls per day, so the sweep searches at most USENET_SWEEP_PER_NIGHT books a night,
@@ -50,6 +50,9 @@ _AUDIO = frozenset({"m4b", "mp3", "audiobook", "aac", "flac", "unabridged", "aud
 _DRAMATIZED = frozenset({"graphicaudio", "dramatized", "dramatised", "full cast", "fullcast"})
 _ABRIDGED = re.compile(r"\babridged\b")
 _NUMBER = re.compile(r"\d+")
+# An explicit position in a release name: "book 5", "volume 05", "vol 5", "part 2".
+_POSITION = re.compile(r"\b(?:book|volume|vol|part)\s+0*(\d{1,3})\b")
+_sending: set[tuple[str, str]] = set()  # (book_id, guid) being sent right now
 
 
 def _utc_now() -> str:
@@ -104,6 +107,7 @@ class BookRef:
     author_name: str | None
     series_title: str | None = None
     edition_type: str = "standard"
+    sequence: float | None = None  # position in the series it is wanted in
 
 
 def score_release(book: BookRef, release_title: str) -> float | None:
@@ -125,8 +129,22 @@ def score_release(book: BookRef, release_title: str) -> float | None:
     if not title_words or not all(w in rel for w in title_words):
         return None
     title_numbers = set(_NUMBER.findall(" ".join(title_words)))
-    if title_numbers and not title_numbers <= set(_NUMBER.findall(rel_text)):
+    # Whole-number words only: "m4b" and "64kbps" are not book numbers.
+    rel_numbers = {t.lstrip("0") or "0" for t in rel_tokens if t.isdigit()}
+    if title_numbers and not {n.lstrip("0") or "0" for n in title_numbers} <= rel_numbers:
         return None
+    if book.sequence is not None and book.sequence == int(book.sequence):
+        seq = str(int(book.sequence))
+        marked = {m.lstrip("0") or "0" for m in _POSITION.findall(rel_text)}
+        if marked and seq not in marked and not title_numbers:
+            return None  # "Book 5" in the name, and this is book 2
+        series_set = set(_significant(book.series_title or ""))
+        if series_set and set(title_words) <= series_set and not title_numbers:
+            # The book is named after its series ("Dungeon Crawler Carl", book 1): every later
+            # book's release has those words too, so the number in the name must be this one's.
+            small = {n for n in rel_numbers if len(n) <= 2}
+            if small and seq not in small:
+                return None
     surname = author_key(book.author_name)
     has_author = bool(surname) and surname in rel
     series_words = _significant(book.series_title or "")
@@ -169,15 +187,18 @@ def match_releases(book: BookRef, releases: list[Release]) -> list[tuple[Release
 
 async def _book_ref(conn: aiosqlite.Connection, book_id: str) -> BookRef | None:
     cursor = await conn.execute(
-        """SELECT b.id, b.title, b.edition_type, a.name AS author_name,
-                  COALESCE((SELECT m.series_title FROM v_missing_books m WHERE m.id = b.id), s.title) AS series_title
-           FROM books b JOIN authors a ON a.id = b.author_id LEFT JOIN series s ON s.id = b.series_id
+        """SELECT b.id, b.title, b.edition_type, a.name AS author_name, w.series_title AS wanted_series,
+                  s.title AS main_series, w.effective_sequence, COALESCE(b.manual_sequence, b.sequence_num) AS own_sequence
+           FROM books b LEFT JOIN v_missing_books w ON w.id = b.id JOIN authors a ON a.id = b.author_id LEFT JOIN series s ON s.id = b.series_id
            WHERE b.id = ?""", (book_id,))
     row = await cursor.fetchone()
     await cursor.close()
     if row is None:
         return None
-    return BookRef(row["id"], row["title"], row["author_name"], row["series_title"], row["edition_type"])
+    wanted = row["wanted_series"] is not None
+    return BookRef(row["id"], row["title"], row["author_name"],
+                   row["wanted_series"] if wanted else row["main_series"], row["edition_type"],
+                   row["effective_sequence"] if wanted else row["own_sequence"])
 
 
 async def record_check(conn: aiosqlite.Connection, book_id: str, source: str, query: str,
@@ -277,15 +298,29 @@ async def send_to_sabnzbd(conn: aiosqlite.Connection, cfg: Settings, book_id: st
     Records the send (sent or failed). On success a missing book is marked Acquiring, so it leaves
     the Missing list while the download reaches Audiobookshelf."""
     cursor = await conn.execute(
-        """SELECT h.*, b.title AS book_title, b.ownership_status, a.name AS author_name
+        """SELECT h.*, b.title AS book_title, b.ownership_status AS book_status, a.name AS author_name
            FROM availability_hits h JOIN books b ON b.id = h.book_id JOIN authors a ON a.id = b.author_id
            WHERE h.book_id = ? AND h.source = ? AND h.guid = ?""", (book_id, USENET, guid))
     hit = await cursor.fetchone()
     await cursor.close()
     if hit is None:
         raise LookupError("that release is no longer listed for this book; check again")
+    if hit["book_status"] in ("owned", "owned_via_omnibus"):
+        raise AlreadySent("this book is already in the library")
     if not hit["download_url"]:
         raise SendError("this release has no download link")
+    key = (book_id, guid)
+    if key in _sending:
+        raise AlreadySent("this release is being sent right now")
+    _sending.add(key)
+    try:
+        return await _send(conn, cfg, hit, book_id, guid, sent_by, transport)
+    finally:
+        _sending.discard(key)
+
+
+async def _send(conn: aiosqlite.Connection, cfg: Settings, hit: Any, book_id: str, guid: str, sent_by: str,
+                transport: httpx.AsyncBaseTransport | None) -> dict[str, Any]:
     cursor = await conn.execute(
         "SELECT sent_by, sent_at FROM availability_sends WHERE book_id = ? AND guid = ? AND status = 'sent' "
         "AND sent_at >= datetime('now', '-1 day')", (book_id, guid))
@@ -341,19 +376,21 @@ class SweepResult:
 
 
 async def sweep_candidates(conn: aiosqlite.Connection, cfg: Settings, limit: int) -> list[BookRef]:
-    """Released wanted books, never checked first, then the oldest check; none checked recently."""
+    """Released wanted books: never checked first, then ones whose last search failed (an outage
+    shouldn't push a book back a week), then the oldest check; none checked recently."""
     cursor = await conn.execute(
-        f"""SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type
+        f"""SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence
             FROM v_missing_books m
             LEFT JOIN availability_checks c ON c.book_id = m.id AND c.source = ?
             WHERE m.release_status = 'released'
-              AND (c.checked_at IS NULL OR c.checked_at < datetime('now', ?))
-            ORDER BY c.checked_at IS NOT NULL, c.checked_at, m.release_date DESC
+              AND (c.checked_at IS NULL OR c.status = 'error' OR c.checked_at < datetime('now', ?))
+            ORDER BY c.checked_at IS NOT NULL, c.status <> 'error', c.checked_at, m.release_date DESC
             LIMIT ?""",
         (USENET, f"-{int(cfg.USENET_RECHECK_DAYS)} days", limit))
     rows = await cursor.fetchall()
     await cursor.close()
-    return [BookRef(r["id"], r["title"], r["author_name"], r["series_title"], r["edition_type"]) for r in rows]
+    return [BookRef(r["id"], r["title"], r["author_name"], r["series_title"], r["edition_type"],
+                    r["effective_sequence"]) for r in rows]
 
 
 async def sweep_usenet(db_path: str | Path, cfg: Settings, transport: httpx.AsyncBaseTransport | None = None,

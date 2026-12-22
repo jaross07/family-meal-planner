@@ -111,7 +111,7 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   named `audiobooks`) to the VM's `.env`, then `docker compose up -d series-tracker`. Check the
   header shows Prowlarr and SABnzbd green after the next health check (Settings → Jobs → Provider
   health runs it now). SABnzbd's health check fails if the category doesn't exist.
-- **Watch the first Usenet sweeps.** The sweep runs at 03:30 Pacific and searches up to 100
+- **Watch the first Usenet sweeps.** The sweep runs at 03:05 Pacific and searches up to 100
   missing books a night (`USENET_SWEEP_PER_NIGHT`), never-checked first, so the ~1,375 released
   missing books take about two weeks. Check Settings → Jobs for its result, and the indexers'
   API usage in Prowlarr; lower the limit if an indexer runs out of daily calls. Also check a few

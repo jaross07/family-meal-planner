@@ -83,6 +83,7 @@ export function UsenetModal({ book, onClose }: { book: UsenetTarget; onClose: ()
       const c = r.checks.usenet;
       if (c?.status === "error") setCheckError(c.error ?? "The search failed.");
       book.onChange?.({ bookId: book.id, matches: c?.match_count ?? 0, checkedAt: c?.checked_at });
+      app.changed(); // an open series drawer reloads its badge; the sweep counts update
     } catch (e) {
       setCheckError(errorText(e));
     } finally {

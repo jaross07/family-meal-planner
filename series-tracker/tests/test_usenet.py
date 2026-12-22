@@ -134,6 +134,16 @@ def test_release_matching_rules() -> None:
     carl = BookRef("c", "Carl's Doomsday Scenario", "Matt Dinniman", "Dungeon Crawler Carl")
     assert score_release(carl, "Matt Dinniman - Dungeon Crawler Carl 2 - Carls Doomsday Scenario") is not None
 
+    # A book named after its series: the number in the release name must be its own.
+    dcc = BookRef("d1", "Dungeon Crawler Carl", "Matt Dinniman", "Dungeon Crawler Carl", sequence=1.0)
+    assert score_release(dcc, "Matt Dinniman - Dungeon Crawler Carl 01 [m4b]") is not None
+    assert score_release(dcc, "Matt Dinniman - Dungeon Crawler Carl [m4b]") is not None
+    assert score_release(dcc, "Matt Dinniman - Dungeon Crawler Carl 5 - The Butcher's Masquerade") is None
+    assert score_release(dcc, "Matt Dinniman - Dungeon Crawler Carl (2020) 64kbps") is not None  # year, bitrate
+    soul2 = BookRef("s2", "Soulsmith", "Will Wight", "Cradle", sequence=2.0)
+    assert score_release(soul2, "Will Wight - Cradle Book 02 - Soulsmith") is not None
+    assert score_release(soul2, "Will Wight - Cradle Book 5 - Soulsmith Omnibus Sampler") is None
+
     assert main_title("Unsouled: Cradle, Book 1") == "Unsouled"
     assert main_title("Magician: Apprentice") == "Magician: Apprentice"  # short main part keeps its subtitle
     assert main_title("Soulsmith: Cradle") == "Soulsmith: Cradle"
@@ -200,6 +210,15 @@ async def test_check_and_send_admins_only(tmp_path: Path) -> None:
         resp = await justin.post(f"/api/books/{ids['Soulsmith']}/usenet/send", json={"guid": "g-good"})
         assert resp.status_code == 200, resp.text
         assert resp.json()["marked_acquiring"] and resp.json()["client_job_id"] == "SABnzbd_nzo_1"
+        # A book that reached the library can't be sent.
+        async with open_db(cfg.db_path) as conn:
+            await conn.execute("UPDATE books SET ownership_status = 'owned' WHERE id = ?", (ids["Soulsmith"],))
+            await conn.commit()
+        resp = await justin.post(f"/api/books/{ids['Soulsmith']}/usenet/send", json={"guid": "g-good"})
+        assert resp.status_code == 409 and "already in the library" in resp.json()["detail"]
+        async with open_db(cfg.db_path) as conn:
+            await conn.execute("UPDATE books SET ownership_status = 'pending_ingest' WHERE id = ?", (ids["Soulsmith"],))
+            await conn.commit()
         # A second click on the same release doesn't queue it twice.
         resp = await justin.post(f"/api/books/{ids['Soulsmith']}/usenet/send", json={"guid": "g-good"})
         assert resp.status_code == 409 and "already sent" in resp.json()["detail"] and len(upstream.sab_added) == 1
@@ -323,13 +342,27 @@ async def test_sweep_stops_on_repeated_errors_and_keeps_old_hits(tmp_path: Path)
             (ids["series"], ids["author"]))
         await conn.commit()
     upstream.search_status = 429
+    order = [b.title for b in await _candidates(cfg)]
     result = await sweep_usenet(cfg.db_path, cfg.model_copy(update={"PROWLARR_URL": PROWLARR}),
                                 transport=httpx.MockTransport(upstream), sleep=no_sleep)
     assert result.errors == 3 and result.searched == 3 and result.stopped_early
+    # Failed checks stay due: the next night starts with them, not a week later.
+    after = [b.title for b in await _candidates(cfg)]
+    assert len(order) == 4 and sorted(after[:3]) == sorted(order[:3]) and after[3] == order[3]
     soul = (await rows(cfg.db_path, "SELECT status, match_count FROM availability_checks WHERE book_id = ?",
                        (ids["Soulsmith"],)))[0]
     assert soul == {"status": "error", "match_count": 1}
     assert len(await rows(cfg.db_path, "SELECT * FROM availability_hits WHERE book_id = ?", (ids["Soulsmith"],))) == 1
+    upstream.search_status = 200
+    again = await sweep_usenet(cfg.db_path, cfg, transport=httpx.MockTransport(upstream), sleep=no_sleep)
+    assert again.searched == 4 and again.errors == 0
+
+
+async def _candidates(cfg: Any) -> list[Any]:
+    from backend.availability import sweep_candidates
+
+    async with open_db(cfg.db_path) as conn:
+        return await sweep_candidates(conn, cfg, 50)
 
 
 async def test_health_probes_prowlarr_and_sabnzbd(tmp_path: Path) -> None:
