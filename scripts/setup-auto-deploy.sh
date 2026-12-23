@@ -25,7 +25,10 @@ for unit in fmp-auto-deploy.service fmp-auto-deploy.timer; do
   sudo install -m 0644 "$REPO_DIR/infra/systemd/$unit" "/etc/systemd/system/$unit"
 done
 sudo mkdir -p /etc/systemd/system/fmp-auto-deploy.timer.d
-printf '[Timer]\nOnUnitActiveSec=\nOnUnitActiveSec=%smin\n' "$MINUTES" |
+# An empty OnUnitActiveSec= clears every On*Sec trigger of the timer, not just
+# that one, so the boot and start triggers are set again here; without them the
+# timer never fires (found on the VM 2026-12-23: it had not run since setup).
+printf '[Timer]\nOnUnitActiveSec=\nOnBootSec=5min\nOnActiveSec=1min\nOnUnitActiveSec=%smin\n' "$MINUTES" |
   sudo tee /etc/systemd/system/fmp-auto-deploy.timer.d/interval.conf >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable --now fmp-auto-deploy.timer

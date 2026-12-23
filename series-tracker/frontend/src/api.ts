@@ -234,7 +234,7 @@ export interface BackupStatus {
 export type VmLevel = "unknown" | "green" | "amber" | "red";
 
 export interface VmJob {
-  kind: "backup" | "drill" | "seedbox" | "seedbox-drill" | "deploy";
+  kind: "backup" | "drill" | "seedbox" | "seedbox-drill" | "audiobooks" | "audiobooks-verify" | "deploy";
   present: boolean;
   level: VmLevel;
   status?: string | null;
@@ -248,6 +248,10 @@ export interface VmJob {
   local_bytes?: number | null;
   offsite?: { status?: string; total_bytes?: number; warn_bytes?: number; max_bytes?: number; pruned_for_cap: string[] };
   seedbox?: { databases?: number; media_files?: number; media_bytes?: number; bucket_bytes?: number };
+  /** audiobooks.json: the library on the seedbox and what tonight's run did. */
+  audiobooks?: { files?: number; bytes?: number; copied_files?: number; copied_bytes?: number; deleted_files?: number; complete?: boolean };
+  /** audiobooks-verify.json: the monthly sample check. */
+  verify?: { files?: number; bytes?: number; differences?: number };
 }
 
 export const VM_JOBS = [
@@ -255,6 +259,8 @@ export const VM_JOBS = [
   ["drill", "Sunday restore drill"],
   ["seedbox", "Seedbox backup"],
   ["seedbox-drill", "Seedbox restore drill"],
+  ["audiobooks", "Audiobook backup (B2)"],
+  ["audiobooks-verify", "Monthly audiobook check"],
   ["deploy", "Auto-deploy from GitHub"],
 ] as const;
 
@@ -267,6 +273,9 @@ export interface VmBackup {
   /** The Whatbox seedbox backup; null when it isn't set up. */
   seedbox?: VmJob | null;
   "seedbox-drill"?: VmJob | null;
+  /** The audiobook backup to B2 (docs/AUDIOBOOK_BACKUP.md); null when it isn't set up. */
+  audiobooks?: VmJob | null;
+  "audiobooks-verify"?: VmJob | null;
   /** scripts/auto-deploy.sh (docs/DEPLOY.md); null until it is set up. */
   deploy?: VmJob | null;
   error?: string;
