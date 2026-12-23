@@ -109,11 +109,9 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 - **Run the one-time tracker restore check** in docs/DEPLOY.md once the first nightly
   snapshot exists (after 03:00 Pacific). (2026-12-20)
 
-- **Try the new sign-in page** after the Phase 1.5 merge: books.nobleshrew.com should ask
-  for an Audiobookshelf username and password inside Cloudflare Access. Check a non-admin ABS
-  account sees no Hygiene tab or Settings button, and that Up Next opens on your profile.
-  If sign-in fails with "Can't reach Audiobookshelf", check `ABS_URL` in the VM's `.env`.
-  (2026-12-20)
+- **Check sign-in with a non-admin ABS account.** Justin confirmed the public sign-in works
+  (2026-12-23). Still to check: a non-admin account sees no Hygiene tab or Settings button, and
+  Up Next opens on that person's profile. (2026-12-20)
 - **Check the seedbox backup status appears in the tracker** once it is
   deployed. The UI reads `seedbox.json` and `seedbox-drill.json` from the
   mounted `~/backups/status` folder (Session 5, commit 7adefae); the Session 6
@@ -202,7 +200,13 @@ Nothing yet.
 
 ### To do
 
-Nothing yet.
+- **Second copy of the small backups in Backblaze B2.** Copy the VM backups (meal planner,
+  Mealie, series tracker) and the seedbox settings backup to B2 as well as R2, not instead of it,
+  so losing the Cloudflare account or a damaged R2 backup doesn't lose them. The meal planner data
+  matters most, since it can't be downloaded again. Only a few GB, so pennies a month. Use a
+  separate private B2 bucket with its own bucket-only key, not `nobleshrew-audiobooks`; movies and
+  TV stay out. Not urgent, put off by Justin. Starts with Justin making the bucket and key.
+  (2026-12-23)
 
 ### Enhancements / ideas
 
