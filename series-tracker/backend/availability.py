@@ -67,7 +67,7 @@ def _tokens(text: str | None) -> list[str]:
 _SERIES_NOTE = re.compile(r"\b(book|books|volume|vol|part|episode|series|novel|saga|chronicles|trilogy|litrpg)\b")
 # A subtitle that is a tagline or an edition note, never the book's own title.
 _TAGLINE = re.compile(r"^(a|an)\b|\b(book|books|volume|volumes|vol|part|litrpg|gamelit|progression|fantasy|adventure|"
-                      r"novel|edition|pack|collection|omnibus|box set|boxed set|unabridged|dramatized|dramatised)\b")
+                      r"novel|edition|pack|collection|omnibus|box set|boxed set|unabridged|dramatized|dramatised|series|complete)\b")
 
 
 def main_title(title: str, series_title: str | None = None) -> str:
@@ -76,7 +76,12 @@ def main_title(title: str, series_title: str | None = None) -> str:
     Release names often leave the subtitle out. It stays only when the main part is a single word and
     the subtitle is not a series note: "Magician: Apprentice" keeps it, so it can't match "Magician:
     Master"; "Unsouled: Cradle, Book 1" becomes "Unsouled"."""
-    text = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]\s*$", "", title or "").strip() or (title or "")
+    text = title or ""
+    while True:  # every trailing note: "Year One (2 of 3) [Dramatized Adaptation]" -> "Year One"
+        trimmed = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]\s*$", "", text).strip()
+        if trimmed == text or not trimmed:
+            break
+        text = trimmed
     head, sep, sub = text.partition(":")
     if not sep:
         return text.strip()

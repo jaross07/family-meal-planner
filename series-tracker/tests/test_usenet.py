@@ -165,6 +165,8 @@ def test_release_matching_rules() -> None:
     assert main_title("The Handmaid's Tale: Special Edition", "The Handmaid's Tale") == "The Handmaid's Tale"
     assert main_title("Dungeon Crawler Carl: A LitRPG/Gamelit Adventure", "Dungeon Crawler Carl") == "Dungeon Crawler Carl"
     assert main_title("Cradle, Book 3: Blackflame", "Cradle") == "Blackflame"
+    assert main_title("Forbidden Desires: The Complete Series", "Forbidden Desires") == "Forbidden Desires"
+    assert main_title("Super Powereds: Year One (2 of 3) [Dramatized Adaptation]", "Super Powereds") == "Year One"
     assert fallback_query("Couriers Outbound", "The Wandering Inn") == "the wandering inn couriers outbound"
     assert fallback_query("Dungeon Crawler Carl", "Dungeon Crawler Carl") is None
     inn = BookRef("i", "Couriers Outbound", "pirateaba", "The Wandering Inn", sequence=19.0)
