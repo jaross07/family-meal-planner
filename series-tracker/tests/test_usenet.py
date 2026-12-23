@@ -159,7 +159,12 @@ def test_release_matching_rules() -> None:
     assert score_release(vol6, "Some Author - Threads of Destiny 2") is None
 
     assert main_title("Roverpowered, Book 1: Ruff Start", "Roverpowered") == "Ruff Start"
-    assert main_title("Cradle 3: Blackflame", "Cradle") == "Blackflame"
+    assert main_title("Mana Mirror: The First Gate", "Mana Mirror") == "The First Gate"
+    assert main_title("The Primal Hunter 9: A LitRPG Adventure", "The Primal Hunter") == "The Primal Hunter 9"
+    assert main_title("Heretical Oaths: Volume 1", "Heretical Oaths") == "Heretical Oaths"
+    assert main_title("The Handmaid's Tale: Special Edition", "The Handmaid's Tale") == "The Handmaid's Tale"
+    assert main_title("Dungeon Crawler Carl: A LitRPG/Gamelit Adventure", "Dungeon Crawler Carl") == "Dungeon Crawler Carl"
+    assert main_title("Cradle, Book 3: Blackflame", "Cradle") == "Blackflame"
     assert fallback_query("Couriers Outbound", "The Wandering Inn") == "the wandering inn couriers outbound"
     assert fallback_query("Dungeon Crawler Carl", "Dungeon Crawler Carl") is None
     inn = BookRef("i", "Couriers Outbound", "pirateaba", "The Wandering Inn", sequence=19.0)

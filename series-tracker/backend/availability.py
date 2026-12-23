@@ -64,7 +64,10 @@ def _tokens(text: str | None) -> list[str]:
     return normalize_text((text or "").replace("'", "").replace("\u2019", "")).split()
 
 
-_SERIES_NOTE = re.compile(r"\b(book|volume|vol|part|episode|series|novel|saga|chronicles|trilogy|litrpg)\b")
+_SERIES_NOTE = re.compile(r"\b(book|books|volume|vol|part|episode|series|novel|saga|chronicles|trilogy|litrpg)\b")
+# A subtitle that is a tagline or an edition note, never the book's own title.
+_TAGLINE = re.compile(r"^(a|an)\b|\b(book|books|volume|volumes|vol|part|litrpg|gamelit|progression|fantasy|adventure|"
+                      r"novel|edition|pack|collection|omnibus|box set|boxed set|unabridged|dramatized|dramatised)\b")
 
 
 def main_title(title: str, series_title: str | None = None) -> str:
@@ -80,8 +83,11 @@ def main_title(title: str, series_title: str | None = None) -> str:
     sub_norm = normalize_text(sub)
     series_norm = normalize_text(series_title)
     head_norm = normalize_text(head)
-    if sub_norm and (_POSITION.search(head_norm) or (series_norm and head_norm.startswith(series_norm))):
-        # "Roverpowered, Book 1: Ruff Start": the head is the series note, the subtitle is the title.
+    if sub_norm and not _TAGLINE.search(sub_norm) and (
+            _POSITION.search(head_norm) or (series_norm and head_norm == series_norm)):
+        # "Roverpowered, Book 1: Ruff Start" or "Mana Mirror: The First Gate": the head is the series
+        # (with its number), the subtitle is the title. Not for "The Primal Hunter 9: A LitRPG
+        # Adventure" or "Heretical Oaths: Volume 1", where the subtitle is a tagline.
         return sub.strip()
     if (len(_significant(head)) >= 2 or _SERIES_NOTE.search(sub_norm)
             or (series_norm and series_norm in sub_norm)):
