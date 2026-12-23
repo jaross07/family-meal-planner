@@ -108,7 +108,25 @@ main() {
   [ -n "$BWLIMIT" ] && args+=(--bwlimit "$BWLIMIT")
   FMP_OFFSITE_STATUS=copying
   log "rclone sync $SRC -> $DEST"
-  rclone "${args[@]}" 2>&1 | tee "$runlog" && rc=0 || rc=${PIPESTATUS[0]}
+  # rclone keeps retrying when B2 refuses uploads over the account's storage
+  # cap, so watch the log and stop it then. The log is also echoed to the journal.
+  local pid tailpid capped=0
+  : > "$runlog"
+  rclone "${args[@]}" >> "$runlog" 2>&1 9>&- &
+  pid=$!
+  tail -n +1 -f --pid="$pid" "$runlog" &
+  tailpid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if grep -qiE 'cap[ _]exceeded' "$runlog"; then
+      capped=1
+      log "B2 refused uploads (storage cap exceeded); stopping rclone"
+      kill "$pid" 2>/dev/null || true
+      break
+    fi
+    sleep "${CAP_POLL_SECONDS:-30}"
+  done
+  wait "$pid" && rc=0 || rc=$?
+  wait "$tailpid" 2>/dev/null || true
   local stats
   stats="$(python3 - "$runlog" <<'PY'
 import json, sys
@@ -126,6 +144,10 @@ PY
   read -r FMP_AUDIOBOOKS_COPIED_FILES FMP_AUDIOBOOKS_COPIED_BYTES FMP_AUDIOBOOKS_DELETED_FILES _ <<<"$stats"
   log "uploaded $FMP_AUDIOBOOKS_COPIED_FILES files ($(gb "$FMP_AUDIOBOOKS_COPIED_BYTES") GB), hid $FMP_AUDIOBOOKS_DELETED_FILES in B2, rclone exit $rc"
 
+  if [ "$capped" = 1 ]; then
+    FAIL_MSG="Backblaze refused uploads: the account's storage cap was reached. Raise it in the B2 web page under Caps & Alerts; files uploaded so far are kept and the next run carries on."
+    false
+  fi
   if grep -q 'max-delete threshold' "$runlog"; then
     FAIL_MSG="More than $MAX_DELETE files disappeared from the seedbox since the last run; rclone stopped hiding them in B2 after $MAX_DELETE. If that was on purpose, run once with MAX_DELETE=500 (docs/AUDIOBOOK_BACKUP.md); if not, restore them with scripts/audiobook-restore.sh."
     false

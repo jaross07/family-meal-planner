@@ -30,7 +30,9 @@ A run stops, without changing anything in B2, and the tracker shows it red, when
 - the library has more than `MAX_DROP_PCT` (10%) fewer files than at the last run.
 
 And rclone stops hiding files in B2 after `MAX_DELETE` (50) in one night, then
-reports the run as failed. Files it already hid can be brought back from B2 for
+reports the run as failed. If B2 refuses uploads because the account's storage
+cap (Caps & Alerts in the B2 web page) is reached, the run stops and says so;
+raise the cap and the next run carries on. Files it already hid can be brought back from B2 for
 30 days.
 
 After a **deliberate** big clean-up on the seedbox, run once by hand with the
@@ -217,6 +219,9 @@ and kept `last_success_at`; `MAX_DURATION=3s` ended as a warning with
 `complete: false`, and the next run finished the rest; the check skipped
 before the first full upload, passed on 20 files, and caught a byte changed
 in an encrypted file; `to-seedbox` put a deleted author back and `to-dir`
-restored identical files. Not covered by the stand-in, and checked on the
+restored identical files. On 2026-12-23 on the real VM, Whatbox and B2: a
+15-minute trial uploaded 56 files (11.7 GB) at about 25 MB/s and listed them by
+name; it then hit the account's default storage cap, where rclone kept retrying,
+so the script now stops on "cap exceeded" (tested with a stand-in). Not covered by the stand-in, and checked on the
 real setup: the B2 key and lifecycle check in the setup script, `--at`
 (needs B2's versions), and real upload speed.
