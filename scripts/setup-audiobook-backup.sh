@@ -54,12 +54,15 @@ fi
 # rclone 1.60 checks the host key against known_hosts_file but can't pick
 # which key type to ask for, so it needs every key type the seedbox has (the
 # settings backup only saved the ed25519 one). Read them over an ssh
-# connection that the saved ed25519 key already verified.
+# connection that the saved ed25519 key already verified. Only the types
+# rclone 1.60 can parse: it rejects the whole file on a newer one (Whatbox
+# also has a post-quantum ssh-mldsa44-ed25519 key).
 KNOWN_HOSTS="$HOME/.config/fmp/whatbox_known_hosts"
 mkdir -p "$(dirname "$KNOWN_HOSTS")"
 ssh -i "$SEEDBOX_SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 "$SEEDBOX_HOST" \
     'cat /etc/ssh/ssh_host_*_key.pub' 2>/dev/null \
-  | awk -v h="${SEEDBOX_HOST#*@}" 'NF >= 2 && $1 ~ /^(ssh|ecdsa)-/ { print h, $1, $2 }' > "$KNOWN_HOSTS.new" || true
+  | awk -v h="${SEEDBOX_HOST#*@}" 'NF >= 2 && $1 ~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))$/ && !seen[$1 FS $2]++ { print h, $1, $2 }' \
+  > "$KNOWN_HOSTS.new" || true
 if [ -s "$KNOWN_HOSTS.new" ]; then
   mv "$KNOWN_HOSTS.new" "$KNOWN_HOSTS"
 else
