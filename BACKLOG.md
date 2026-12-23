@@ -114,7 +114,7 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 - **Watch the first Usenet sweeps.** The sweep runs at 03:05 Pacific and searches up to 100
   missing books a night (`USENET_SWEEP_PER_NIGHT`), never-checked first, so the ~1,375 released
   missing books take about two weeks. Check Settings → Jobs for its result, and the indexers'
-  API usage in Prowlarr; lower the limit if an indexer runs out of daily calls. Also check a few
+  API usage in Prowlarr; lower the limit if an indexer runs out of daily calls (a book with no results costs a second search, by series name). Also check a few
   "On Usenet" matches are the right book (the match needs every title word plus the author's
   surname or the series name). (2026-12-21)
 - **Try one real send to SABnzbd.** Confirm the job lands in the audiobooks category, the

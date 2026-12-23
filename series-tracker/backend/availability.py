@@ -79,6 +79,10 @@ def main_title(title: str, series_title: str | None = None) -> str:
         return text.strip()
     sub_norm = normalize_text(sub)
     series_norm = normalize_text(series_title)
+    head_norm = normalize_text(head)
+    if sub_norm and (_POSITION.search(head_norm) or (series_norm and head_norm.startswith(series_norm))):
+        # "Roverpowered, Book 1: Ruff Start": the head is the series note, the subtitle is the title.
+        return sub.strip()
     if (len(_significant(head)) >= 2 or _SERIES_NOTE.search(sub_norm)
             or (series_norm and series_norm in sub_norm)):
         return head.strip()
@@ -106,6 +110,16 @@ def build_query(title: str, author_name: str | None, series_title: str | None = 
     """Surname plus main title: short queries match more release names than full ones."""
     parts = [author_key(author_name), " ".join(_tokens(main_title(title, series_title)))]
     return " ".join(p for p in parts if p).strip()
+
+
+def fallback_query(title: str, series_title: str | None) -> str | None:
+    """Series plus main title, for release names without the author ("The.Wandering.Inn.Book.19-
+    Couriers.Outbound"). None when it would repeat the title (a book named after its series)."""
+    series = " ".join(_tokens(series_title))
+    main = " ".join(_tokens(main_title(title, series_title)))
+    if not series or not main or series in main or main in series:
+        return None
+    return f"{series} {main}"
 
 
 @dataclass
@@ -254,6 +268,12 @@ async def _search_one(provider: ProwlarrProvider, book: BookRef) -> tuple[str, i
     query = build_query(book.title, book.author_name, book.series_title)
     try:
         releases = await provider.search(query)
+        if not releases:
+            # One more search only when the first found nothing at all (indexers cap calls a day).
+            second = fallback_query(book.title, book.series_title)
+            if second:
+                query = f"{query} | {second}"
+                releases = await provider.search(second)
     except ProviderError as exc:
         return query, 0, [], str(exc)
     return query, len(releases), match_releases(book, releases), None

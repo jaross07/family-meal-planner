@@ -12,6 +12,7 @@ import httpx
 from backend.availability import (
     BookRef,
     build_query,
+    fallback_query,
     main_title,
     match_releases,
     score_release,
@@ -156,6 +157,13 @@ def test_release_matching_rules() -> None:
     assert score_release(vol6, "Some Author - Threads of Destiny Volume 6 [m4b]") is not None
     assert score_release(vol6, "Some Author - Threads of Destiny Volume 2 [m4b]") is None
     assert score_release(vol6, "Some Author - Threads of Destiny 2") is None
+
+    assert main_title("Roverpowered, Book 1: Ruff Start", "Roverpowered") == "Ruff Start"
+    assert main_title("Cradle 3: Blackflame", "Cradle") == "Blackflame"
+    assert fallback_query("Couriers Outbound", "The Wandering Inn") == "the wandering inn couriers outbound"
+    assert fallback_query("Dungeon Crawler Carl", "Dungeon Crawler Carl") is None
+    inn = BookRef("i", "Couriers Outbound", "pirateaba", "The Wandering Inn", sequence=19.0)
+    assert score_release(inn, "The.Wandering.Inn.Book.19-Couriers.Outbound") is not None
 
     assert main_title("Unsouled: Cradle, Book 1") == "Unsouled"
     assert main_title("Magician: Apprentice") == "Magician: Apprentice"  # short main part keeps its subtitle
@@ -325,7 +333,8 @@ async def test_sweep_order_limit_and_recheck(tmp_path: Path) -> None:
         await conn.commit()
     upstream.searches.clear()
     again = await sweep_usenet(cfg2.db_path, cfg2, transport=transport, sleep=no_sleep)
-    assert [s["query"][0] for s in upstream.searches] == ["wight soulsmith", "wight blackflame"]
+    # Soulsmith finds nothing by author, so it is tried once more by series.
+    assert [s["query"][0] for s in upstream.searches] == ["wight soulsmith", "cradle soulsmith", "wight blackflame"]
     assert again.searched == 2 and len(sleeps) == 1
 
 
