@@ -1,8 +1,9 @@
 """Prowlarr client for Usenet availability (Phase 2, December 21, 2026).
 
 The tracker searches Justin's Prowlarr on Whatbox rather than each indexer, so indexer keys stay in
-one place. Only the Usenet indexers are searched (Prowlarr's ``indexerIds=-2`` means "all Usenet"),
-in the audiobook category (Newznab 3030) unless PROWLARR_CATEGORIES says otherwise.
+one place. Only the enabled Usenet indexers are searched, named by id: the laptop test (December 23,
+2026) showed Prowlarr 2.7 answering every search with nothing for ``indexerIds=-2`` ("all Usenet"),
+while the same search by NZBgeek's own id found results. The search runs in the audiobook category (Newznab 3030) unless PROWLARR_CATEGORIES says otherwise.
 
 Prowlarr's ``downloadUrl`` points back at Prowlarr itself and carries its API key in the query
 string. :func:`strip_api_key` removes it before anything is stored, and :meth:`fetch_nzb` puts it
@@ -19,7 +20,6 @@ import httpx
 
 from backend.providers.base import BaseProvider, HealthResult, ProviderError, SchemaError, require
 
-ALL_USENET_INDEXERS = -2  # Prowlarr's id for "every Usenet indexer"
 AUDIOBOOK_CATEGORY = 3030  # Newznab Audio > Audiobook
 MAX_NZB_BYTES = 20 * 1024 * 1024
 
@@ -75,6 +75,7 @@ class ProwlarrProvider(BaseProvider):
         self.categories = categories or [AUDIOBOOK_CATEGORY]
         host = urlsplit(self.base_url).hostname or ""
         self.ALLOWED_HOSTS = (host,) if host else ()
+        self._usenet_ids: list[int] | None = None  # looked up once per client (one sweep)
 
     @property
     def configured(self) -> bool:
@@ -83,12 +84,25 @@ class ProwlarrProvider(BaseProvider):
     def _headers(self) -> dict[str, str]:
         return {"X-Api-Key": self.api_key}
 
+    async def usenet_indexers(self) -> list[dict[str, Any]]:
+        """Prowlarr's enabled Usenet indexers."""
+        indexers = await self.get_json(f"{self.base_url}/api/v1/indexer", headers=self._headers())
+        if not isinstance(indexers, list):
+            raise SchemaError(self.name, "indexer list is not a list")
+        return [i for i in indexers if isinstance(i, dict) and i.get("enable")
+                and str(i.get("protocol") or "").lower() == "usenet" and isinstance(i.get("id"), int)]
+
     async def search(self, query: str, limit: int = 100) -> list[Release]:
         """Usenet releases for ``query`` in the audiobook categories."""
         if not self.configured:
             raise ProviderError(self.name, "PROWLARR_URL and PROWLARR_API_KEY must be set")
-        params: list[tuple[str, Any]] = [("query", query), ("type", "search"),
-                                         ("indexerIds", ALL_USENET_INDEXERS), ("limit", limit)]
+        if self._usenet_ids is None:
+            ids = [i["id"] for i in await self.usenet_indexers()]
+            if not ids:
+                raise ProviderError(self.name, "no enabled Usenet indexers in Prowlarr", http_status=200)
+            self._usenet_ids = ids
+        params: list[tuple[str, Any]] = [("query", query), ("type", "search"), ("limit", limit)]
+        params += [("indexerIds", i) for i in self._usenet_ids]
         params += [("categories", c) for c in self.categories]
         resp = await self.request("GET", f"{self.base_url}/api/v1/search", params=params, headers=self._headers())
         payload = self.parse_json(resp)
@@ -140,11 +154,7 @@ class ProwlarrProvider(BaseProvider):
         async def probe() -> dict[str, Any]:
             status = await self.get_json(f"{self.base_url}/api/v1/system/status", headers=self._headers())
             require(self.name, status, "version", str)
-            indexers = await self.get_json(f"{self.base_url}/api/v1/indexer", headers=self._headers())
-            if not isinstance(indexers, list):
-                raise SchemaError(self.name, "indexer list is not a list")
-            usenet = [i for i in indexers if isinstance(i, dict) and i.get("enable")
-                      and str(i.get("protocol") or "").lower() == "usenet"]
+            usenet = await self.usenet_indexers()
             if not usenet:
                 raise ProviderError(self.name, "no enabled Usenet indexers in Prowlarr", http_status=200)
             return {"version": status["version"], "usenet_indexers": len(usenet)}

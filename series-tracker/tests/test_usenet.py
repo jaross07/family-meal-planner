@@ -77,7 +77,9 @@ class Usenet(ABSLogin):
             if url.path == "/api/v1/system/status":
                 return httpx.Response(200, json={"version": "2.0.0"})
             if url.path == "/api/v1/indexer":
-                return httpx.Response(200, json=[{"id": 7, "enable": True, "protocol": "usenet"}])
+                return httpx.Response(200, json=[{"id": 7, "enable": True, "protocol": "usenet"},
+                                                 {"id": 8, "enable": False, "protocol": "usenet"},
+                                                 {"id": 9, "enable": True, "protocol": "torrent"}])
             if url.path.endswith("/download"):
                 self.downloads.append(str(url))
                 if self.redirect_to_indexer:
@@ -144,6 +146,17 @@ def test_release_matching_rules() -> None:
     assert score_release(soul2, "Will Wight - Cradle Book 02 - Soulsmith") is not None
     assert score_release(soul2, "Will Wight - Cradle Book 5 - Soulsmith Omnibus Sampler") is None
 
+    # Apostrophes: release names usually drop them.
+    flame = BookRef("f", "Memory's Flame", "Will Wight", "Elder Empire")
+    assert score_release(flame, "Will Wight - Memorys Flame [m4b]") is not None
+    assert score_release(flame, "Will Wight - Memory's Flame") is not None
+    assert build_query("Archmage's Ire", "Some Author") == "author archmages ire"
+    # A "Volume N" subtitle is the book's position even without a sequence.
+    vol6 = BookRef("t6", "Threads of Destiny: Volume 6", "Some Author", "Threads of Destiny")
+    assert score_release(vol6, "Some Author - Threads of Destiny Volume 6 [m4b]") is not None
+    assert score_release(vol6, "Some Author - Threads of Destiny Volume 2 [m4b]") is None
+    assert score_release(vol6, "Some Author - Threads of Destiny 2") is None
+
     assert main_title("Unsouled: Cradle, Book 1") == "Unsouled"
     assert main_title("Magician: Apprentice") == "Magician: Apprentice"  # short main part keeps its subtitle
     assert main_title("Soulsmith: Cradle") == "Soulsmith: Cradle"
@@ -193,7 +206,7 @@ async def test_check_and_send_admins_only(tmp_path: Path) -> None:
         assert [h["guid"] for h in body["hits"]] == ["g-good"]
         assert "download_url" not in body["hits"][0]
         params = upstream.searches[0]
-        assert params["indexerIds"] == ["-2"] and params["categories"] == ["3030"]
+        assert params["indexerIds"] == ["7"]  # by id: Prowlarr 2.7 finds nothing for -2 and params["categories"] == ["3030"]
         stored = await rows(cfg.db_path, "SELECT download_url FROM availability_hits")
         assert "apikey" not in stored[0]["download_url"]
 

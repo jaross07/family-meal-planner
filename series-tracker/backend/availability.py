@@ -60,7 +60,8 @@ def _utc_now() -> str:
 
 
 def _tokens(text: str | None) -> list[str]:
-    return normalize_text(text).split()
+    # "Memory's" and "Memorys" (how release names often write it) both become "memorys".
+    return normalize_text((text or "").replace("'", "").replace("\u2019", "")).split()
 
 
 _SERIES_NOTE = re.compile(r"\b(book|volume|vol|part|episode|series|novel|saga|chronicles|trilogy|litrpg)\b")
@@ -82,6 +83,13 @@ def main_title(title: str, series_title: str | None = None) -> str:
             or (series_norm and series_norm in sub_norm)):
         return head.strip()
     return text.strip()
+
+
+def subtitle_position(title: str) -> int | None:
+    """N from a "Book N" / "Volume N" subtitle that main_title drops ("Threads of Destiny: Volume 6")."""
+    _, sep, sub = (title or "").partition(":")
+    found = _POSITION.findall(normalize_text(sub)) if sep else []
+    return int(found[0]) if found else None
 
 
 def _significant(text: str) -> list[str]:
@@ -133,13 +141,18 @@ def score_release(book: BookRef, release_title: str) -> float | None:
     rel_numbers = {t.lstrip("0") or "0" for t in rel_tokens if t.isdigit()}
     if title_numbers and not {n.lstrip("0") or "0" for n in title_numbers} <= rel_numbers:
         return None
-    if book.sequence is not None and book.sequence == int(book.sequence):
-        seq = str(int(book.sequence))
+    sub_pos = subtitle_position(book.title) if not title_numbers else None
+    position = sub_pos if sub_pos is not None else (
+        int(book.sequence) if book.sequence is not None and book.sequence == int(book.sequence) else None)
+    if position is not None:
+        seq = str(position)
         marked = {m.lstrip("0") or "0" for m in _POSITION.findall(rel_text)}
         if marked and seq not in marked and not title_numbers:
             return None  # "Book 5" in the name, and this is book 2
         series_set = set(_significant(book.series_title or ""))
-        if series_set and set(title_words) <= series_set and not title_numbers:
+        named_after_series = bool(series_set) and set(title_words) <= series_set
+        # A dropped "Volume 6" subtitle means the rest of the title is shared by every volume.
+        if (named_after_series or sub_pos is not None) and not title_numbers:
             # The book is named after its series ("Dungeon Crawler Carl", book 1): every later
             # book's release has those words too, so the number in the name must be this one's.
             small = {n for n in rel_numbers if len(n) <= 2}
