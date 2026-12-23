@@ -165,6 +165,16 @@ def test_release_matching_rules() -> None:
     assert main_title("The Handmaid's Tale: Special Edition", "The Handmaid's Tale") == "The Handmaid's Tale"
     assert main_title("Dungeon Crawler Carl: A LitRPG/Gamelit Adventure", "Dungeon Crawler Carl") == "Dungeon Crawler Carl"
     assert main_title("Cradle, Book 3: Blackflame", "Cradle") == "Blackflame"
+    fw2 = BookRef("fw2", "Fourth Wing (Part 2 of 2) (Dramatized Adaptation)", "Rebecca Yarros", "The Empyrean",
+                  "dramatized", sequence=1.0)
+    right = score_release(fw2, "Rebecca Yarros - Fourth Wing (Part 2 of 2) [Dramatized Adaptation] m4b")
+    whole = score_release(fw2, "Rebecca Yarros - Fourth Wing [GraphicAudio] m4b")
+    assert right is not None and whole is not None and right > whole
+    assert score_release(fw2, "Rebecca Yarros - Fourth Wing (Part 1 of 2) [Dramatized Adaptation] m4b") is None
+    yo = BookRef("yo", "Super Powereds: Year One (2 of 3) [Dramatized Adaptation]", "Drew Hayes", "Super Powereds",
+                 "dramatized", sequence=1.0)
+    assert score_release(yo, "Drew Hayes - Super Powereds Year One 2 of 3 GraphicAudio") is not None
+    assert score_release(yo, "Drew Hayes - Super Powereds Year One 1 of 3 GraphicAudio") is None
     assert main_title("Forbidden Desires: The Complete Series", "Forbidden Desires") == "Forbidden Desires"
     assert main_title("Super Powereds: Year One (2 of 3) [Dramatized Adaptation]", "Super Powereds") == "Year One"
     assert fallback_query("Couriers Outbound", "The Wandering Inn") == "the wandering inn couriers outbound"

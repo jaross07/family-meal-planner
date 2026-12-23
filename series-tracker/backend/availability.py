@@ -52,6 +52,9 @@ _ABRIDGED = re.compile(r"\babridged\b")
 _NUMBER = re.compile(r"\d+")
 # An explicit position in a release name: "book 5", "volume 05", "vol 5", "part 2".
 _POSITION = re.compile(r"\b(?:book|volume|vol|part)\s+0*(\d{1,3})\b")
+# A split release: "(Part 2 of 2)", "(2 of 3)" in a book title; "Part 2", "2 of 3" in a release name.
+_BOOK_PART = re.compile(r"[\(\[]\s*(?:part\s+)?(\d+)\s+of\s+(\d+)\s*[\)\]]", re.IGNORECASE)
+_REL_PART = re.compile(r"\bpart\s+0*(\d+)\b|\b0*(\d+)\s+of\s+0*\d+\b")
 _sending: set[tuple[str, str]] = set()  # (book_id, guid) being sent right now
 
 
@@ -166,9 +169,19 @@ def score_release(book: BookRef, release_title: str) -> float | None:
     rel_numbers = {t.lstrip("0") or "0" for t in rel_tokens if t.isdigit()}
     if title_numbers and not {n.lstrip("0") or "0" for n in title_numbers} <= rel_numbers:
         return None
-    sub_pos = subtitle_position(book.title) if not title_numbers else None
+    part = _BOOK_PART.search(book.title or "")
+    rel_parts = {a or b for a, b in _REL_PART.findall(rel_text)}
+    part_penalty = 0.0
+    if part:
+        # One part of a split dramatized release: the part number decides, not the series number.
+        if rel_parts and part.group(1).lstrip("0") not in {p.lstrip("0") for p in rel_parts}:
+            return None
+        if not rel_parts:
+            part_penalty = 0.1  # probably the whole book, which also covers this part
+    sub_pos = subtitle_position(book.title) if not (title_numbers or part) else None
     position = sub_pos if sub_pos is not None else (
-        int(book.sequence) if book.sequence is not None and book.sequence == int(book.sequence) else None)
+        int(book.sequence) if not part and book.sequence is not None and book.sequence == int(book.sequence)
+        else None)
     if position is not None:
         seq = str(position)
         marked = {m.lstrip("0") or "0" for m in _POSITION.findall(rel_text)}
@@ -200,7 +213,7 @@ def score_release(book: BookRef, release_title: str) -> float | None:
         score += 0.05
     # A name that is mostly the book's own words is a cleaner match than one with lots extra.
     extra = len([t for t in rel_tokens if t not in set(title_words) | set(series_words) | {surname}])
-    score -= min(0.1, extra * 0.005)
+    score -= min(0.1, extra * 0.005) + part_penalty
     return round(score, 3)
 
 
