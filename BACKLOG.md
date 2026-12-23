@@ -34,9 +34,6 @@ set up on the VM 2026-12-20.
 
 ### To do
 
-- **Delete the old manual ABS backups on the seedbox** once the first backup
-  is confirmed: `~/abs_backup.tar.gz` and `~/abs_backup_2026-12-07_2315.tar.gz`
-  (3.7 GB together). (2026-12-20)
 
 ### Enhancements / ideas
 
