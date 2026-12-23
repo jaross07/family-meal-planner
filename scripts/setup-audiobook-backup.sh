@@ -168,8 +168,9 @@ say "SAVE THIS in your password manager (as a secure note)"
 echo "Without it the audiobook backup can't be read if the VM is lost. It is an"
 echo "rclone config: paste it into rclone.conf on any computer to restore from B2."
 echo
-rclone config show "$B2_REMOTE"
-rclone config show "$CRYPT_REMOTE"
+# Straight from rclone.conf: "rclone config show" hides the crypt passwords,
+# and a copy without them can't decrypt anything.
+awk -v a="[$B2_REMOTE]" -v b="[$CRYPT_REMOTE]" '/^\[/ { p = ($0 == a || $0 == b) } p' "$(rclone config file | tail -n 1)"
 echo
 echo "Next: start the first upload (docs/AUDIOBOOK_BACKUP.md, step 4):"
 echo "    sudo systemctl start --no-block fmp-audiobook-sync.service"
