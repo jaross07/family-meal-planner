@@ -33,6 +33,7 @@ MAX_DROP_PCT="${MAX_DROP_PCT:-10}"        # refuse when the library shrank by mo
 MIN_FILES="${MIN_FILES:-100}"             # refuse when the library has fewer files than this
 MAX_DURATION="${MAX_DURATION:-20h}"       # stop starting new uploads after this long
 TRANSFERS="${TRANSFERS:-4}"
+STALL_MINUTES="${STALL_MINUTES:-45}"     # stop when no bytes moved for this long
 # rclone keeps up to TRANSFERS chunks per large file in memory, so the upload
 # uses up to TRANSFERS x TRANSFERS x B2_CHUNK_SIZE of RAM (4 x 4 x 32M = 512 MB).
 B2_CHUNK_SIZE="${B2_CHUNK_SIZE:-32M}"
@@ -110,7 +111,8 @@ main() {
   log "rclone sync $SRC -> $DEST"
   # rclone keeps retrying when B2 refuses uploads over the account's storage
   # cap, so watch the log and stop it then. The log is also echoed to the journal.
-  local pid tailpid capped=0
+  local pid tailpid capped=0 stalled=0 last_bytes=-1 last_change now_bytes
+  last_change=$(date +%s)
   : > "$runlog"
   rclone "${args[@]}" >> "$runlog" 2>&1 9>&- &
   pid=$!
@@ -120,6 +122,19 @@ main() {
     if grep -qiE 'cap[ _]exceeded' "$runlog"; then
       capped=1
       log "B2 refused uploads (storage cap exceeded); stopping rclone"
+      kill "$pid" 2>/dev/null || true
+      break
+    fi
+    # A transfer can stall with no error (one cover image hung for over an
+    # hour on 2026-12-23). rclone logs stats every 10 minutes; when the byte
+    # count (and the files checked) haven't moved for STALL_MINUTES, stop and let the next run retry.
+    now_bytes="$(grep -o '"stats":{"bytes":[0-9]*,"checks":[0-9]*' "$runlog" | tail -n 1 || true)"
+    if [ -n "$now_bytes" ] && [ "$now_bytes" != "$last_bytes" ]; then
+      last_bytes="$now_bytes"
+      last_change=$(date +%s)
+    elif (( $(date +%s) - last_change > STALL_MINUTES * 60 )); then
+      stalled=1
+      log "no upload progress for $STALL_MINUTES minutes; stopping rclone"
       kill "$pid" 2>/dev/null || true
       break
     fi
@@ -148,6 +163,10 @@ PY
     FAIL_MSG="Backblaze refused uploads: the account's storage cap was reached. Raise it in the B2 web page under Caps & Alerts; files uploaded so far are kept and the next run carries on."
     false
   fi
+  if [ "$stalled" = 1 ]; then
+    rc=10
+    alert "Upload stalled (no progress for $STALL_MINUTES minutes) and was stopped; the next run retries the rest."
+  fi
   if grep -q 'max-delete threshold' "$runlog"; then
     FAIL_MSG="More than $MAX_DELETE files disappeared from the seedbox since the last run; rclone stopped hiding them in B2 after $MAX_DELETE. If that was on purpose, run once with MAX_DELETE=500 (docs/AUDIOBOOK_BACKUP.md); if not, restore them with scripts/audiobook-restore.sh."
     false
@@ -159,7 +178,8 @@ PY
   case "$rc" in
     0) FMP_AUDIOBOOKS_COMPLETE=1; date -u +%FT%TZ > "$STATE_DIR/last-complete" ;;
     10) FMP_AUDIOBOOKS_COMPLETE=0
-        alert "Not finished after $MAX_DURATION; the next run carries on (normal during the first upload)." ;;
+        [ "$stalled" = 1 ] \
+          || alert "Not finished after $MAX_DURATION; the next run carries on (normal during the first upload)." ;;
     *) FAIL_MSG="rclone sync to B2 failed (exit $rc); files uploaded so far are kept and the next run retries."; false ;;
   esac
   FMP_OFFSITE_STATUS=ok

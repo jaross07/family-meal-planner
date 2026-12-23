@@ -52,16 +52,12 @@ set up on the VM 2026-12-20.
 ## Audiobook backup (Whatbox audiobooks to Backblaze B2)
 
 Docs: [docs/AUDIOBOOK_BACKUP.md](docs/AUDIOBOOK_BACKUP.md). Phase 2 of the
-seedbox backup, built 2026-12-21. B2 bucket `nobleshrew-audiobooks` and its
+seedbox backup, built 2026-12-21 (PR 20). First full upload done 2026-12-23
+(6,510 files, 1,275 GB; 20 random files matched); nightly and monthly timers on. B2 bucket `nobleshrew-audiobooks` and its
 key made by Justin 2026-12-21.
 
 ### Monitor / follow up
 
-- **Watch the first upload finish.** About 1.3 TB; each night's run stops
-  after 20 hours with a "Not finished" warning until it is done. Done when
-  `~/backups/status/audiobooks.json` shows `"complete": true`. Then run the
-  check once by hand (`sudo systemctl start fmp-audiobook-verify.service`).
-  (2026-12-21)
 - **Check the B2 bill after the first month.** Expected about $9 a month for
   1.3 TB plus 30 days of deleted versions; the tracker shows the bucket size.
   (2026-12-21)

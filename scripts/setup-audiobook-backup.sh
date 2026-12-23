@@ -75,7 +75,11 @@ rclone config create "$SFTP_REMOTE" sftp host="${SEEDBOX_HOST#*@}" user="${SEEDB
   key_file="$SEEDBOX_SSH_KEY" known_hosts_file="$KNOWN_HOSTS" shell_type=unix \
   md5sum_command=md5sum sha1sum_command=sha1sum >/dev/null
 echo "Top folders in ${SRC#*:}:"
-rclone lsf --dirs-only --max-depth 1 "$SRC" | head -n 5
+# Listing first and cutting after: "rclone ... | head" ends rclone with
+# SIGPIPE once head has its 5 lines, and pipefail then stopped the script.
+listing="$(rclone lsf --dirs-only --max-depth 1 "$SRC")"
+printf '%s\n' "$listing" | head -n 5
+echo "($(printf '%s\n' "$listing" | grep -c .) folders)"
 echo "..."
 
 say "Backblaze B2 ($B2_REMOTE)"

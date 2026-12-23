@@ -32,7 +32,9 @@ A run stops, without changing anything in B2, and the tracker shows it red, when
 And rclone stops hiding files in B2 after `MAX_DELETE` (50) in one night, then
 reports the run as failed. If B2 refuses uploads because the account's storage
 cap (Caps & Alerts in the B2 web page) is reached, the run stops and says so;
-raise the cap and the next run carries on. Files it already hid can be brought back from B2 for
+raise the cap and the next run carries on. A run whose upload makes no
+progress for `STALL_MINUTES` (45) is stopped with a warning, and the next night
+retries (a single cover image stalled for over an hour on 2026-12-23). Files it already hid can be brought back from B2 for
 30 days.
 
 After a **deliberate** big clean-up on the seedbox, run once by hand with the
