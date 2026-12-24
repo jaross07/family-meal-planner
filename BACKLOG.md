@@ -25,22 +25,16 @@ set up on the VM 2026-12-20.
 
 ### Monitor / follow up
 
-- **Confirm the first real backup and drill passed.** So far only tested
-  against stand-ins. On the VM: `cat ~/backups/status/seedbox.json` and
-  `seedbox-drill.json` should show `"status": "ok"`, or check the backup
-  status in the series tracker once it is deployed. (2026-12-20)
-- **Check the size in R2 after the first run.** Expected 1 to 2 GB (my
-  estimate; Jellyfin's 5.1 GB `data` folder could not be split into database
-  and artwork). Warns at 3 GB for the seedbox repository and 9 GB for the
-  whole bucket. If it is bigger than expected, look at
+- **Watch the seedbox backup's R2 size.** Checked 2026-12-23: four good nightly
+  runs, the restore drill passed, and the seedbox repository is 1.3 GB, growing
+  about 40 MB a night while the daily/weekly/monthly history fills up (the whole
+  bucket is 1.52 GB). It warns at 3 GB. If it keeps climbing past ~2 GB, check
   `restic stats latest --mode raw-data` and add excludes in
-  `infra/seedbox/exclude.txt`. (2026-12-20)
+  `infra/seedbox/exclude.txt`. (2026-12-23)
 
 ### To do
 
-- **Delete the old manual ABS backups on the seedbox** once the first backup
-  is confirmed: `~/abs_backup.tar.gz` and `~/abs_backup_2026-12-07_2315.tar.gz`
-  (3.7 GB together). (2026-12-20)
+Nothing yet.
 
 ### Enhancements / ideas
 
@@ -112,10 +106,10 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 - **Check sign-in with a non-admin ABS account.** Justin confirmed the public sign-in works
   (2026-12-23). Still to check: a non-admin account sees no Hygiene tab or Settings button, and
   Up Next opens on that person's profile. (2026-12-20)
-- **Check the seedbox backup status appears in the tracker** once it is
-  deployed. The UI reads `seedbox.json` and `seedbox-drill.json` from the
-  mounted `~/backups/status` folder (Session 5, commit 7adefae); the Session 6
-  compose service mounts it. (2026-12-20)
+- **Look at the seedbox backup status in the tracker page.** The data side is
+  confirmed (2026-12-23): the container reads the same `seedbox.json` and
+  `seedbox-drill.json` as the VM and rates both green. The signed-in page
+  itself has not been looked at yet (the API needs Justin's sign-in). (2026-12-20)
 - **Check followed authors on the VM.** Will Wight and Drew Hayes are followed in the laptop
   test only; follow them on the VM (Authors tab) and check that Overworld (Mar 23, 2027) and
   Unconventional Classes show under From Followed Authors and on Upcoming after the next
