@@ -76,9 +76,14 @@ _TAGLINE = re.compile(r"^(a|an)\b|\b(book|books|volume|volumes|vol|part|litrpg|g
 def main_title(title: str, series_title: str | None = None) -> str:
     """The title without a subtitle or a trailing edition note, for the search and the match.
 
-    Release names often leave the subtitle out. It stays only when the main part is a single word and
-    the subtitle is not a series note: "Magician: Apprentice" keeps it, so it can't match "Magician:
-    Master"; "Unsouled: Cradle, Book 1" becomes "Unsouled"."""
+    Trailing bracket notes go ("(Part 2 of 2) (Dramatized Adaptation)"; score_release reads the part
+    from the full title). For "Head: Subtitle":
+
+    * the subtitle alone when the head is the series ("Roverpowered, Book 1: Ruff Start", "Mana Mirror:
+      The First Gate") and the subtitle is not a tagline ("A LitRPG Adventure", "Volume 1");
+    * the head alone when it has two or more words or the subtitle is a series note ("Unsouled: Cradle,
+      Book 1" becomes "Unsouled"), since release names often leave subtitles out;
+    * otherwise both: "Magician: Apprentice" keeps its subtitle, so it can't match "Magician: Master"."""
     text = title or ""
     while True:  # every trailing note: "Year One (2 of 3) [Dramatized Adaptation]" -> "Year One"
         trimmed = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]\s*$", "", text).strip()
@@ -309,8 +314,9 @@ async def search_usenet(conn: aiosqlite.Connection, cfg: Settings, book_id: str,
     book = await _book_ref(conn, book_id)
     if book is None:
         raise LookupError("book not found")
-    # No retry: someone is waiting, and Cloudflare gives up on a request after 100 seconds.
-    provider = _prowlarr(cfg, transport, max_retries=0)
+    # No retry and a shorter timeout: someone is waiting, the check can make two searches, and
+    # Cloudflare gives up on a request after 100 seconds.
+    provider = _prowlarr(cfg, transport, max_retries=0, timeout=40.0)
     try:
         query, count, hits, error = await _search_one(provider, book)
     finally:
