@@ -162,6 +162,14 @@ search. Audible deals were dropped from Phase 2 (now under ideas).
 
 ### Enhancements / ideas
 
+- **Skip Audible's placeholder listings.** Audible fills some series with entries that were never
+  sold (publisher "Series Advisor Placeholder", dated 2200). They show as TBA books that can't be
+  bought, often next to a real copy that is owned (9 in the Pern series). Workaround: set the
+  overlapping series to Ignored. (2026-12-24)
+- **A foreign edition Audible numbers wrongly can join the wrong book.** "Written in My Own
+  Heart's Blood (International Edition)" is numbered 8.5 in Outlander, so the regional pairing
+  (PR 25) attaches it to the 8.5 novella. Harmless unless that edition is owned; the pairing
+  could also compare titles. (2026-12-24)
 - **Box sets that don't say how many books they hold.** "Complete Series" and "Publisher's Pack"
   only count for book 1, so later books in them can still show as missing (Dirty Broken Savages,
   Forbidden Desires, Mage Errant). Workaround: number the set as a range in Audiobookshelf

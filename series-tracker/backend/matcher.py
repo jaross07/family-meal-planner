@@ -267,7 +267,7 @@ def same_book_at_number(a: str, b: str, series_title: str, number: float, author
 
 # -- box sets named in the title -------------------------------------------------------------------
 
-_BOX_RANGE_RE = re.compile(r"\b(?:books|volumes|vols\.?)\s*(\d+)\s*(?:-|\u2013|\u2014|to|through|&|and)\s*(\d+)\b", re.IGNORECASE)
+_BOX_RANGE_RE = re.compile(r"\b(?:books|volumes|vols\.?|box(?:ed)? set)[\s,:(]*(\d+)\s*(?:-|\u2013|\u2014|to|through|&|and)\s*(\d+)\b", re.IGNORECASE)
 _BOX_WORD_RE = re.compile(r"\b(?:omnibus|box(?:ed)? set|publisher'?s'? pack)\b", re.IGNORECASE)
 _COMPLETE_RE = re.compile(r"\bcomplete\b.*\b(series|saga|trilogy|duology|quartet)\b", re.IGNORECASE)
 _BOX_SIZE = {"duology": 2, "trilogy": 3, "quartet": 4}
@@ -289,6 +289,24 @@ def title_box_range(title: str | None, seq_num: float | None) -> tuple[float, fl
         size = _BOX_SIZE.get(complete.group(1).lower(), 1) if seq_num == 1 else 1
         return seq_num, seq_num + size - 1
     return (seq_num, seq_num) if _BOX_WORD_RE.search(text) else None
+
+
+def boxes_are_volumes(entries: list[tuple[str, str | None]]) -> bool:
+    """Does this series count its box sets as its volumes? Star Force is sold as sets of four, and
+    "Box Set (5-8)" is #2, not #5 to #8 (Justin, December 24, 2026). True when a box set's number is
+    not where its range starts and no single book holds that number. ``entries``: (title, sequence)."""
+    boxed: set[float] = set()
+    single: set[float] = set()
+    for title, seq_raw in entries:
+        num, omnibus, _, _ = parse_sequence(seq_raw)
+        if num is None or omnibus:
+            continue
+        box = title_box_range(title, num)
+        if box is None:
+            single.add(num)
+        elif box[0] != num:
+            boxed.add(num)
+    return bool(boxed - single)
 
 
 def iso_date(value: str | None) -> str | None:
@@ -330,6 +348,7 @@ class MatchContext:
     # for a *different* entry with the same title ("Cultivating Chaos" #1 and #2).
     # Maps each listed ASIN to its position (None when unnumbered).
     listing_asins: dict[str, float | None] = field(default_factory=dict)
+    box_volumes: bool = False  # the series numbers its box sets as volumes (boxes_are_volumes)
 
     def bump(self, key: str, n: int = 1) -> None:
         self.counts[key] = self.counts.get(key, 0) + n
@@ -652,7 +671,7 @@ async def upsert_upstream_book(
 ) -> UpsertResult:
     """Merge one upstream title into ``books`` (see module docstring for the precedence)."""
     seq_num, is_omnibus, omni_start, omni_end = parse_sequence(seq_raw)
-    if not is_omnibus and (box := title_box_range(book.title, seq_num)):
+    if not is_omnibus and not ctx.box_volumes and (box := title_box_range(book.title, seq_num)):
         is_omnibus, (omni_start, omni_end) = True, box
     norm_title = normalize_text(book.title) or "untitled"
     row, how, score = await find_match(conn, series, book, seq_num, norm_title, is_omnibus, ctx.listing_asins)
@@ -880,6 +899,44 @@ async def mark_title_box_sets(conn: aiosqlite.Connection, series_id: str) -> int
                 "UPDATE books SET is_omnibus = 1, omnibus_start = ?, omnibus_end = ? WHERE id = ?", (*box, row["id"]))
             marked += 1
     return marked
+
+
+async def series_entries(conn: aiosqlite.Connection, series_id: str) -> list[tuple[str, str | None]]:
+    rows = await _fetch_all(
+        conn, "SELECT b.title, bs.sequence FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?",
+        (series_id,))
+    return [(r["title"], r["sequence"]) for r in rows]
+
+
+async def unmark_title_box_sets(conn: aiosqlite.Connection, series_id: str) -> int:
+    """For a series that counts box sets as volumes: undo marks made from titles, and put volumes
+    that only counted as owned through them back to missing. Sets whose number is a range in
+    Audiobookshelf or upstream ("5-8") keep it."""
+    rows = await _fetch_all(
+        conn,
+        "SELECT b.id, bs.sequence FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ? "
+        "WHERE b.is_omnibus = 1",
+        (series_id,),
+    )
+    wrong = [r["id"] for r in rows if parse_sequence(r["sequence"])[0] is not None and not parse_sequence(r["sequence"])[1]]
+    for book_id in wrong:
+        await conn.execute(
+            "UPDATE books SET is_omnibus = 0, omnibus_start = NULL, omnibus_end = NULL WHERE id = ?", (book_id,))
+    await conn.execute(
+        """
+        UPDATE books SET ownership_status = 'missing', match_confidence = 'exact'
+        WHERE ownership_status = 'owned_via_omnibus' AND abs_item_id IS NULL
+          AND id IN (SELECT book_id FROM book_series WHERE series_id = ?)
+          AND NOT EXISTS (
+              SELECT 1 FROM book_series v JOIN book_series o ON o.series_id = v.series_id
+              JOIN books b ON b.id = o.book_id
+              WHERE v.book_id = books.id AND b.is_omnibus = 1 AND b.ownership_status = 'owned'
+                AND b.edition_type = books.edition_type
+                AND v.sequence_num BETWEEN b.omnibus_start AND b.omnibus_end)
+        """,
+        (series_id,),
+    )
+    return len(wrong)
 
 
 async def settle_reviews(conn: aiosqlite.Connection, series: SeriesInfo) -> int:
