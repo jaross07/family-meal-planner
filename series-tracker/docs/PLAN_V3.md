@@ -499,7 +499,7 @@ SELECT o.abs_item_id, o.title, o.author_name, 'duplicate_asin' FROM owned_items 
    * When `series.edition_preference` is not `both`, books whose `edition_type` differs from the preference are excluded from Missing/Wanted counts and views.  
    * They remain in the series drawer, greyed out.  
    * Ownership is still recorded: owning a dramatized edition does not mark the standard edition owned, and vice versa.  
-5. **Fuzzy fallback.** Affix and subtitle stripping and Roman numeral normalization. Token-sort ratio of 0.88 or higher counts as fuzzy owned; a different title at a number the library already owns goes to `needs_review` (December 24, 2026: similar titles without a number no longer do; `same_book_at_number`, box sets named in titles and `settle_reviews` answer most of these without asking).  
+5. **Fuzzy fallback.** Affix and subtitle stripping and Roman numeral normalization. Token-sort ratio of 0.88 or higher counts as fuzzy owned; a different title at a number the library already owns goes to `needs_review` (December 24, 2026: similar titles without a number no longer do; `same_book_at_number`, box sets named in titles and `settle_reviews` answer most of these without asking; a listing Audible may not sell in the home region (`distribution_rights_region`) is another title of the home listing at that number, see `link_regional_titles`).  
 6. **Narrator continuity.**  
    * Populate `book_narrators`.  
    * If an upcoming or missing book's narrator set does not intersect the previous volume's set, set `narrator_mismatch = 1` and queue `narrator_change`.  

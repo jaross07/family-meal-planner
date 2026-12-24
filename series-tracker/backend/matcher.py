@@ -474,6 +474,15 @@ async def _fetch_all(conn: aiosqlite.Connection, sql: str, params: tuple[Any, ..
     return list(rows)
 
 
+async def _row_by_asin(conn: aiosqlite.Connection, asin: str) -> aiosqlite.Row | None:
+    return await _fetch_one(conn, "SELECT * FROM books WHERE asin = ?", (asin,)) or await _fetch_one(
+        conn,
+        "SELECT * FROM books WHERE alt_asins_json IS NOT NULL "
+        "AND EXISTS (SELECT 1 FROM json_each(books.alt_asins_json) WHERE json_each.value = ?)",
+        (asin,),
+    )
+
+
 async def _author_name(conn: aiosqlite.Connection, author_id: str) -> str:
     row = await _fetch_one(conn, "SELECT name FROM authors WHERE id = ?", (author_id,))
     return row["name"] if row else ""
@@ -505,16 +514,13 @@ async def find_match(
     """Return (row, how, score). ``how`` says which rule matched; ``slot_conflict`` means the row is
     only a possible match (Needs review) and ``none`` that there is none."""
     if book.asin:
-        row = await _fetch_one(conn, "SELECT * FROM books WHERE asin = ?", (book.asin,))
-        if row is None:
-            row = await _fetch_one(
-                conn,
-                "SELECT * FROM books WHERE alt_asins_json IS NOT NULL "
-                "AND EXISTS (SELECT 1 FROM json_each(books.alt_asins_json) WHERE json_each.value = ?)",
-                (book.asin,),
-            )
+        row = await _row_by_asin(conn, book.asin)
         if row is not None:
             return row, "asin", 1.0
+    for asin in book.regional_asins:
+        row = await _row_by_asin(conn, asin)
+        if row is not None:
+            return row, "regional", 1.0
     hc_id = book.provider_ids.get("hardcover_book_id")
     if hc_id:
         row = await _fetch_one(conn, "SELECT * FROM books WHERE hardcover_book_id = ?", (int(hc_id),))
@@ -765,13 +771,27 @@ async def _merge_into(
     if book.audible_plus is not None and row["ownership_status"] not in ("owned", "owned_via_omnibus"):
         updates["audible_plus"] = 1 if book.audible_plus else 0
 
+    # Foreign listings of the same book: remember their ASINs, and show the home title for a book
+    # that was first stored under the foreign one.
+    if book.regional_asins:
+        known = json.loads(updates.get("alt_asins_json") or "null") or _alt_asins(row)
+        held = updates.get("asin") or row["asin"]
+        if row["ownership_status"] == "missing" and row["source_provider"] != "abs" and book.asin \
+                and row["asin"] in book.regional_asins:
+            updates.update(title=book.title, normalized_title=normalize_text(book.title) or "untitled", asin=book.asin)
+            known = [a for a in [*known, held] if a != book.asin]
+            held = book.asin
+        merged = list(dict.fromkeys(a for a in [*known, *book.regional_asins] if a != held))
+        if merged != _alt_asins(row):
+            updates["alt_asins_json"] = json.dumps(merged)
+
     if updates:
         assignments = ", ".join(f"{col} = ?" for col in updates)
         try:
             await conn.execute(f"UPDATE books SET {assignments} WHERE id = ?", (*updates.values(), row["id"]))
         except sqlite3.IntegrityError:
             # Series assignment would collide with an existing row: keep identifiers, skip placement.
-            for col in ("series_id", "sequence", "sequence_num", "is_omnibus", "omnibus_start", "omnibus_end"):
+            for col in ("title", "normalized_title", "asin", "series_id", "sequence", "sequence_num", "is_omnibus", "omnibus_start", "omnibus_end"):
                 updates.pop(col, None)
             if updates:
                 assignments = ", ".join(f"{col} = ?" for col in updates)
@@ -1089,6 +1109,28 @@ async def reconcile_owned_duplicates(
         await _fold_into(conn, up, best)
         merged += 1
     return merged
+
+
+async def fold_regional_rows(conn: aiosqlite.Connection, book: ProviderBook) -> int:
+    """Rows stored earlier for the home and foreign titles of one book become one row: the owned
+    one, else the home title's. Rows someone ignored are left as they are."""
+    if not book.regional_asins:
+        return 0
+    rows: list[aiosqlite.Row] = []
+    for asin in filter(None, [book.asin, *book.regional_asins]):
+        row = await _row_by_asin(conn, asin)
+        if row is not None and row["ownership_status"] != "ignored" and all(r["id"] != row["id"] for r in rows):
+            rows.append(row)
+    keeper = next((r for r in rows if r["ownership_status"] != "missing"), rows[0] if rows else None)
+    folded = 0
+    for row in rows:
+        if keeper is None or row["id"] == keeper["id"]:
+            continue
+        if row["ownership_status"] == "missing" and row["source_provider"] != "abs":
+            await _fold_into(conn, row, keeper)
+            keeper = await _fetch_one(conn, "SELECT * FROM books WHERE id = ?", (keeper["id"],))
+            folded += 1
+    return folded
 
 
 async def _fold_into(conn: aiosqlite.Connection, up: aiosqlite.Row, owned: aiosqlite.Row) -> None:
