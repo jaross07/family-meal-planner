@@ -269,19 +269,26 @@ async def test_missing_api_lists_the_book_under_the_tracked_series(tmp_path: Pat
         assert series == {ids["series"]: 0, "empire": 1}
 
 
-async def test_needs_review_list_names_the_book_and_series(tmp_path: Path) -> None:
+async def test_needs_review_list_shows_the_owned_book_at_the_same_number(tmp_path: Path) -> None:
     from backend.main import create_app
 
     cfg = settings(tmp_path)
-    ids = await seed(cfg.db_path, "Pierce Brown", "Red Rising", [{"title": "Light Bringer", "sequence": "6"}])
+    ids = await seed(cfg.db_path, "Pierce Brown", "Red Rising", [
+        {"title": "Light Bringer", "sequence": "6"},
+        {"title": "Lightbringer Retitled", "sequence": "6"},
+        {"title": "Dark Age", "sequence": "5"},
+    ])
     async with open_db(cfg.db_path) as conn:
-        await conn.execute("UPDATE books SET ownership_status = 'missing', match_confidence = 'needs_review'")
+        await conn.execute("UPDATE books SET ownership_status = 'missing', match_confidence = 'needs_review' "
+                           "WHERE id = ?", (ids["Light Bringer"],))
         await conn.commit()
     app = create_app(cfg.model_copy(update={"LOGIN_REQUIRED": False}), start_scheduler=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
-        assert (await client.get("/api/books/needs-review")).json() == [{
-            "id": ids["Light Bringer"], "title": "Light Bringer", "sequence": "6", "series_id": ids["series"],
-            "series_title": "Red Rising", "author_id": ids["author"], "author_name": "Pierce Brown"}]
+        [book] = (await client.get("/api/books/needs-review")).json()
+    assert {k: book[k] for k in ("id", "title", "sequence", "series_id", "series_title", "author_name")} == {
+        "id": ids["Light Bringer"], "title": "Light Bringer", "sequence": "6", "series_id": ids["series"],
+        "series_title": "Red Rising", "author_name": "Pierce Brown"}
+    assert [o["title"] for o in book["owned_here"]] == ["Lightbringer Retitled"]
 
 
 async def test_abs_book_keeps_matcher_series_when_abs_has_none_or_another(tmp_path: Path) -> None:
@@ -311,3 +318,32 @@ async def test_abs_book_keeps_matcher_series_when_abs_has_none_or_another(tmp_pa
     await sync(cfg, fake)  # stable on a rerun
     assert await memberships(cfg, "Sabotage") == [("Lords Reading Order", 9.0, 1, "primary"),
                                                   ("L.O.R.D.S", 4.0, 0, "provider")]
+
+
+async def test_a_range_set_in_abs_wins_over_the_box_set_title(tmp_path: Path) -> None:
+    """ "Complete Series" at #1 only counts for book 1 until ABS numbers it 1-3."""
+    from backend.matcher import apply_omnibus_ownership, mark_title_box_sets
+
+    cfg = abs_settings(tmp_path)
+    fake = FakeABS()
+    fake.add("li1", "Savages: Complete Series", ("aut1", "Ann Author"), [("ser1", "Savages", "1")])
+    await sync(cfg, fake)
+
+    async def catalog() -> dict[str, str]:
+        async with open_db(cfg.db_path) as conn:
+            cur = await conn.execute("SELECT id, author_id FROM series")
+            series = await cur.fetchone()
+            for n in (1, 2, 3):
+                await conn.execute(
+                    "INSERT OR IGNORE INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num, "
+                    "source_provider, ownership_status) VALUES (?, ?, ?, ?, ?, ?, ?, 'audible', 'missing')",
+                    (f"v{n}", series["id"], series["author_id"], f"Volume {n}", f"volume {n}", str(n), n))
+            await mark_title_box_sets(conn, series["id"])
+            await apply_omnibus_ownership(conn, series["id"])
+            await conn.commit()
+        return {r["id"]: r["ownership_status"] for r in await rows(cfg.db_path, "SELECT * FROM books WHERE id LIKE 'v_'")}
+
+    assert await catalog() == {"v1": "owned_via_omnibus", "v2": "missing", "v3": "missing"}
+    fake.add("li1", "Savages: Complete Series", ("aut1", "Ann Author"), [("ser1", "Savages", "1-3")])
+    await sync(cfg, fake)
+    assert set((await catalog()).values()) == {"owned_via_omnibus"}

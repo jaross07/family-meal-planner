@@ -257,7 +257,7 @@ function BooksTab({
                       <button key={d} className="btn btn-sm" disabled={busy !== null}
                         onClick={() => act(b.id, () => api.post(`/api/books/${b.id}/review`, { decision: d }),
                           d === "wanted" ? "Marked as a real missing book" : d === "owned" ? "Marked as owned" : "Ignored")}>
-                        {d === "wanted" ? "It's missing" : d === "owned" ? "We own it" : "Not wanted"}
+                        {d === "wanted" ? "Different book, we need it" : d === "owned" ? "Same book, we own it" : "Don't want it"}
                       </button>
                     ))}
                   </div>

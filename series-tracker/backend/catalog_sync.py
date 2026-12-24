@@ -43,14 +43,21 @@ from backend.db import get_write_lock, init_db, open_db
 from backend.events import queue_event
 from backend.edition_coverage import refresh_edition_coverage
 from backend.matcher import (
+    FUZZY_OWNED,
     MatchContext,
     SeriesInfo,
     apply_omnibus_ownership,
+    mark_title_box_sets,
     check_narrator_continuity,
+    fold_regional_rows,
+    is_tba,
+    loose_title_ratio,
     rebuild_search_index,
     reconcile_owned_duplicates,
+    settle_reviews,
     refresh_owned_editions,
     refresh_release_status,
+    title_box_range,
     title_ratio,
     upsert_upstream_book,
 )
@@ -58,7 +65,7 @@ from backend.normalize import normalize_text, parse_sequence
 from backend.providers import build_providers
 from backend.providers.abs_community import ABSCommunityProvider
 from backend.providers.apple_books import AppleBooksProvider
-from backend.providers.audible import AudibleProvider
+from backend.providers.audible import REGION_COUNTRY, AudibleProvider
 from backend.providers.base import ProviderError
 from backend.providers.editions import passes_guardrails
 from backend.providers.hardcover import HardcoverProvider
@@ -201,6 +208,45 @@ def _hardcover_keep(book: ProviderBook, today: date) -> bool:
     return book.release_date is None or book.release_date > today.isoformat()
 
 
+def _sold_at_home(book: ProviderBook, home: str) -> bool | None:
+    """Is this listing for sale in the home region? None when Audible doesn't say."""
+    if book.sale_countries:
+        return REGION_COUNTRY[home] in book.sale_countries
+    return None if book.region in (None, home) else False
+
+
+def link_regional_titles(
+    fetched: list[tuple[ProviderBook, str | None]], home: str
+) -> list[tuple[ProviderBook, str | None]]:
+    """Treat a listing sold only outside the home region as another title of the home listing at
+    the same number ("Red Star Rising" in the UK, "Dragonseye" in the US) and keep the home one,
+    with the other's ASIN on it (Justin, December 23, 2026: US titles by default). A book sold only
+    abroad has no home listing at its number, so it stays."""
+    def slot(book: ProviderBook, seq: str | None) -> tuple[float, str] | None:
+        num, omnibus, _, _ = parse_sequence(seq)
+        if book.source_provider != "audible" or num is None or omnibus or title_box_range(book.title, num):
+            return None
+        return num, book.edition_type
+
+    at_home: dict[tuple[float, str], list[ProviderBook]] = {}
+    for book, seq in fetched:
+        key = slot(book, seq)
+        if key and _sold_at_home(book, home) and not is_tba(book.release_date):
+            at_home.setdefault(key, []).append(book)
+    kept = []
+    for book, seq in fetched:
+        key = slot(book, seq)
+        options = at_home.get(key, []) if key and book.asin and _sold_at_home(book, home) is False else []
+        if any(loose_title_ratio(options[0].title, o.title) < FUZZY_OWNED for o in options[1:]):
+            # Different home books share the number: only a matching title says which one it is.
+            options = [o for o in options if loose_title_ratio(book.title, o.title) >= FUZZY_OWNED][:1]
+        if options:
+            options[0].regional_asins.append(book.asin)
+        else:
+            kept.append((book, seq))
+    return kept
+
+
 async def fetch_series_books(
     conn: aiosqlite.Connection,
     series_row: aiosqlite.Row,
@@ -267,7 +313,7 @@ async def fetch_series_books(
             (b, seq) for b, seq in kept
             if parse_sequence(seq)[0] is not None or (b.release_date and str(b.release_date)[:10] > cutoff)
         ]
-    return kept, id_updates
+    return link_regional_titles(kept, audible.regions[0]), id_updates
 
 
 _NON_BOOK_RE = re.compile(
@@ -347,7 +393,13 @@ async def sync_one_series(
     } if ctx.listing_asins else set()
     fetched = sorted(fetched, key=lambda item: 0 if item[0].asin in known else 1)
     async with get_write_lock():
+        for book, _seq in fetched:
+            ctx.bump("regional_folded", await fold_regional_rows(conn, book))
+        ctx.bump("box_sets_marked", await mark_title_box_sets(conn, info.id))
         ctx.bump("duplicates_folded", await reconcile_owned_duplicates(conn, info, ctx.listing_asins))
+        # Before asking anything again: volumes inside an owned box set are owned.
+        ctx.bump("owned_via_omnibus", await apply_omnibus_ownership(conn, info.id))
+        ctx.bump("reviews_settled", await settle_reviews(conn, info))
         for book, seq in fetched:
             result = await upsert_upstream_book(conn, info, book, seq, ctx)
             if book.cover_url and result.action != "merged":

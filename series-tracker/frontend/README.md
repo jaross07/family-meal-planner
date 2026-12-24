@@ -9,6 +9,8 @@ React 19 + Vite + Tailwind 4 + Lucide, TypeScript. It talks only to the Session 
 * **Missing**: wanted, released books grouped by series. Copy "Author - Title", Mark Acquiring
   (hidden for 24 hours), Ignore, bulk select, Plus and Sale badges, "Deals only", and a
   "Slipped N×" badge that opens the release-date history.
+  A one-line banner counts books that might already be in the library; Review opens a drawer
+  with each one next to the owned book at that number, and what each choice does.
 * **Upcoming**: month calendar, "Coming up" pipeline, the no-date (TBA) panel and Add to Calendar.
 * **Up Next**: the selected profile's active series, with listen / get / waiting next.
 * **Series**: filters (tracking, has missing, unlinked upstream), bulk actions, and the

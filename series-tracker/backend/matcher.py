@@ -8,8 +8,12 @@ using the PLAN_V3 precedence:
 2. ``hardcover_book_id``, then ISBN;
 3. the composite ``(series_id, round(COALESCE(manual_sequence, sequence_num, -1.0), 2),
    normalized_title)`` within the same edition type;
-4. fuzzy title match (token-sort ratio) among same-sequence, same-edition rows in the series and
-   the series author's series-less rows: >= 0.88 merges, 0.80-0.87 inserts a ``needs_review`` row.
+4. title match among same-sequence, same-edition rows in the series (a ratio >= 0.88, or
+   :func:`same_book_at_number`) and the author's owned books outside it;
+5. otherwise a new row: ``needs_review`` when the family owns another title at that number.
+
+:func:`settle_reviews` asks the same questions again on every sync, so a waiting row clears by
+itself once the rules, or the library, can answer it.
 
 Owned rows come from the ABS sync (``source_provider = 'abs'``), so a merge into one of them is
 what marks an upstream title as owned.
@@ -34,7 +38,6 @@ from backend.providers.editions import detect_edition_type
 from backend.providers.models import ProviderBook
 
 FUZZY_OWNED = 0.88
-FUZZY_REVIEW = 0.80
 FUZZY_CROSS_SERIES = 0.90
 TBA_YEAR = 2100
 
@@ -51,6 +54,7 @@ _SERIES_PREFIX_RE = re.compile(
     r"^.{0,80}?\b(?:series|saga|book|volume|vol\.?)\s*#?\s*\d+(?:\.\d+)?\s*[,:\-\u2013\u2014]\s*(?P<rest>\S.*)$",
     re.IGNORECASE,
 )
+_ONLY_PART_RE = re.compile(r"^(?:part|pt\.?)\s*\d+\W*$", re.IGNORECASE)
 _ROMAN_RE = re.compile(r"^x{0,3}(ix|iv|v?i{0,3})$")
 _ROMAN_VALUES = {"i": 1, "v": 5, "x": 10}
 
@@ -78,7 +82,10 @@ def title_number(title: str | None) -> float | None:
 
 def strip_series_prefix(title: str) -> str:
     match = _SERIES_PREFIX_RE.match(title.strip())
-    return match.group("rest") if match else title
+    if not match or _ONLY_PART_RE.match(match.group("rest")):
+        # "Eragon: The Inheritance Cycle, Book 1 - Part 2": what follows is no title.
+        return title
+    return match.group("rest")
 
 
 def clean_title(title: str | None, keep_subtitle: bool = False) -> str:
@@ -188,6 +195,100 @@ def _ordered_ratio(ca: str, cb: str) -> float:
     if not ca or not cb:
         return 0.0
     return max(fuzz.ratio(ca, cb), fuzz.ratio(ca.replace(" ", ""), cb.replace(" ", ""))) / 100.0
+
+
+# -- same numbered position -----------------------------------------------------------------------
+
+_ARTICLES = {"the", "a", "an"}
+_VOLUME_WORDS = {"book", "volume", "vol", "part", "no", "number"}
+_SMALL_ROMAN = {"i": 1, "v": 5, "x": 10}
+# "The Renegades" / "The Renegades of Pern", "Twelve Kings" / "Twelve Kings in Sharakhai".
+_TAIL_LINKS = {"of", "in", "at", "from", "on", "with"}
+# "The Story of Peter Pan", "Fireside Reading of Peter Pan". Not any "... of": "Children of Dune".
+_RETELLING_RE = re.compile(r"^(?:\w+ )?(?:story|tale|reading|retelling) of$")
+
+
+def _main_words(title: str, series_title: str) -> str:
+    """The part of a title that names the book: no series-name prefix, no subtitle after ':' or
+    ',', no articles. "Six Tudor Queens: Anne Boleyn, A King's Obsession" -> "anne boleyn"."""
+    series_words = clean_title(series_title, keep_subtitle=True)
+    text = _PAREN_RE.sub(" ", strip_series_prefix(title))
+    segments = [seg for seg in text.split(":") if clean_title(seg, keep_subtitle=True)]
+    named = [seg for seg in segments if clean_title(seg, keep_subtitle=True) != series_words]
+    main = (named or segments or [""])[0]
+    head = clean_title(main.split(",", 1)[0], keep_subtitle=True) or clean_title(main, keep_subtitle=True)
+    return " ".join(w for w in head.split() if w not in _ARTICLES)
+
+
+def _is_bare_volume(title: str, series_title: str, number: float) -> bool:
+    """True for a title that is only the series name and this number ("Dark Tower II" at #2)."""
+    words = [w for w in normalize_text(title).split() if w not in _ARTICLES]
+    series_words = [w for w in normalize_text(series_title).split() if w not in _ARTICLES]
+    if not series_words or words[: len(series_words)] != series_words:
+        return False
+    rest = [w for w in words[len(series_words):] if w not in _VOLUME_WORDS]
+    if len(rest) != 1:
+        return False
+    word = rest[0]
+    if word.isdigit():
+        return float(word) == number
+    value = _SMALL_ROMAN.get(word) or _roman_to_int(word) or _NUMBER_WORDS.get(word)
+    return value is not None and float(value) == number
+
+
+def is_series_name(title: str, series_title: str) -> bool:
+    """True for a listing titled only with the series name ("First Fist" at First Fist #1). Next to
+    an owned book at that number it is that book: an old edition of "Seventh Bridge to the Heavens"
+    (Justin, December 24, 2026), or "The Lord of the Rings" for "The Fellowship of the Ring"."""
+    name = clean_title(title, keep_subtitle=True)
+    return bool(name) and name == clean_title(series_title, keep_subtitle=True)
+
+
+def same_book_at_number(a: str, b: str, series_title: str, number: float, author: str = "") -> bool:
+    """Do two titles at the *same number of the same series* name the same book? Catches what a
+    plain ratio misses: other subtitles, UK/US short forms, "Dark Tower II". A real retitling
+    ("Dragonseye" / "Red Star Rising") is left for a person to decide."""
+    if _is_bare_volume(a, series_title, number) or _is_bare_volume(b, series_title, number):
+        return True
+    ha, hb = _main_words(a, series_title), _main_words(b, series_title)
+    if not ha or not hb:
+        return False
+    if _pair_ratio(ha, hb) >= FUZZY_OWNED:
+        return True
+    short, long = sorted((ha, hb), key=len)
+    if long.startswith(short + " "):
+        return long[len(short) + 1:].split()[0] in _TAIL_LINKS
+    if long.endswith(" " + short):
+        lead = long[: -len(short) - 1]
+        author_words = normalize_text(author)
+        return bool(_RETELLING_RE.match(lead)) or (bool(author_words) and lead in (author_words, f"{author_words} s"))
+    return False
+
+
+# -- box sets named in the title -------------------------------------------------------------------
+
+_BOX_RANGE_RE = re.compile(r"\b(?:books|volumes|vols\.?)\s*(\d+)\s*(?:-|\u2013|\u2014|to|through|&|and)\s*(\d+)\b", re.IGNORECASE)
+_BOX_WORD_RE = re.compile(r"\b(?:omnibus|box(?:ed)? set|publisher'?s'? pack)\b", re.IGNORECASE)
+_COMPLETE_RE = re.compile(r"\bcomplete\b.*\b(series|saga|trilogy|duology|quartet)\b", re.IGNORECASE)
+_BOX_SIZE = {"duology": 2, "trilogy": 3, "quartet": 4}
+
+
+def title_box_range(title: str | None, seq_num: float | None) -> tuple[float, float] | None:
+    """Volumes a box set's title says it holds: "Chrysalis, Books 1-3" -> (1, 3), "The Complete
+    Blood and Ruin Trilogy" at #1 -> (1, 3). A box set that doesn't say how many ("Publisher's
+    Pack", "Complete Series") only counts for its own number. None when it isn't a box set."""
+    text = (title or "").replace("\u2019", "'")
+    match = _BOX_RANGE_RE.search(text)
+    if match:
+        start, end = float(match.group(1)), float(match.group(2))
+        return (start, end) if end > start else None
+    if seq_num is None or title_number(text) is not None:
+        return None  # "The Complete Series, Book 2" is one volume
+    complete = _COMPLETE_RE.search(text)
+    if complete:
+        size = _BOX_SIZE.get(complete.group(1).lower(), 1) if seq_num == 1 else 1
+        return seq_num, seq_num + size - 1
+    return (seq_num, seq_num) if _BOX_WORD_RE.search(text) else None
 
 
 def iso_date(value: str | None) -> str | None:
@@ -373,6 +474,20 @@ async def _fetch_all(conn: aiosqlite.Connection, sql: str, params: tuple[Any, ..
     return list(rows)
 
 
+async def _row_by_asin(conn: aiosqlite.Connection, asin: str) -> aiosqlite.Row | None:
+    return await _fetch_one(conn, "SELECT * FROM books WHERE asin = ?", (asin,)) or await _fetch_one(
+        conn,
+        "SELECT * FROM books WHERE alt_asins_json IS NOT NULL "
+        "AND EXISTS (SELECT 1 FROM json_each(books.alt_asins_json) WHERE json_each.value = ?)",
+        (asin,),
+    )
+
+
+async def _author_name(conn: aiosqlite.Connection, author_id: str) -> str:
+    row = await _fetch_one(conn, "SELECT name FROM authors WHERE id = ?", (author_id,))
+    return row["name"] if row else ""
+
+
 def _listed_elsewhere(
     cand: aiosqlite.Row, listing: dict[str, float | None] | None, own_asin: str | None, position: float | None
 ) -> bool:
@@ -396,18 +511,16 @@ async def find_match(
     is_omnibus: bool = False,
     listing_asins: dict[str, float | None] | None = None,
 ) -> tuple[aiosqlite.Row | None, str, float]:
-    """Return (row, how, score). ``how`` is asin | hardcover | isbn | composite | fuzzy | review | none."""
+    """Return (row, how, score). ``how`` says which rule matched; ``slot_conflict`` means the row is
+    only a possible match (Needs review) and ``none`` that there is none."""
     if book.asin:
-        row = await _fetch_one(conn, "SELECT * FROM books WHERE asin = ?", (book.asin,))
-        if row is None:
-            row = await _fetch_one(
-                conn,
-                "SELECT * FROM books WHERE alt_asins_json IS NOT NULL "
-                "AND EXISTS (SELECT 1 FROM json_each(books.alt_asins_json) WHERE json_each.value = ?)",
-                (book.asin,),
-            )
+        row = await _row_by_asin(conn, book.asin)
         if row is not None:
             return row, "asin", 1.0
+    for asin in book.regional_asins:
+        row = await _row_by_asin(conn, asin)
+        if row is not None:
+            return row, "regional", 1.0
     hc_id = book.provider_ids.get("hardcover_book_id")
     if hc_id:
         row = await _fetch_one(conn, "SELECT * FROM books WHERE hardcover_book_id = ?", (int(hc_id),))
@@ -467,6 +580,13 @@ async def find_match(
             best, best_score = cand, score
     if best is not None and best_score >= FUZZY_OWNED:
         return best, "fuzzy", best_score
+    if seq_num is not None and candidates:
+        author = await _author_name(conn, series.author_id)
+        for cand in sorted(candidates, key=lambda c: c["ownership_status"] not in ("owned", "owned_via_omnibus")):
+            if same_book_at_number(book.title, cand["title"], series.title, seq_num, author) or (
+                cand["ownership_status"] in ("owned", "owned_via_omnibus") and is_series_name(book.title, series.title)
+            ):
+                return cand, "same_number", 1.0
     if candidates and seq_num is not None and book.subtitle and seq_num in title_numbers(book.subtitle) \
             and _SERIES_SUBTITLE_RE.search(book.subtitle):
         # The listing entry says outright it is this volume ("The Final Empire", subtitle
@@ -499,8 +619,8 @@ async def find_match(
     if cross is not None and cross_score >= FUZZY_CROSS_SERIES:
         return cross, "cross_series", cross_score
 
-    if best is not None and best_score >= FUZZY_REVIEW:
-        return best, "review", best_score
+    # Only a numbered position the family owns raises the question "is this the book you have?".
+    # Similar titles without a number are other books ("Boys Who Taint" / "Boys Who Hunt").
     if seq_num is not None:
         # A different title at a numbered position the family already owns is usually the same
         # book under another title (a retitled re-release, or a listing whose title and subtitle
@@ -532,15 +652,17 @@ async def upsert_upstream_book(
 ) -> UpsertResult:
     """Merge one upstream title into ``books`` (see module docstring for the precedence)."""
     seq_num, is_omnibus, omni_start, omni_end = parse_sequence(seq_raw)
+    if not is_omnibus and (box := title_box_range(book.title, seq_num)):
+        is_omnibus, (omni_start, omni_end) = True, box
     norm_title = normalize_text(book.title) or "untitled"
     row, how, score = await find_match(conn, series, book, seq_num, norm_title, is_omnibus, ctx.listing_asins)
 
-    if row is not None and how not in ("review", "slot_conflict"):
+    if row is not None and how != "slot_conflict":
         await _merge_into(conn, row, series, book, seq_raw, how, ctx)
         ctx.bump(f"matched_{how}")
         return UpsertResult(row["id"], "merged", row["match_confidence"])
 
-    confidence = "needs_review" if how in ("review", "slot_conflict") else "exact"
+    confidence = "needs_review" if how == "slot_conflict" else "exact"
     book_id = await _insert_book(
         conn, series, book, seq_raw, seq_num, is_omnibus, omni_start, omni_end, norm_title, confidence
     )
@@ -649,13 +771,27 @@ async def _merge_into(
     if book.audible_plus is not None and row["ownership_status"] not in ("owned", "owned_via_omnibus"):
         updates["audible_plus"] = 1 if book.audible_plus else 0
 
+    # Foreign listings of the same book: remember their ASINs, and show the home title for a book
+    # that was first stored under the foreign one.
+    if book.regional_asins:
+        known = json.loads(updates.get("alt_asins_json") or "null") or _alt_asins(row)
+        held = updates.get("asin") or row["asin"]
+        if row["ownership_status"] == "missing" and row["source_provider"] != "abs" and book.asin \
+                and row["asin"] in book.regional_asins:
+            updates.update(title=book.title, normalized_title=normalize_text(book.title) or "untitled", asin=book.asin)
+            known = [a for a in [*known, held] if a != book.asin]
+            held = book.asin
+        merged = list(dict.fromkeys(a for a in [*known, *book.regional_asins] if a != held))
+        if merged != _alt_asins(row):
+            updates["alt_asins_json"] = json.dumps(merged)
+
     if updates:
         assignments = ", ".join(f"{col} = ?" for col in updates)
         try:
             await conn.execute(f"UPDATE books SET {assignments} WHERE id = ?", (*updates.values(), row["id"]))
         except sqlite3.IntegrityError:
             # Series assignment would collide with an existing row: keep identifiers, skip placement.
-            for col in ("series_id", "sequence", "sequence_num", "is_omnibus", "omnibus_start", "omnibus_end"):
+            for col in ("title", "normalized_title", "asin", "series_id", "sequence", "sequence_num", "is_omnibus", "omnibus_start", "omnibus_end"):
                 updates.pop(col, None)
             if updates:
                 assignments = ", ".join(f"{col} = ?" for col in updates)
@@ -720,6 +856,78 @@ async def apply_omnibus_ownership(conn: aiosqlite.Connection, series_id: str) ->
         changed += cursor.rowcount
         await cursor.close()
     return changed
+
+
+async def mark_title_box_sets(conn: aiosqlite.Connection, series_id: str) -> int:
+    """Flag books numbered like one volume whose title says box set ("Chrysalis, Books 1-3" at #1),
+    so an owned one counts for the volumes in it and a missing one is never wanted. Books someone
+    tracked by link are left alone."""
+    rows = await _fetch_all(
+        conn,
+        """
+        SELECT b.id, b.title, bs.sequence_num FROM books b
+        JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
+        WHERE b.is_omnibus = 0 AND b.watched = 0
+          AND b.ownership_status IN ('owned', 'pending_ingest', 'missing')
+        """,
+        (series_id,),
+    )
+    marked = 0
+    for row in rows:
+        box = title_box_range(row["title"], row["sequence_num"])
+        if box:
+            await conn.execute(
+                "UPDATE books SET is_omnibus = 1, omnibus_start = ?, omnibus_end = ? WHERE id = ?", (*box, row["id"]))
+            marked += 1
+    return marked
+
+
+async def settle_reviews(conn: aiosqlite.Connection, series: SeriesInfo) -> int:
+    """Look again at the series' undecided Needs review rows. Same book as another row at that
+    number: fold it in. No owned book at that number in any of its series: it is simply missing.
+    Otherwise it keeps waiting. Decisions people made are never touched (they are not
+    ``needs_review`` any more)."""
+    waiting = await _fetch_all(
+        conn,
+        """
+        SELECT b.*, bs.sequence_num AS member_seq FROM books b
+        JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
+        WHERE b.match_confidence = 'needs_review' AND b.ownership_status = 'missing'
+        """,
+        (series.id,),
+    )
+    settled = 0
+    for row in waiting:
+        slot = await _fetch_all(
+            conn,
+            """
+            SELECT DISTINCT o.*, s.title AS slot_series, rs.sequence_num AS slot_number, a.name AS slot_author
+            FROM book_series rs JOIN book_series os ON os.series_id = rs.series_id
+                 AND round(os.sequence_num, 2) = round(rs.sequence_num, 2)
+            JOIN books o ON o.id = os.book_id JOIN series s ON s.id = rs.series_id
+            JOIN authors a ON a.id = s.author_id
+            WHERE rs.book_id = ? AND o.id <> rs.book_id AND o.edition_type = ? AND o.is_omnibus = ?
+              AND o.match_confidence <> 'needs_review' AND o.ownership_status <> 'ignored'
+            ORDER BY o.ownership_status NOT IN ('owned', 'owned_via_omnibus')
+            """,
+            (row["id"], row["edition_type"], row["is_omnibus"]),
+        )
+        same = next(
+            (o for o in slot
+             if loose_title_ratio(row["title"], o["title"]) >= FUZZY_OWNED
+             or same_book_at_number(row["title"], o["title"], o["slot_series"], o["slot_number"], o["slot_author"])
+             or (o["ownership_status"] in ("owned", "owned_via_omnibus")
+                 and is_series_name(row["title"], o["slot_series"]))),
+            None,
+        )
+        if same is not None:
+            await _fold_into(conn, row, same)
+        elif not any(o["ownership_status"] in ("owned", "owned_via_omnibus") for o in slot):
+            await conn.execute("UPDATE books SET match_confidence = 'exact' WHERE id = ?", (row["id"],))
+        else:
+            continue
+        settled += 1
+    return settled
 
 
 async def refresh_release_status(conn: aiosqlite.Connection, today: date, series_id: str | None = None) -> None:
@@ -903,6 +1111,28 @@ async def reconcile_owned_duplicates(
     return merged
 
 
+async def fold_regional_rows(conn: aiosqlite.Connection, book: ProviderBook) -> int:
+    """Rows stored earlier for the home and foreign titles of one book become one row: the owned
+    one, else the home title's. Rows someone ignored are left as they are."""
+    if not book.regional_asins:
+        return 0
+    rows: list[aiosqlite.Row] = []
+    for asin in filter(None, [book.asin, *book.regional_asins]):
+        row = await _row_by_asin(conn, asin)
+        if row is not None and row["ownership_status"] != "ignored" and all(r["id"] != row["id"] for r in rows):
+            rows.append(row)
+    keeper = next((r for r in rows if r["ownership_status"] != "missing"), rows[0] if rows else None)
+    folded = 0
+    for row in rows:
+        if keeper is None or row["id"] == keeper["id"]:
+            continue
+        if row["ownership_status"] == "missing" and row["source_provider"] != "abs":
+            await _fold_into(conn, row, keeper)
+            keeper = await _fetch_one(conn, "SELECT * FROM books WHERE id = ?", (keeper["id"],))
+            folded += 1
+    return folded
+
+
 async def _fold_into(conn: aiosqlite.Connection, up: aiosqlite.Row, owned: aiosqlite.Row) -> None:
     """Move an upstream duplicate's history, notifications, narrators and memberships onto the
     owned row, delete it, then copy over identifiers the owned row lacks."""
@@ -934,7 +1164,8 @@ async def _fold_into(conn: aiosqlite.Connection, up: aiosqlite.Row, owned: aiosq
         UPDATE books SET
             asin = COALESCE(asin, ?), alt_asins_json = ?, isbn = COALESCE(isbn, ?),
             hardcover_book_id = COALESCE(hardcover_book_id, ?),
-            release_date = COALESCE(release_date, ?), release_status = 'released',
+            release_date = COALESCE(release_date, ?),
+            release_status = CASE WHEN ownership_status = 'missing' THEN release_status ELSE 'released' END,
             match_confidence = CASE WHEN match_confidence = 'exact' THEN 'fuzzy' ELSE match_confidence END
         WHERE id = ?
         """,

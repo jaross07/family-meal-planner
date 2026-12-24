@@ -941,8 +941,8 @@ async def sync_abs_library(
                                     sequence = COALESCE(sequence, ?),
                                     sequence_num = COALESCE(sequence_num, ?),
                                     is_omnibus = CASE WHEN is_omnibus = 0 AND ? = 1 THEN 1 ELSE is_omnibus END,
-                                    omnibus_start = COALESCE(omnibus_start, ?),
-                                    omnibus_end = COALESCE(omnibus_end, ?)
+                                    omnibus_start = COALESCE(?, omnibus_start),
+                                    omnibus_end = COALESCE(?, omnibus_end)
                                 WHERE id = ?
                                 """,
                                 (

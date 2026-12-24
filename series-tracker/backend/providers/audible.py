@@ -36,6 +36,9 @@ REGION_HOSTS: dict[str, str] = {
     "jp": "api.audible.co.jp",
 }
 
+# Region -> country code used in distribution_rights_region.
+REGION_COUNTRY: dict[str, str] = {r: ("GB" if r == "uk" else r.upper()) for r in REGION_HOSTS}
+
 # -- Response groups --------------------------------------------------------------------------
 # Base groups used for every product lookup (PLAN_V3 Step B.1). Note: `title` is only returned
 # when product_desc is requested, so every lookup that needs a title must include it.
@@ -52,7 +55,10 @@ BASE_RESPONSE_GROUPS: tuple[str, ...] = (
 # The ASIN-batch form of /catalog/products rejects "series" and "price", and the search form
 # rejects "relationships" (an invalid group fails the whole request), so each call shape has
 # its own list. Source: audible.readthedocs.io "External Audible API".
-BATCH_RESPONSE_GROUPS: tuple[str, ...] = tuple(g for g in BASE_RESPONSE_GROUPS if g != "series")
+# "customer_rights" adds distribution_rights_region, the countries a listing may be sold in. The US
+# store returns UK editions like its own, so this is the only sign of one (seen live 2026-12-24).
+BATCH_RESPONSE_GROUPS: tuple[str, ...] = (
+    *(g for g in BASE_RESPONSE_GROUPS if g != "series"), "customer_rights")
 SEARCH_RESPONSE_GROUPS: tuple[str, ...] = tuple(g for g in BASE_RESPONSE_GROUPS if g != "relationships")
 
 # Price / plan groups for Wanted + Upcoming books (PLAN_V3 Step B.2).
@@ -440,6 +446,7 @@ def parse_product(product: dict[str, Any], region: str | None = None) -> Provide
             "content_delivery_type": product.get("content_delivery_type"),
         },
         region=region,
+        sale_countries=[str(c) for c in product.get("distribution_rights_region") or []] or None,
         audible_plus=parse_plus(product) if ("plans" in product or "is_ayce" in product) else None,
         price_list=price_list,
         price_sale=price_sale,

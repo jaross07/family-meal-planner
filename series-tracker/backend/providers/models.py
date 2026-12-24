@@ -37,6 +37,9 @@ class ProviderBook:
     edition_type: str = "standard"  # standard | dramatized (set by editions.detect_edition_type)
     provider_ids: dict[str, Any] = field(default_factory=dict)
     region: str | None = None
+    sale_countries: list[str] | None = None  # country codes; None when the provider doesn't say
+    # ASINs of the same book's listings in other regions (its UK title), set by the catalog sync.
+    regional_asins: list[str] = field(default_factory=list)
     # Deal awareness (Audible only; NULL/None when unknown)
     audible_plus: bool | None = None
     price_list: float | None = None
