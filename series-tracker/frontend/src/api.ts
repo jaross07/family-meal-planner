@@ -117,6 +117,23 @@ export interface ReviewBook {
   series_title: string | null;
   author_id: string;
   author_name: string;
+  asin: string | null;
+  edition_type: string;
+  is_omnibus: number;
+  release_date: string | null;
+  has_cover: number;
+  narrators: string | null;
+  /** Owned books at the same position in the same series. */
+  owned_here: OwnedHere[];
+}
+export interface OwnedHere {
+  id: string;
+  title: string;
+  asin: string | null;
+  edition_type: string;
+  is_omnibus: number;
+  has_cover: number;
+  narrators: string | null;
 }
 export type TrackingMode = "full_series" | "future_only" | "ignored";
 export type EditionPref = "standard" | "dramatized" | "both";

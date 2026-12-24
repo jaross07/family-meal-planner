@@ -472,17 +472,41 @@ class ReviewIn(BaseModel):
 
 @router.get("/api/books/needs-review")
 async def books_needs_review(conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
-    """Missing books waiting for a decision (the banner on the Missing tab names them)."""
-    return await fetch_all(
+    """Missing books waiting for a decision, each with the owned books at the same position in the
+    same series (``owned_here``): what the matcher was unsure about."""
+    books = await fetch_all(
         conn,
         """
         SELECT b.id, b.title, b.sequence, b.series_id, s.title AS series_title, b.author_id,
-               a.name AS author_name
+               a.name AS author_name, b.asin, b.edition_type, b.is_omnibus, b.release_date,
+               b.cover_path IS NOT NULL AS has_cover,
+               (SELECT group_concat(n.name, ', ') FROM book_narrators bn JOIN narrators n ON n.id = bn.narrator_id
+                 WHERE bn.book_id = b.id) AS narrators
         FROM books b JOIN authors a ON a.id = b.author_id LEFT JOIN series s ON s.id = b.series_id
         WHERE b.match_confidence = 'needs_review' AND b.ownership_status = 'missing'
-        ORDER BY a.name, s.title, b.sequence_num LIMIT 50
+        ORDER BY a.name, s.title, b.sequence_num, b.title LIMIT 500
         """,
     )
+    owned = await fetch_all(
+        conn,
+        """
+        SELECT DISTINCT r.id AS review_id, o.id, o.title, o.asin, o.edition_type, o.is_omnibus,
+               o.cover_path IS NOT NULL AS has_cover,
+               (SELECT group_concat(n.name, ', ') FROM book_narrators bn JOIN narrators n ON n.id = bn.narrator_id
+                 WHERE bn.book_id = o.id) AS narrators
+        FROM books r
+        JOIN book_series rs ON rs.book_id = r.id
+        JOIN book_series os ON os.series_id = rs.series_id AND os.sequence_num = rs.sequence_num
+        JOIN books o ON o.id = os.book_id AND o.id <> r.id
+        WHERE r.match_confidence = 'needs_review' AND r.ownership_status = 'missing'
+          AND o.ownership_status IN ('owned', 'owned_via_omnibus')
+        ORDER BY o.title
+        """,
+    )
+    by_review: dict[str, list[dict[str, Any]]] = {}
+    for row in owned:
+        by_review.setdefault(row.pop("review_id"), []).append(row)
+    return [{**b, "owned_here": by_review.get(b["id"], [])} for b in books]
 
 
 @router.post("/api/books/{book_id}/review")
