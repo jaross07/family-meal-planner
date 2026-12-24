@@ -14,5 +14,5 @@
     { "id": "zinc", "label": "Neutral" },
     { "id": "slate", "label": "Cool" }
   ],
-  "statusFamilies": ["red", "emerald", "purple", "sky", "orange", "fuchsia", "indigo", "lime", "yellow"]
+  "statusFamilies": ["red", "emerald", "purple", "sky", "orange", "fuchsia", "indigo", "lime", "yellow", "teal"]
 }

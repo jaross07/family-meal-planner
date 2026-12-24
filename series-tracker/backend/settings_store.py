@@ -32,6 +32,8 @@ SETTING_KEYS: dict[str, SettingKey] = {
         SettingKey("HARDCOVER_API_KEY", True, "Hardcover GraphQL token"),
         SettingKey("GOOGLE_BOOKS_API_KEY", True, "Google Books API key"),
         SettingKey("ABS_COMMUNITY_AUTH", True, "Token for the hosted ABS community providers"),
+        SettingKey("PROWLARR_API_KEY", True, "Prowlarr API key (Usenet search)"),
+        SettingKey("SABNZBD_API_KEY", True, "SABnzbd API key (send to SABnzbd)"),
         SettingKey("WEBHOOK_URL", True, "ntfy / Discord / Pushover webhook URL"),
         SettingKey("NOTIFY_MODE", False, "instant | digest | hybrid"),
         SettingKey("QUIET_HOURS", False, "HH:MM-HH:MM local time, empty disables"),

@@ -120,27 +120,39 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   books to move to Missing then. The sync leaves books alone if more than a quarter of the library
   vanishes at once. Delete from server needs the tracker's `ABS_API_TOKEN` to belong to an ABS
   admin with delete permission; listening activity needs the same token to read `/api/users`.
+- **Set up Usenet on the VM** (Phase 2, 2026-12-21). Add `PROWLARR_URL`, `PROWLARR_API_KEY`,
+  `SABNZBD_URL`, `SABNZBD_API_KEY` (and `SABNZBD_CATEGORY` if the audiobooks category isn't
+  named `audiobooks`) to the VM's `.env`, then `docker compose up -d series-tracker`. Check the
+  header shows Prowlarr and SABnzbd green after the next health check (Settings → Jobs → Provider
+  health runs it now). SABnzbd's health check fails if the category doesn't exist.
+- **Watch the first Usenet sweeps.** The sweep runs at 03:05 Pacific and searches up to 100
+  missing books a night (`USENET_SWEEP_PER_NIGHT`), never-checked first, so the ~1,375 released
+  missing books take about two weeks. Check Settings → Jobs for its result, and the indexers'
+  API usage in Prowlarr; lower the limit if an indexer runs out of daily calls (a book with no results costs a second search, by series name). Also check a few
+  "On Usenet" matches are the right book (the match needs every title word plus the author's
+  surname or the series name). (2026-12-21)
+- **Try one real send to SABnzbd.** Confirm the job lands in the audiobooks category, the
+  organizer files it, and the book leaves Acquiring for owned after the next ABS sync. Acquiring
+  lasts 24 hours; if downloads take longer, the book comes back to Missing. (2026-12-21)
 - **Watch Goodreads links.** Track a book by link reads Goodreads pages without an API
   (PR 15); Goodreads can start blocking it at any time. If links stop matching, the tracker
   falls back to the title in the link and asks to confirm. (2026-12-20)
 
 ### To do
 
-Phase 2, planned by Justin 2026-12-20, not started. Each needs its own design pass first.
+Phase 2 (Justin, 2026-12-21) is Usenet + SABnzbd (built, see Monitor above) and the MyAnonamouse
+search. Audible deals were dropped from Phase 2 (now under ideas).
 
-- **Usenet availability and one-click send to SABnzbd.** Show whether a wanted book is on
-  Usenet and send it to SABnzbd with one click. Needs: which indexer(s) and API keys, where
-  SABnzbd runs and how the tracker reaches it, and which category it lands in so the book
-  reaches ABS. (2026-12-20)
-- **MyAnonamouse search.** Daily scan of the last 24-48 hours of uploads (filtered like
-  Justin's MAM browse settings) plus a slow rolling search of wanted books over about 28-30
-  days, through MAM's allowed Torrent Search (JSON) endpoint only. Audiobooks only, no
-  auto-download, light load, its own `mam_id` session tied to the VM's IP. Account rules and
-  sizing are in project memory (series tracker follow-ups). (2026-12-19, planned 2026-12-20)
-- **Audible deal search.** Show wanted books that are on sale or in Plus. The price capture
-  exists but is shelved (`catalog_sync.capture_deals`, `--deals`; the Deals toggle hides while
-  there's no data), so this is mostly turning it on, scheduling it lightly and deciding which
-  regions and thresholds to show. (2026-12-20)
+- **MyAnonamouse search.** Waiting on Justin to get MAM API access. Daily scan of the last
+  24-48 hours of uploads (filtered like Justin's MAM browse settings) plus a slow rolling search
+  of wanted books over about 28-30 days (~50 searches a day), through MAM's allowed Torrent
+  Search (JSON) endpoint only. Audiobooks only, read-only, light load, its own `mam_id` session
+  tied to the VM's IP (never Prowlarr's or the seedbox's). Hits are **link only** (Justin,
+  2026-12-21): no send to the seedbox client. Slots into the Usenet design: a second `source`
+  ('mam') in `availability_checks` / `availability_hits` (migration 012,
+  `backend/availability.py`), its own sweep job, and the book's availability panel shows MAM
+  hits with a link and no Send button. Account rules and sizing are in project memory (series
+  tracker follow-ups). (2026-12-19, planned 2026-12-20, design 2026-12-21)
 
 ### Enhancements / ideas
 
@@ -161,10 +173,9 @@ Phase 2, planned by Justin 2026-12-20, not started. Each needs its own design pa
   series changes; the ABS sync doesn't move an existing book to a corrected author; a book
   whose main series is ignored stays hidden even if another of its series is tracked.
   (2026-12-19)
-- **MyAnonamouse search of wanted books** (Justin, 2026-12-19): daily scan of recent
-  uploads plus a slow rolling search, audiobooks only, read-only via the allowed Torrent
-  Search endpoint with its own mam_id. Details in project memory
-  (series-tracker-followups.md). (2026-12-19)
+- **Audible deal search.** Dropped from Phase 2 (Justin, 2026-12-21). Would show wanted books
+  on sale or in Plus. The price capture exists but is shelved (`catalog_sync.capture_deals`,
+  `--deals`; the Deals toggle hides while there's no data). (2026-12-20)
 
 ## Oracle VM (deploys and Cloudflare)
 

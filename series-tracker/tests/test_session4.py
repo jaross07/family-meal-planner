@@ -453,7 +453,8 @@ def test_scheduler_has_every_job(tmp_path: Path) -> None:
     scheduler = build_scheduler(cfg, JobRunner(cfg))
     jobs = {j.id: j for j in scheduler.get_jobs()}
     assert set(jobs) == {"abs_sync", "health", "catalog_sync", "release_check", "narrator_scan", "digest", "flush",
-                         "backup", "backup_verify"}
+                         "backup", "backup_verify", "usenet_sweep"}
+    assert "hour='3', minute='5'" in str(jobs["usenet_sweep"].trigger)
     assert "day_of_week='sun'" in str(jobs["digest"].trigger) and "hour='8'" in str(jobs["digest"].trigger)
     assert "hour='3', minute='0'" in str(jobs["backup"].trigger)
 

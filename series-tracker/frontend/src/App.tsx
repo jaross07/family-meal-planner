@@ -1,7 +1,8 @@
 import { BookAudio } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Me, type ReviewBook, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
+import { api, type UsenetStatus, type Me, type ReviewBook, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
 import { DateHistoryModal } from "./components/DateHistory";
+import { UsenetModal } from "./components/Usenet";
 import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton } from "./components/Header";
 import { SeriesDrawer } from "./components/SeriesDrawer";
 import { SettingsDrawer } from "./components/SettingsDrawer";
@@ -9,7 +10,7 @@ import { PROFILE_KEY } from "./components/SignIn";
 import { UserMenu } from "./components/UserMenu";
 import { ThemePicker } from "./components/ThemePicker";
 import { errorText, useToast } from "./components/ui";
-import { AppCtx } from "./context";
+import { AppCtx, type UsenetTarget } from "./context";
 import { cls } from "./util";
 import { HygieneView } from "./views/Hygiene";
 import { MissingView } from "./views/Missing";
@@ -43,6 +44,8 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
   const [authorId, setAuthorId] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const [historyId, setHistoryId] = useState<string | null>(null);
+  const [usenet, setUsenet] = useState<UsenetStatus | null>(null);
+  const [usenetBook, setUsenetBook] = useState<UsenetTarget | null>(null);
   const [settingsTab, setSettingsTab] = useState<"keys" | "system" | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [providers, setProviders] = useState<ProviderHealth[]>([]);
@@ -125,6 +128,13 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
     loadProfiles();
   }, [loadStats, loadHealth, loadProfiles]);
 
+  useEffect(() => {
+    api.get<{ usenet: UsenetStatus }>("/api/availability/status").then(
+      (r) => setUsenet(r.usenet.search_configured ? r.usenet : null),
+      () => setUsenet(null),
+    );
+  }, [version]);
+
   const needsReview = stats?.needs_review ?? 0;
   useEffect(() => {
     if (needsReview === 0) {
@@ -152,6 +162,8 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
         setAuthorId(id);
       },
       openDateHistory: (id: string) => setHistoryId(id),
+      usenet,
+      openUsenet: (book: UsenetTarget) => setUsenetBook(book),
       changed: () => {
         setVersion((v) => v + 1);
         void loadStats();
@@ -161,7 +173,7 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
       username: me.username,
       admin,
     }),
-    [loadStats, profileId, version, me.username, admin],
+    [loadStats, profileId, version, me.username, admin, usenet],
   );
 
   async function onSearchPick(hit: SearchHit) {
@@ -315,6 +327,7 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
       {authorId && <AuthorDrawer authorId={authorId} onClose={() => setAuthorId(null)} />}
       {seriesId && <SeriesDrawer seriesId={seriesId} onClose={() => setSeriesId(null)} />}
       {historyId && <DateHistoryModal bookId={historyId} onClose={() => setHistoryId(null)} />}
+      {usenetBook && <UsenetModal book={usenetBook} onClose={() => setUsenetBook(null)} />}
       {settingsTab && admin && <SettingsDrawer initialTab={settingsTab} onClose={() => setSettingsTab(null)} onProfilesChanged={loadProfiles} />}
     </AppCtx.Provider>
   );

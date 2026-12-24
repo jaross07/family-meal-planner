@@ -102,7 +102,9 @@ nightly snapshots in `backups/`, cached covers). The container runs as ubuntu (u
 
 2. **Add the tracker's keys to `.env`.** Copy these lines from the laptop's
    `F:\family-meal-planner\.env`: `ABS_URL`, `ABS_API_TOKEN`, `ABS_LIBRARY_ID`,
-   `HARDCOVER_API_KEY`, `GOOGLE_BOOKS_API_KEY`, `ABS_COMMUNITY_AUTH`. Add `CF_ACCESS_AUD`,
+   `HARDCOVER_API_KEY`, `GOOGLE_BOOKS_API_KEY`, `ABS_COMMUNITY_AUTH`, and for Usenet
+   `PROWLARR_URL`, `PROWLARR_API_KEY`, `SABNZBD_URL`, `SABNZBD_API_KEY` (and
+   `SABNZBD_CATEGORY` if the audiobooks category has another name). Add `CF_ACCESS_AUD`,
    the Application Audience tag of the "series tracker" Access application (Zero Trust →
    Access → Applications → series tracker → Overview). Leave the generated secrets
    (`CALENDAR_TOKEN`, `SETTINGS_ENCRYPTION_KEY`, `API_WRITE_SECRET`) and

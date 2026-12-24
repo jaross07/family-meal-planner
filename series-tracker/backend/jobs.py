@@ -19,6 +19,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from backend import dispatcher
+from backend.availability import sweep_usenet
 from backend.catalog_sync import sync_catalog
 from backend.config import Settings
 from backend.db import get_write_lock, init_db, open_db
@@ -170,6 +171,12 @@ async def job_digest(cfg: Settings) -> dict[str, Any]:
     return _plain(result)
 
 
+async def job_usenet_sweep(cfg: Settings) -> dict[str, Any]:
+    """Nightly: search Prowlarr's Usenet indexers for up to USENET_SWEEP_PER_NIGHT missing books."""
+    eff = await resolve_settings(cfg)
+    return _plain(await sweep_usenet(eff.db_path, eff))
+
+
 def _snapshot_name(day: date) -> str:
     return f"{BACKUP_PREFIX}{day.strftime('%Y%m%d')}.db"
 
@@ -317,4 +324,5 @@ JOBS: dict[str, Callable[[Settings], Awaitable[dict[str, Any]]]] = {
     "flush": job_flush,
     "backup": job_backup,
     "backup_verify": job_backup_verify,
+    "usenet_sweep": job_usenet_sweep,
 }

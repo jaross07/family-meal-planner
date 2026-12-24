@@ -2,6 +2,7 @@ import { EyeOff, Hourglass, RefreshCw, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, getAll, type Book } from "../api";
 import { Cover, CopyButton, DealBadges, EditionBadge, SlipBadge } from "../components/book";
+import { UsenetBadge, type UsenetChange } from "../components/Usenet";
 import { Empty, ErrorBox, Loading, Spinner, Toggle, errorText, useLoad, useToast } from "../components/ui";
 import { useApp } from "../context";
 import { cls, fmtDate, seqLabel } from "../util";
@@ -28,13 +29,14 @@ export function MissingView() {
   const app = useApp();
   const toast = useToast();
   const [dealsOnly, setDealsOnly] = useState(false);
+  const [usenetOnly, setUsenetOnly] = useState(false);
   const [filter, setFilter] = useState("");
   const [shown, setShown] = useState(PAGE);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const { data, error, loading, reload, setData } = useLoad(
-    () => getAll<Book>("/api/books/missing", { deals_only: dealsOnly || undefined }),
-    [dealsOnly],
+    () => getAll<Book>("/api/books/missing", { deals_only: dealsOnly || undefined, usenet_only: usenetOnly || undefined }),
+    [dealsOnly, usenetOnly],
   );
 
   // Plus and sale data come from Audible price checks, which are shelved for now; until any
@@ -57,6 +59,20 @@ export function MissingView() {
     setData((d) => (d ? d.filter((b) => !gone.has(b.id)) : d));
     setSelected((s) => new Set([...s].filter((id) => !gone.has(id))));
     app.changed();
+  };
+
+  const onUsenet = (c: UsenetChange) => {
+    if (c.sent) {
+      drop([c.bookId]);
+      return;
+    }
+    setData((d) =>
+      d
+        ? d
+            .map((b) => (b.id === c.bookId ? { ...b, usenet_matches: c.matches ?? b.usenet_matches, usenet_checked_at: c.checkedAt ?? b.usenet_checked_at } : b))
+            .filter((b) => !usenetOnly || b.usenet_matches)
+        : d,
+    );
   };
 
   async function act(kind: "acquire" | "ignore", ids: string[]) {
@@ -111,6 +127,17 @@ export function MissingView() {
             label={<span title="Only books included with Audible Plus or on sale">Deals only</span>}
           />
         )}
+        {app.usenet && (
+          <Toggle
+            checked={usenetOnly}
+            onChange={(v) => { setUsenetOnly(v); setSelected(new Set()); }}
+            label={
+              <span title={`The nightly sweep checks up to ${app.usenet.sweep_per_night} books a night. ${app.usenet.checked} of ${app.usenet.wanted} released missing books checked so far; ${app.usenet.found} found.`}>
+                On Usenet only
+              </span>
+            }
+          />
+        )}
         <span className="text-sm text-stone-500">
           {data ? `${visible.length} book${visible.length === 1 ? "" : "s"}` : ""}
         </span>
@@ -142,7 +169,13 @@ export function MissingView() {
       {loading && !data && <Loading what="missing books" />}
       {error && <ErrorBox error={error} retry={reload} />}
       {data && visible.length === 0 && (
-        <Empty>{dealsOnly ? "No wanted books are in Plus or on sale right now." : "Nothing missing. Every tracked series is complete."}</Empty>
+        <Empty>
+          {dealsOnly
+            ? "No wanted books are in Plus or on sale right now."
+            : usenetOnly
+              ? "No missing book has been found on Usenet yet. The nightly sweep keeps checking."
+              : "Nothing missing. Every tracked series is complete."}
+        </Empty>
       )}
 
       <div className="divide-y divide-stone-800/70">
@@ -183,6 +216,7 @@ export function MissingView() {
                       <EditionBadge book={b} />
                       <DealBadges book={b} />
                       <SlipBadge book={b} onOpen={() => app.openDateHistory(b.id)} />
+                      <UsenetBadge book={b} onChange={onUsenet} />
                     </div>
                     <div className="truncate text-xs text-stone-500">
                       {fmtDate(b.release_date)}

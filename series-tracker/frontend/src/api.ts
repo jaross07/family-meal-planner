@@ -157,6 +157,63 @@ export interface Book {
   series_position?: number | null;
   is_primary?: number;
   wanted?: number;
+  /** Usenet: releases that matched at the last check (null = never checked). */
+  usenet_matches?: number | null;
+  usenet_checked_at?: string | null;
+}
+
+/** GET /api/availability/status */
+export interface UsenetStatus {
+  search_configured: boolean;
+  send_configured: boolean;
+  can_send: boolean;
+  category: string | null;
+  sweep_per_night: number;
+  recheck_days: number;
+  wanted: number;
+  checked: number;
+  found: number;
+}
+
+export interface AvailabilityHit {
+  source: string;
+  guid: string;
+  title: string;
+  indexer: string | null;
+  size_bytes: number | null;
+  publish_date: string | null;
+  grabs: number | null;
+  score: number;
+  info_url: string | null;
+}
+
+export interface AvailabilityCheck {
+  checked_at: string;
+  query: string | null;
+  status: "found" | "none" | "error";
+  result_count: number;
+  match_count: number;
+  error: string | null;
+}
+
+export interface AvailabilitySend {
+  id: string;
+  source: string;
+  guid: string;
+  title: string;
+  client: string;
+  sent_by: string;
+  sent_at: string;
+  status: "sent" | "failed";
+  error: string | null;
+}
+
+/** GET /api/books/{id}/availability */
+export interface Availability {
+  book_id: string;
+  checks: Record<string, AvailabilityCheck>;
+  hits: AvailabilityHit[];
+  sends: AvailabilitySend[];
 }
 
 export interface Series {

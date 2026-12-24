@@ -372,6 +372,7 @@ const JOBS: { id: string; label: string; help: string }[] = [
   { id: "digest", label: "Send digest now", help: "Send the digest without waiting for its schedule" },
   { id: "backup", label: "Back up now", help: "Snapshot the database" },
   { id: "backup_verify", label: "Verify backup", help: "Restore the newest snapshot to a scratch file and check it" },
+  { id: "usenet_sweep", label: "Usenet sweep", help: "Search Usenet for tonight's batch of missing books (runs at 03:05)" },
 ];
 
 const VM_LEVEL = {

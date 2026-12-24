@@ -1,9 +1,23 @@
 import { createContext, useContext } from "react";
 
+import type { UsenetStatus } from "./api";
+
+/** The book a Usenet panel is open for. */
+export interface UsenetTarget {
+  id: string;
+  title: string;
+  author_name?: string | null;
+  /** Called after a check or a send, so the list that opened the panel can update its row. */
+  onChange?: (change: { bookId: string; matches?: number; checkedAt?: string; sent?: boolean }) => void;
+}
+
 export interface AppActions {
   openSeries: (id: string) => void;
   openAuthor: (id: string) => void;
   openDateHistory: (bookId: string) => void;
+  /** Usenet availability for a book; null when Prowlarr isn't set up (the buttons hide). */
+  usenet: UsenetStatus | null;
+  openUsenet: (book: UsenetTarget) => void;
   /** Something changed: refresh the header counts. */
   changed: () => void;
   /** Bumped by changed(): open drawers reload when something else edited the data. */
@@ -18,6 +32,8 @@ export const AppCtx = createContext<AppActions>({
   openSeries: () => {},
   openAuthor: () => {},
   openDateHistory: () => {},
+  usenet: null,
+  openUsenet: () => {},
   changed: () => {},
   version: 0,
   profileId: null,

@@ -18,6 +18,8 @@ from backend.config import Settings, get_settings
 from backend.db import get_write_lock, init_db, open_db
 from backend.providers import build_providers
 from backend.providers.base import BaseProvider, HealthResult, require
+from backend.providers.prowlarr import ProwlarrProvider
+from backend.providers.sabnzbd import SABnzbdClient
 
 
 def _utc_now() -> str:
@@ -49,6 +51,19 @@ class ABSHealthProvider(BaseProvider):
             return {"library": payload.get("name")}
 
         return await self._timed_probe(probe)
+
+
+def download_providers(settings: Settings, transport: httpx.AsyncBaseTransport | None = None,
+                       **kwargs: Any) -> dict[str, BaseProvider]:
+    """Prowlarr and SABnzbd, each only when its URL is set (Usenet is optional)."""
+    out: dict[str, BaseProvider] = {}
+    if settings.PROWLARR_URL:
+        out["prowlarr"] = ProwlarrProvider(settings.PROWLARR_URL, settings.PROWLARR_API_KEY,
+                                           settings.prowlarr_categories_list, transport=transport, **kwargs)
+    if settings.SABNZBD_URL:
+        out["sabnzbd"] = SABnzbdClient(settings.SABNZBD_URL, settings.SABNZBD_API_KEY, settings.SABNZBD_CATEGORY,
+                                       transport=transport, **kwargs)
+    return out
 
 
 async def record_provider_health(conn: aiosqlite.Connection, result: HealthResult) -> bool:
@@ -139,6 +154,7 @@ async def run_health_checks(
     providers: dict[str, BaseProvider] = dict(build_providers(cfg, transport=transport, **(provider_kwargs or {})))
     if include_abs:
         providers = {"abs": ABSHealthProvider(cfg, transport=transport, **(provider_kwargs or {})), **providers}
+        providers.update(download_providers(cfg, transport=transport, **(provider_kwargs or {})))
 
     async def _probe(provider: BaseProvider) -> HealthResult:
         started = time.perf_counter()

@@ -1,0 +1,518 @@
+"""Where a wanted book can be found (Phase 2, December 21, 2026).
+
+Usenet, Justin's picks:
+
+* searched through Prowlarr's Usenet indexers, audiobook category only;
+* a nightly sweep (``usenet_sweep``, 03:05 Pacific) and an on-demand check from a book;
+* only Audiobookshelf admins can send a release to SABnzbd.
+
+Indexers cap API calls per day, so the sweep searches at most USENET_SWEEP_PER_NIGHT books a night,
+spaced out: books never checked first, then the oldest checks, and none checked in the last
+USENET_RECHECK_DAYS. A check stores the releases that match the book in ``availability_hits``; the
+Missing list shows an "On Usenet" badge for books with at least one.
+
+The tables carry a ``source`` column so MyAnonamouse can be added as a second source later (link
+only, no send; see BACKLOG.md). Nothing here is Usenet-specific except :func:`search_usenet` and
+:func:`send_to_sabnzbd`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+import httpx
+
+from backend.config import Settings
+from backend.db import get_write_lock, open_db
+from backend.normalize import normalize_text
+from backend.providers.base import ProviderError
+from backend.providers.prowlarr import ProwlarrProvider, Release
+from backend.providers.sabnzbd import SABnzbdClient
+
+logger = logging.getLogger(__name__)
+
+USENET = "usenet"
+SWEEP_SPACING_SECONDS = 15.0  # between two sweep searches: light on Prowlarr and the indexers
+SWEEP_MAX_CONSECUTIVE_ERRORS = 3  # Prowlarr down or the indexers at their limit: stop for tonight
+MAX_HITS_KEPT = 15
+
+_STOPWORDS = frozenset({"a", "an", "the", "of", "and", "to", "in", "on", "for", "at", "by", "with", "or"})
+_EBOOK = frozenset({"epub", "mobi", "azw", "azw3", "pdf", "ebook", "kindle", "cbz", "cbr"})
+_AUDIO = frozenset({"m4b", "mp3", "audiobook", "aac", "flac", "unabridged", "audio"})
+_DRAMATIZED = frozenset({"graphicaudio", "dramatized", "dramatised", "full cast", "fullcast"})
+_ABRIDGED = re.compile(r"\babridged\b")
+_NUMBER = re.compile(r"\d+")
+# An explicit position in a release name: "book 5", "volume 05", "vol 5", "part 2".
+_POSITION = re.compile(r"\b(?:book|volume|vol|part)\s+0*(\d{1,3})\b")
+# A split release: "(Part 2 of 2)", "(2 of 3)" in a book title; "Part 2", "2 of 3" in a release name.
+_BOOK_PART = re.compile(r"[\(\[]\s*(?:part\s+)?(\d+)\s+of\s+(\d+)\s*[\)\]]", re.IGNORECASE)
+_REL_PART = re.compile(r"\bpart\s+0*(\d+)\b|\b0*(\d+)\s+of\s+0*\d+\b")
+_sending: set[tuple[str, str]] = set()  # (book_id, guid) being sent right now
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _tokens(text: str | None) -> list[str]:
+    # "Memory's" and "Memorys" (how release names often write it) both become "memorys".
+    return normalize_text((text or "").replace("'", "").replace("\u2019", "")).split()
+
+
+_SERIES_NOTE = re.compile(r"\b(book|books|volume|vol|part|episode|series|novel|saga|chronicles|trilogy|litrpg)\b")
+# A subtitle that is a tagline or an edition note, never the book's own title.
+_TAGLINE = re.compile(r"^(a|an)\b|\b(book|books|volume|volumes|vol|part|litrpg|gamelit|progression|fantasy|adventure|"
+                      r"novel|edition|pack|collection|omnibus|box set|boxed set|unabridged|dramatized|dramatised|series|complete)\b")
+
+
+def main_title(title: str, series_title: str | None = None) -> str:
+    """The title without a subtitle or a trailing edition note, for the search and the match.
+
+    Trailing bracket notes go ("(Part 2 of 2) (Dramatized Adaptation)"; score_release reads the part
+    from the full title). For "Head: Subtitle":
+
+    * the subtitle alone when the head is the series ("Roverpowered, Book 1: Ruff Start", "Mana Mirror:
+      The First Gate") and the subtitle is not a tagline ("A LitRPG Adventure", "Volume 1");
+    * the head alone when it has two or more words or the subtitle is a series note ("Unsouled: Cradle,
+      Book 1" becomes "Unsouled"), since release names often leave subtitles out;
+    * otherwise both: "Magician: Apprentice" keeps its subtitle, so it can't match "Magician: Master"."""
+    text = title or ""
+    while True:  # every trailing note: "Year One (2 of 3) [Dramatized Adaptation]" -> "Year One"
+        trimmed = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]\s*$", "", text).strip()
+        if trimmed == text or not trimmed:
+            break
+        text = trimmed
+    head, sep, sub = text.partition(":")
+    if not sep:
+        return text.strip()
+    sub_norm = normalize_text(sub)
+    series_norm = normalize_text(series_title)
+    head_norm = normalize_text(head)
+    if sub_norm and not _TAGLINE.search(sub_norm) and (
+            _POSITION.search(head_norm) or (series_norm and head_norm == series_norm)):
+        # "Roverpowered, Book 1: Ruff Start" or "Mana Mirror: The First Gate": the head is the series
+        # (with its number), the subtitle is the title. Not for "The Primal Hunter 9: A LitRPG
+        # Adventure" or "Heretical Oaths: Volume 1", where the subtitle is a tagline.
+        return sub.strip()
+    if (len(_significant(head)) >= 2 or _SERIES_NOTE.search(sub_norm)
+            or (series_norm and series_norm in sub_norm)):
+        return head.strip()
+    return text.strip()
+
+
+def subtitle_position(title: str) -> int | None:
+    """N from a "Book N" / "Volume N" subtitle that main_title drops ("Threads of Destiny: Volume 6")."""
+    _, sep, sub = (title or "").partition(":")
+    found = _POSITION.findall(normalize_text(sub)) if sep else []
+    return int(found[0]) if found else None
+
+
+def _significant(text: str) -> list[str]:
+    return [t for t in _tokens(text) if t not in _STOPWORDS]
+
+
+def author_key(author_name: str | None) -> str:
+    """The author's surname as it appears in release names ("Wight" for "Will Wight")."""
+    toks = [t for t in _tokens(author_name) if len(t) > 1 and t not in ("jr", "sr", "ii", "iii")]
+    return toks[-1] if toks else ""
+
+
+def build_query(title: str, author_name: str | None, series_title: str | None = None) -> str:
+    """Surname plus main title: short queries match more release names than full ones."""
+    parts = [author_key(author_name), " ".join(_tokens(main_title(title, series_title)))]
+    return " ".join(p for p in parts if p).strip()
+
+
+def fallback_query(title: str, series_title: str | None) -> str | None:
+    """Series plus main title, for release names without the author ("The.Wandering.Inn.Book.19-
+    Couriers.Outbound"). None when it would repeat the title (a book named after its series)."""
+    series = " ".join(_tokens(series_title))
+    main = " ".join(_tokens(main_title(title, series_title)))
+    if not series or not main or series in main or main in series:
+        return None
+    return f"{series} {main}"
+
+
+@dataclass
+class BookRef:
+    id: str
+    title: str
+    author_name: str | None
+    series_title: str | None = None
+    edition_type: str = "standard"
+    sequence: float | None = None  # position in the series it is wanted in
+
+
+def score_release(book: BookRef, release_title: str) -> float | None:
+    """How well a release name matches the book, or None when it doesn't.
+
+    Every significant word of the main title must be there, with the same numbers ("Volume 2" never
+    matches "Volume 3"), and the author's surname or the series name too. Ebooks, abridged
+    releases, and dramatized releases for a standard book are left out."""
+    rel_tokens = _tokens(release_title)
+    rel = set(rel_tokens)
+    rel_text = " ".join(rel_tokens)
+    if rel & _EBOOK and not rel & _AUDIO:
+        return None
+    if _ABRIDGED.search(rel_text) and "unabridged" not in rel:
+        return None
+    title_words = _significant(main_title(book.title, book.series_title)) or _tokens(book.title)
+    # "Carl's" normalizes to "carl s"; a lone letter is noise that release names often drop.
+    title_words = [w for w in title_words if len(w) > 1 or w.isdigit()] or title_words
+    if not title_words or not all(w in rel for w in title_words):
+        return None
+    title_numbers = set(_NUMBER.findall(" ".join(title_words)))
+    # Whole-number words only: "m4b" and "64kbps" are not book numbers.
+    rel_numbers = {t.lstrip("0") or "0" for t in rel_tokens if t.isdigit()}
+    if title_numbers and not {n.lstrip("0") or "0" for n in title_numbers} <= rel_numbers:
+        return None
+    part = _BOOK_PART.search(book.title or "")
+    rel_parts = {a or b for a, b in _REL_PART.findall(rel_text)}
+    part_penalty = 0.0
+    if part:
+        # One part of a split dramatized release: the part number decides, not the series number.
+        if rel_parts and part.group(1).lstrip("0") not in {p.lstrip("0") for p in rel_parts}:
+            return None
+        if not rel_parts:
+            part_penalty = 0.1  # probably the whole book, which also covers this part
+    sub_pos = subtitle_position(book.title) if not (title_numbers or part) else None
+    position = sub_pos if sub_pos is not None else (
+        int(book.sequence) if not part and book.sequence is not None and book.sequence == int(book.sequence)
+        else None)
+    if position is not None:
+        seq = str(position)
+        marked = {m.lstrip("0") or "0" for m in _POSITION.findall(rel_text)}
+        if marked and seq not in marked and not title_numbers:
+            return None  # "Book 5" in the name, and this is book 2
+        series_set = set(_significant(book.series_title or ""))
+        named_after_series = bool(series_set) and set(title_words) <= series_set
+        # A dropped "Volume 6" subtitle means the rest of the title is shared by every volume.
+        if (named_after_series or sub_pos is not None) and not title_numbers:
+            # The book is named after its series ("Dungeon Crawler Carl", book 1): every later
+            # book's release has those words too, so the number in the name must be this one's.
+            small = {n for n in rel_numbers if len(n) <= 2}
+            if small and seq not in small:
+                return None
+    surname = author_key(book.author_name)
+    has_author = bool(surname) and surname in rel
+    series_words = _significant(book.series_title or "")
+    has_series = bool(series_words) and all(w in rel for w in series_words)
+    if not (has_author or has_series):
+        return None
+    dramatized = bool(rel & _DRAMATIZED) or "full cast" in rel_text
+    if book.edition_type == "standard" and dramatized:
+        return None
+    score = 0.5
+    score += 0.3 if has_author else 0.0
+    score += 0.1 if has_series else 0.0
+    score += 0.05 if rel & _AUDIO else 0.0
+    if book.edition_type == "dramatized" and dramatized:
+        score += 0.05
+    # A name that is mostly the book's own words is a cleaner match than one with lots extra.
+    extra = len([t for t in rel_tokens if t not in set(title_words) | set(series_words) | {surname}])
+    score -= min(0.1, extra * 0.005) + part_penalty
+    return round(score, 3)
+
+
+def match_releases(book: BookRef, releases: list[Release]) -> list[tuple[Release, float]]:
+    """Matching releases, best first (score, then most grabbed, then newest)."""
+    seen: set[str] = set()
+    out: list[tuple[Release, float]] = []
+    for rel in releases:
+        if rel.guid in seen:
+            continue
+        seen.add(rel.guid)
+        score = score_release(book, rel.title)
+        if score is not None:
+            out.append((rel, score))
+    out.sort(key=lambda pair: str(pair[0].publish_date or ""), reverse=True)  # newest first among equals
+    out.sort(key=lambda pair: (-pair[1], -(pair[0].grabs or 0)))  # stable: keeps that order
+    return out[:MAX_HITS_KEPT]
+
+
+# -- storage ------------------------------------------------------------------------------------
+
+
+async def _book_ref(conn: aiosqlite.Connection, book_id: str) -> BookRef | None:
+    cursor = await conn.execute(
+        """SELECT b.id, b.title, b.edition_type, a.name AS author_name, w.series_title AS wanted_series,
+                  s.title AS main_series, w.effective_sequence, COALESCE(b.manual_sequence, b.sequence_num) AS own_sequence
+           FROM books b LEFT JOIN v_missing_books w ON w.id = b.id JOIN authors a ON a.id = b.author_id LEFT JOIN series s ON s.id = b.series_id
+           WHERE b.id = ?""", (book_id,))
+    row = await cursor.fetchone()
+    await cursor.close()
+    if row is None:
+        return None
+    wanted = row["wanted_series"] is not None
+    return BookRef(row["id"], row["title"], row["author_name"],
+                   row["wanted_series"] if wanted else row["main_series"], row["edition_type"],
+                   row["effective_sequence"] if wanted else row["own_sequence"])
+
+
+async def record_check(conn: aiosqlite.Connection, book_id: str, source: str, query: str,
+                       result_count: int, hits: list[tuple[Release, float]], error: str | None) -> None:
+    """Replace the book's stored check and hits for ``source``. Caller holds the write lock and commits.
+
+    A failed search keeps the previous hits: an indexer outage shouldn't hide a book that was found."""
+    status = "error" if error else ("found" if hits else "none")
+    if not error:
+        await conn.execute("DELETE FROM availability_hits WHERE book_id = ? AND source = ?", (book_id, source))
+        for rel, score in hits:
+            await conn.execute(
+                """INSERT OR REPLACE INTO availability_hits
+                   (book_id, source, guid, title, indexer, indexer_id, size_bytes, publish_date, grabs, score,
+                    info_url, download_url)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (book_id, source, rel.guid, rel.title, rel.indexer, rel.indexer_id, rel.size_bytes,
+                 rel.publish_date, rel.grabs, score, rel.info_url, rel.download_url))
+    match_count = len(hits)
+    if error:
+        cursor = await conn.execute("SELECT count(*) FROM availability_hits WHERE book_id = ? AND source = ?",
+                                    (book_id, source))
+        match_count = (await cursor.fetchone())[0]
+        await cursor.close()
+    await conn.execute(
+        """INSERT INTO availability_checks (book_id, source, checked_at, query, status, result_count, match_count, error)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(book_id, source) DO UPDATE SET checked_at = excluded.checked_at, query = excluded.query,
+               status = excluded.status, result_count = excluded.result_count,
+               match_count = excluded.match_count, error = excluded.error""",
+        (book_id, source, _utc_now(), query, status, result_count, match_count, (error or None) and error[:500]))
+
+
+def _prowlarr(cfg: Settings, transport: httpx.AsyncBaseTransport | None, **kwargs: Any) -> ProwlarrProvider:
+    return ProwlarrProvider(cfg.PROWLARR_URL, cfg.PROWLARR_API_KEY, cfg.prowlarr_categories_list,
+                            transport=transport, **kwargs)
+
+
+async def _search_one(provider: ProwlarrProvider, book: BookRef) -> tuple[str, int, list[tuple[Release, float]], str | None]:
+    query = build_query(book.title, book.author_name, book.series_title)
+    try:
+        releases = await provider.search(query)
+        if not releases:
+            # One more search only when the first found nothing at all (indexers cap calls a day).
+            second = fallback_query(book.title, book.series_title)
+            if second:
+                query = f"{query} | {second}"
+                releases = await provider.search(second)
+    except ProviderError as exc:
+        return query, 0, [], str(exc)
+    return query, len(releases), match_releases(book, releases), None
+
+
+async def search_usenet(conn: aiosqlite.Connection, cfg: Settings, book_id: str,
+                        transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+    """Search one book now (the on-demand check) and store the result."""
+    book = await _book_ref(conn, book_id)
+    if book is None:
+        raise LookupError("book not found")
+    # No retry and a shorter timeout: someone is waiting, the check can make two searches, and
+    # Cloudflare gives up on a request after 100 seconds.
+    provider = _prowlarr(cfg, transport, max_retries=0, timeout=40.0)
+    try:
+        query, count, hits, error = await _search_one(provider, book)
+    finally:
+        await provider.aclose()
+    async with get_write_lock():
+        await record_check(conn, book_id, USENET, query, count, hits, error)
+        await conn.commit()
+    return await availability_for(conn, book_id)
+
+
+async def availability_for(conn: aiosqlite.Connection, book_id: str) -> dict[str, Any]:
+    """Stored checks, hits and sends for one book, every source. No download URLs (internal)."""
+    cursor = await conn.execute("SELECT * FROM availability_checks WHERE book_id = ?", (book_id,))
+    checks = {r["source"]: {k: r[k] for k in ("checked_at", "query", "status", "result_count", "match_count", "error")}
+              for r in await cursor.fetchall()}
+    await cursor.close()
+    cursor = await conn.execute(
+        """SELECT source, guid, title, indexer, size_bytes, publish_date, grabs, score, info_url
+           FROM availability_hits WHERE book_id = ? ORDER BY score DESC, grabs DESC""", (book_id,))
+    hits = [dict(r) for r in await cursor.fetchall()]
+    await cursor.close()
+    cursor = await conn.execute(
+        """SELECT id, source, guid, title, client, sent_by, sent_at, status, error
+           FROM availability_sends WHERE book_id = ? ORDER BY sent_at DESC LIMIT 10""", (book_id,))
+    sends = [dict(r) for r in await cursor.fetchall()]
+    await cursor.close()
+    return {"book_id": book_id, "checks": checks, "hits": hits, "sends": sends}
+
+
+class SendError(RuntimeError):
+    """A send that failed in a way the person should see (no secrets in the message)."""
+
+
+class AlreadySent(RuntimeError):
+    """The same release was sent for this book in the last day."""
+
+
+async def send_to_sabnzbd(conn: aiosqlite.Connection, cfg: Settings, book_id: str, guid: str, sent_by: str,
+                          transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+    """Fetch the release's NZB through Prowlarr and queue it in SABnzbd's audiobooks category.
+
+    Records the send (sent or failed). On success a missing book is marked Acquiring, so it leaves
+    the Missing list while the download reaches Audiobookshelf."""
+    cursor = await conn.execute(
+        """SELECT h.*, b.title AS book_title, b.ownership_status AS book_status, a.name AS author_name
+           FROM availability_hits h JOIN books b ON b.id = h.book_id JOIN authors a ON a.id = b.author_id
+           WHERE h.book_id = ? AND h.source = ? AND h.guid = ?""", (book_id, USENET, guid))
+    hit = await cursor.fetchone()
+    await cursor.close()
+    if hit is None:
+        raise LookupError("that release is no longer listed for this book; check again")
+    if hit["book_status"] in ("owned", "owned_via_omnibus"):
+        raise AlreadySent("this book is already in the library")
+    if not hit["download_url"]:
+        raise SendError("this release has no download link")
+    key = (book_id, guid)
+    if key in _sending:
+        raise AlreadySent("this release is being sent right now")
+    _sending.add(key)
+    try:
+        return await _send(conn, cfg, hit, book_id, guid, sent_by, transport)
+    finally:
+        _sending.discard(key)
+
+
+async def _send(conn: aiosqlite.Connection, cfg: Settings, hit: Any, book_id: str, guid: str, sent_by: str,
+                transport: httpx.AsyncBaseTransport | None) -> dict[str, Any]:
+    cursor = await conn.execute(
+        "SELECT sent_by, sent_at FROM availability_sends WHERE book_id = ? AND guid = ? AND status = 'sent' "
+        "AND sent_at >= datetime('now', '-1 day')", (book_id, guid))
+    earlier = await cursor.fetchone()
+    await cursor.close()
+    if earlier is not None:  # a double click, or two admins at once: SABnzbd would download it twice
+        raise AlreadySent(f"{earlier['sent_by']} already sent this release at {earlier['sent_at']} UTC")
+    prowlarr = _prowlarr(cfg, transport)
+    sab = SABnzbdClient(cfg.SABNZBD_URL, cfg.SABNZBD_API_KEY, cfg.SABNZBD_CATEGORY, transport=transport)
+    job_id: str | None = None
+    error: str | None = None
+    try:
+        nzb = await prowlarr.fetch_nzb(hit["download_url"])
+        job_id = await sab.add_nzb(nzb, f"{hit['author_name']} - {hit['book_title']}")
+    except ProviderError as exc:
+        error = str(exc)
+    finally:
+        await prowlarr.aclose()
+        await sab.aclose()
+    send_id = str(uuid.uuid4())
+    async with get_write_lock():
+        await conn.execute(
+            """INSERT INTO availability_sends (id, book_id, source, guid, title, client, client_job_id, sent_by,
+                                               sent_at, status, error)
+               VALUES (?, ?, ?, ?, ?, 'sabnzbd', ?, ?, ?, ?, ?)""",
+            (send_id, book_id, USENET, guid, hit["title"], job_id, sent_by, _utc_now(),
+             "failed" if error else "sent", (error or None) and error[:500]))
+        marked = False
+        if not error:
+            cursor = await conn.execute(
+                "UPDATE books SET ownership_status = 'pending_ingest', pending_ingest_at = ? "
+                "WHERE id = ? AND ownership_status = 'missing'", (_utc_now(), book_id))
+            marked = cursor.rowcount == 1
+            await cursor.close()
+        await conn.commit()
+    if error:
+        raise SendError(error)
+    return {"id": send_id, "book_id": book_id, "client_job_id": job_id, "marked_acquiring": marked,
+            "category": cfg.SABNZBD_CATEGORY}
+
+
+# -- nightly sweep ------------------------------------------------------------------------------
+
+
+@dataclass
+class SweepResult:
+    searched: int = 0
+    found: int = 0
+    errors: int = 0
+    stopped_early: str | None = None
+    skipped: str | None = None
+    found_titles: list[str] = field(default_factory=list)
+
+
+async def sweep_candidates(conn: aiosqlite.Connection, cfg: Settings, limit: int) -> list[BookRef]:
+    """Released wanted books: never checked first, then ones whose last search failed (an outage
+    shouldn't push a book back a week), then the oldest check; none checked recently."""
+    cursor = await conn.execute(
+        f"""SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence
+            FROM v_missing_books m
+            LEFT JOIN availability_checks c ON c.book_id = m.id AND c.source = ?
+            WHERE m.release_status = 'released'
+              AND (c.checked_at IS NULL OR c.status = 'error' OR c.checked_at < datetime('now', ?))
+            ORDER BY c.checked_at IS NOT NULL, c.status <> 'error', c.checked_at, m.release_date DESC
+            LIMIT ?""",
+        (USENET, f"-{int(cfg.USENET_RECHECK_DAYS)} days", limit))
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return [BookRef(r["id"], r["title"], r["author_name"], r["series_title"], r["edition_type"],
+                    r["effective_sequence"]) for r in rows]
+
+
+async def sweep_usenet(db_path: str | Path, cfg: Settings, transport: httpx.AsyncBaseTransport | None = None,
+                       spacing: float = SWEEP_SPACING_SECONDS, sleep: Any = asyncio.sleep) -> SweepResult:
+    result = SweepResult()
+    if not cfg.usenet_search_configured:
+        result.skipped = "Prowlarr is not configured"
+        return result
+    if cfg.USENET_SWEEP_PER_NIGHT <= 0:
+        result.skipped = "USENET_SWEEP_PER_NIGHT is 0"
+        return result
+    async with open_db(db_path) as conn:
+        books = await sweep_candidates(conn, cfg, cfg.USENET_SWEEP_PER_NIGHT)
+        provider = _prowlarr(cfg, transport)
+        consecutive_errors = 0
+        try:
+            for i, book in enumerate(books):
+                if i:
+                    await sleep(spacing)
+                query, count, hits, error = await _search_one(provider, book)
+                async with get_write_lock():
+                    await record_check(conn, book.id, USENET, query, count, hits, error)
+                    await conn.commit()
+                result.searched += 1
+                if error:
+                    result.errors += 1
+                    consecutive_errors += 1
+                    if consecutive_errors >= SWEEP_MAX_CONSECUTIVE_ERRORS:
+                        result.stopped_early = error[:300]
+                        break
+                    continue
+                consecutive_errors = 0
+                if hits:
+                    result.found += 1
+                    result.found_titles.append(book.title)
+        finally:
+            await provider.aclose()
+    result.found_titles = result.found_titles[:20]
+    return result
+
+
+async def usenet_status(conn: aiosqlite.Connection, cfg: Settings) -> dict[str, Any]:
+    """What the UI needs to show the Usenet buttons, and how far the sweep has got."""
+    cursor = await conn.execute(
+        """SELECT count(*) AS wanted,
+                  sum(c.checked_at IS NOT NULL) AS checked,
+                  sum(c.match_count > 0) AS found
+           FROM v_missing_books m
+           LEFT JOIN availability_checks c ON c.book_id = m.id AND c.source = ?
+           WHERE m.release_status = 'released'""", (USENET,))
+    row = await cursor.fetchone()
+    await cursor.close()
+    return {
+        "search_configured": cfg.usenet_search_configured,
+        "send_configured": cfg.usenet_send_configured,
+        "category": cfg.SABNZBD_CATEGORY if cfg.usenet_send_configured else None,
+        "sweep_per_night": cfg.USENET_SWEEP_PER_NIGHT,
+        "recheck_days": cfg.USENET_RECHECK_DAYS,
+        "wanted": row["wanted"] or 0,
+        "checked": row["checked"] or 0,
+        "found": row["found"] or 0,
+    }
