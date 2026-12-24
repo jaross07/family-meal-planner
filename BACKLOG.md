@@ -163,7 +163,8 @@ search. Audible deals were dropped from Phase 2 (now under ideas).
 
 - **Box sets that don't say how many books they hold.** "Complete Series" and "Publisher's Pack"
   only count for book 1, so later books in them can still show as missing (Dirty Broken Savages,
-  Forbidden Desires, Mage Errant). Could add a "this holds books 1 to N" setting. Also, when a box
+  Forbidden Desires, Mage Errant). Workaround: number the set as a range in Audiobookshelf
+  ("1-3"), which the tracker follows. Could add a "this holds books 1 to N" setting. Also, when a box
   set leaves the library, the books it covered stay marked as owned. (2026-12-24)
 - **"No longer wanted" outside the series page.** The button is on each owned book and on the
   series in the series drawer. Books in no series (author page) and Up Next don't have it yet.

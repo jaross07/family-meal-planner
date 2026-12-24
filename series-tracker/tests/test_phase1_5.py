@@ -318,3 +318,32 @@ async def test_abs_book_keeps_matcher_series_when_abs_has_none_or_another(tmp_pa
     await sync(cfg, fake)  # stable on a rerun
     assert await memberships(cfg, "Sabotage") == [("Lords Reading Order", 9.0, 1, "primary"),
                                                   ("L.O.R.D.S", 4.0, 0, "provider")]
+
+
+async def test_a_range_set_in_abs_wins_over_the_box_set_title(tmp_path: Path) -> None:
+    """ "Complete Series" at #1 only counts for book 1 until ABS numbers it 1-3."""
+    from backend.matcher import apply_omnibus_ownership, mark_title_box_sets
+
+    cfg = abs_settings(tmp_path)
+    fake = FakeABS()
+    fake.add("li1", "Savages: Complete Series", ("aut1", "Ann Author"), [("ser1", "Savages", "1")])
+    await sync(cfg, fake)
+
+    async def catalog() -> dict[str, str]:
+        async with open_db(cfg.db_path) as conn:
+            cur = await conn.execute("SELECT id, author_id FROM series")
+            series = await cur.fetchone()
+            for n in (1, 2, 3):
+                await conn.execute(
+                    "INSERT OR IGNORE INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num, "
+                    "source_provider, ownership_status) VALUES (?, ?, ?, ?, ?, ?, ?, 'audible', 'missing')",
+                    (f"v{n}", series["id"], series["author_id"], f"Volume {n}", f"volume {n}", str(n), n))
+            await mark_title_box_sets(conn, series["id"])
+            await apply_omnibus_ownership(conn, series["id"])
+            await conn.commit()
+        return {r["id"]: r["ownership_status"] for r in await rows(cfg.db_path, "SELECT * FROM books WHERE id LIKE 'v_'")}
+
+    assert await catalog() == {"v1": "owned_via_omnibus", "v2": "missing", "v3": "missing"}
+    fake.add("li1", "Savages: Complete Series", ("aut1", "Ann Author"), [("ser1", "Savages", "1-3")])
+    await sync(cfg, fake)
+    assert set((await catalog()).values()) == {"owned_via_omnibus"}
