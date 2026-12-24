@@ -1,0 +1,14 @@
+# rclone filter patterns left out of the audiobook backup (scripts/audiobook-sync.sh).
+# Paths are relative to ~/media/Audiobooks. One pattern per line; see
+# https://rclone.org/filtering/ for the syntax.
+
+# Half-finished copies and OS clutter.
+*.partial
+*.part
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
+# Syncthing's own folders, if one is ever pointed here.
+.stfolder/**
+.stversions/**

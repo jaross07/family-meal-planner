@@ -6,8 +6,8 @@ backup scripts; not meant to be run by hand. Usage:
 
     write_backup_status.py STATUS_DIR KIND STATUS MESSAGE
 
-KIND is "backup", "drill", "seedbox", "seedbox-drill" or "deploy" (scripts/auto-deploy.sh,
-whose FMP_STAMP is the short commit); STATUS is "ok", "warning" or "failed".
+KIND is "backup", "drill", "seedbox", "seedbox-drill", "audiobooks", "audiobooks-verify"
+or "deploy" (scripts/auto-deploy.sh, whose FMP_STAMP is the short commit); STATUS is "ok", "warning" or "failed".
 Optional details come from environment variables (all may be unset):
 
     FMP_STARTED_AT        ISO-8601 UTC start time
@@ -18,6 +18,10 @@ Optional details come from environment variables (all may be unset):
     FMP_OFFSITE_WARN_BYTES, FMP_OFFSITE_MAX_BYTES, FMP_OFFSITE_PRUNED (one per line)
     FMP_SEEDBOX_DATABASES, FMP_SEEDBOX_MEDIA_FILES, FMP_SEEDBOX_MEDIA_BYTES,
     FMP_SEEDBOX_BUCKET_BYTES, FMP_SEEDBOX_SNAPSHOT   (kind "seedbox" only)
+    FMP_AUDIOBOOKS_FILES, FMP_AUDIOBOOKS_BYTES, FMP_AUDIOBOOKS_COPIED_FILES,
+    FMP_AUDIOBOOKS_COPIED_BYTES, FMP_AUDIOBOOKS_DELETED_FILES,
+    FMP_AUDIOBOOKS_COMPLETE (1 or 0)                  (kind "audiobooks" only)
+    FMP_VERIFY_FILES, FMP_VERIFY_BYTES, FMP_VERIFY_DIFFERENCES ("audiobooks-verify" only)
 
 Format: see docs/BACKUP.md, "Status files". The file is replaced atomically,
 so a reader never sees half of it.
@@ -27,6 +31,9 @@ import os
 import sys
 import tempfile
 from datetime import datetime, timezone
+
+
+KINDS = ("backup", "drill", "seedbox", "seedbox-drill", "audiobooks", "audiobooks-verify", "deploy")
 
 
 def _int(name):
@@ -40,7 +47,7 @@ def _lines(name):
 
 def main():
     status_dir, kind, status, message = sys.argv[1:5]
-    if kind not in ("backup", "drill", "seedbox", "seedbox-drill", "deploy") or status not in ("ok", "warning", "failed"):
+    if kind not in KINDS or status not in ("ok", "warning", "failed"):
         sys.exit(f"bad kind/status: {kind} {status}")
 
     path = os.path.join(status_dir, f"{kind}.json")
@@ -72,6 +79,7 @@ def main():
             "path": os.environ.get("FMP_LOCAL_PATH") or None,
             "bytes": _int("FMP_LOCAL_BYTES"),
         }
+    if kind in ("backup", "seedbox", "audiobooks"):
         doc["offsite"] = {
             "dest": os.environ.get("FMP_OFFSITE_DEST") or None,
             "status": os.environ.get("FMP_OFFSITE_STATUS") or "disabled",
@@ -88,6 +96,24 @@ def main():
             "media_bytes": _int("FMP_SEEDBOX_MEDIA_BYTES"),
             "bucket_bytes": _int("FMP_SEEDBOX_BUCKET_BYTES"),
             "snapshot": os.environ.get("FMP_SEEDBOX_SNAPSHOT") or None,
+        }
+
+    if kind == "audiobooks":
+        complete = os.environ.get("FMP_AUDIOBOOKS_COMPLETE", "")
+        doc["audiobooks"] = {
+            "files": _int("FMP_AUDIOBOOKS_FILES"),
+            "bytes": _int("FMP_AUDIOBOOKS_BYTES"),
+            "copied_files": _int("FMP_AUDIOBOOKS_COPIED_FILES"),
+            "copied_bytes": _int("FMP_AUDIOBOOKS_COPIED_BYTES"),
+            "deleted_files": _int("FMP_AUDIOBOOKS_DELETED_FILES"),
+            "complete": {"1": True, "0": False}.get(complete),
+        }
+
+    if kind == "audiobooks-verify":
+        doc["verify"] = {
+            "files": _int("FMP_VERIFY_FILES"),
+            "bytes": _int("FMP_VERIFY_BYTES"),
+            "differences": _int("FMP_VERIFY_DIFFERENCES"),
         }
 
     os.makedirs(status_dir, exist_ok=True)

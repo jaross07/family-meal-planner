@@ -38,10 +38,6 @@ set up on the VM 2026-12-20.
 
 ### To do
 
-- **Phase 2: back up audiobooks to Backblaze B2.** Books only, not podcasts
-  or video; about $9 a month for ~1.3 TB. Waiting on Justin to open a B2
-  account and make a private bucket. Plan is in docs/SEEDBOX_BACKUP.md,
-  "Phase 2". (2026-12-20)
 - **Delete the old manual ABS backups on the seedbox** once the first backup
   is confirmed: `~/abs_backup.tar.gz` and `~/abs_backup_2026-12-07_2315.tar.gz`
   (3.7 GB together). (2026-12-20)
@@ -52,6 +48,32 @@ set up on the VM 2026-12-20.
   `OFFSITE_MAX_GB=8` in the same bucket the seedbox backup now shares, and
   the R2 free tier is 10 GB for the whole bucket. Something like 6 GB would
   keep the two under 10 GB together. (2026-12-20)
+
+## Audiobook backup (Whatbox audiobooks to Backblaze B2)
+
+Docs: [docs/AUDIOBOOK_BACKUP.md](docs/AUDIOBOOK_BACKUP.md). Phase 2 of the
+seedbox backup, built 2026-12-21 (PR 20). First full upload done 2026-12-23
+(6,510 files, 1,275 GB; 20 random files matched); nightly and monthly timers on. B2 bucket `nobleshrew-audiobooks` and its
+key made by Justin 2026-12-21.
+
+### Monitor / follow up
+
+- **Check the B2 bill after the first month.** Expected about $9 a month for
+  1.3 TB plus 30 days of deleted versions; the tracker shows the bucket size.
+  (2026-12-21)
+- **Try a point-in-time restore once on real B2.** Copy a throwaway file into
+  `~/media/Audiobooks` on the seedbox, let one nightly run back it up, delete
+  it, let the next run hide it, then bring it back with
+  `audiobook-restore.sh --at <time before the delete> to-seedbox <its folder>`.
+  The stand-in test couldn't cover `--at`. (2026-12-21)
+
+### To do
+
+Nothing yet.
+
+### Enhancements / ideas
+
+Nothing yet.
 
 ## Whatbox seedbox (MediaServer repo)
 
@@ -87,11 +109,9 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 - **Run the one-time tracker restore check** in docs/DEPLOY.md once the first nightly
   snapshot exists (after 03:00 Pacific). (2026-12-20)
 
-- **Try the new sign-in page** after the Phase 1.5 merge: books.nobleshrew.com should ask
-  for an Audiobookshelf username and password inside Cloudflare Access. Check a non-admin ABS
-  account sees no Hygiene tab or Settings button, and that Up Next opens on your profile.
-  If sign-in fails with "Can't reach Audiobookshelf", check `ABS_URL` in the VM's `.env`.
-  (2026-12-20)
+- **Check sign-in with a non-admin ABS account.** Justin confirmed the public sign-in works
+  (2026-12-23). Still to check: a non-admin account sees no Hygiene tab or Settings button, and
+  Up Next opens on that person's profile. (2026-12-20)
 - **Check the seedbox backup status appears in the tracker** once it is
   deployed. The UI reads `seedbox.json` and `seedbox-drill.json` from the
   mounted `~/backups/status` folder (Session 5, commit 7adefae); the Session 6
@@ -191,7 +211,13 @@ Nothing yet.
 
 ### To do
 
-Nothing yet.
+- **Second copy of the small backups in Backblaze B2.** Copy the VM backups (meal planner,
+  Mealie, series tracker) and the seedbox settings backup to B2 as well as R2, not instead of it,
+  so losing the Cloudflare account or a damaged R2 backup doesn't lose them. The meal planner data
+  matters most, since it can't be downloaded again. Only a few GB, so pennies a month. Use a
+  separate private B2 bucket with its own bucket-only key, not `nobleshrew-audiobooks`; movies and
+  TV stay out. Not urgent, put off by Justin. Starts with Justin making the bucket and key.
+  (2026-12-23)
 
 ### Enhancements / ideas
 

@@ -93,6 +93,26 @@ def test_vm_backup_status_levels(tmp_path: Path) -> None:
     assert both["seedbox-drill"]["level"] == "red" and both["level"] == "red"
     (tmp_path / "seedbox-drill.json").unlink()
 
+    # The audiobook backup to B2 (docs/AUDIOBOOK_BACKUP.md): optional, with its own details.
+    assert vm_backup_status(str(tmp_path), NOW)["audiobooks"] is None
+    _write(tmp_path, "audiobooks", status="warning", alerts=["Not finished after 20h"],
+           offsite={"dest": "b2-audiobooks-crypt:", "status": "ok", "total_bytes": 7, "warn_bytes": 8,
+                    "max_bytes": None, "pruned_for_cap": []},
+           audiobooks={"files": 900, "bytes": 10, "copied_files": 40, "copied_bytes": 5, "deleted_files": 0,
+                       "complete": False, "extra": "x"})
+    _write(tmp_path, "audiobooks-verify", finished_at="2026-11-25T18:00:00Z",
+           verify={"files": 20, "bytes": 9, "differences": 0})
+    books = vm_backup_status(str(tmp_path), NOW)
+    assert books["audiobooks"]["level"] == "amber" and books["level"] == "amber"
+    assert books["audiobooks"]["audiobooks"] == {"files": 900, "bytes": 10, "copied_files": 40, "copied_bytes": 5,
+                                                 "deleted_files": 0, "complete": False}
+    assert books["audiobooks-verify"]["level"] == "green"  # 25 days: fine for a monthly check
+    assert books["audiobooks-verify"]["verify"] == {"files": 20, "bytes": 9, "differences": 0}
+    _write(tmp_path, "audiobooks-verify", finished_at="2026-11-01T18:00:00Z")
+    assert vm_backup_status(str(tmp_path), NOW)["audiobooks-verify"]["level"] == "red"  # a missed month
+    (tmp_path / "audiobooks.json").unlink()
+    (tmp_path / "audiobooks-verify.json").unlink()
+
     (tmp_path / "drill.json").write_text("{half a fi", encoding="utf-8")
     assert vm_backup_status(str(tmp_path), NOW)["drill"]["level"] == "red"
     _write(tmp_path, "drill", schema=2)

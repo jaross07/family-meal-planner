@@ -107,6 +107,9 @@ Each run writes a small JSON file to `STATUS_DIR` (default
 - `drill.json`, written by every `restore.sh --drill`
 - `deploy.json`, written by `scripts/auto-deploy.sh` when it deploys or a deploy fails
   ([DEPLOY.md](DEPLOY.md)); same format, `kind` `deploy`, `stamp` the commit, no age limit
+- `seedbox.json` and `seedbox-drill.json` ([SEEDBOX_BACKUP.md](SEEDBOX_BACKUP.md)), and
+  `audiobooks.json` and `audiobooks-verify.json` ([AUDIOBOOK_BACKUP.md](AUDIOBOOK_BACKUP.md)):
+  same format with a few extra fields each
 
 The series tracker reads these and shows backup health. Format (schema 1):
 

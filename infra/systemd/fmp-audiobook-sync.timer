@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the audiobook backup to B2 nightly at 05:30 Pacific
+
+[Timer]
+# After the VM backup (03:15) and the seedbox settings backup (04:00).
+OnCalendar=*-*-* 05:30:00 America/Los_Angeles
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
