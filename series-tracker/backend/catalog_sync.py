@@ -46,9 +46,11 @@ from backend.matcher import (
     MatchContext,
     SeriesInfo,
     apply_omnibus_ownership,
+    mark_title_box_sets,
     check_narrator_continuity,
     rebuild_search_index,
     reconcile_owned_duplicates,
+    settle_reviews,
     refresh_owned_editions,
     refresh_release_status,
     title_ratio,
@@ -347,7 +349,11 @@ async def sync_one_series(
     } if ctx.listing_asins else set()
     fetched = sorted(fetched, key=lambda item: 0 if item[0].asin in known else 1)
     async with get_write_lock():
+        ctx.bump("box_sets_marked", await mark_title_box_sets(conn, info.id))
         ctx.bump("duplicates_folded", await reconcile_owned_duplicates(conn, info, ctx.listing_asins))
+        # Before asking anything again: volumes inside an owned box set are owned.
+        ctx.bump("owned_via_omnibus", await apply_omnibus_ownership(conn, info.id))
+        ctx.bump("reviews_settled", await settle_reviews(conn, info))
         for book, seq in fetched:
             result = await upsert_upstream_book(conn, info, book, seq, ctx)
             if book.cover_url and result.action != "merged":

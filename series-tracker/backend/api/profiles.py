@@ -156,7 +156,9 @@ async def up_next(profile_id: str | None = None, limit: int = 20,
         """
         SELECT bs.series_id, s.title AS series_title, a.name AS author_name,
                max(pp.last_listened_at) AS last_listened_at,
-               max(CASE WHEN pp.is_finished = 1 OR pp.progress > 0 THEN bs.sequence_num END) AS reached
+               max(CASE WHEN pp.is_finished = 1 OR pp.progress > 0
+                        THEN CASE WHEN b.is_omnibus = 1 THEN max(bs.sequence_num, COALESCE(b.omnibus_end, 0))
+                                  ELSE bs.sequence_num END END) AS reached
         FROM profile_progress pp
         JOIN books b ON b.abs_item_id = pp.abs_item_id
         JOIN book_series bs ON bs.book_id = b.id
