@@ -47,6 +47,7 @@ from backend.matcher import (
     MatchContext,
     SeriesInfo,
     apply_omnibus_ownership,
+    boxes_are_volumes,
     mark_title_box_sets,
     check_narrator_continuity,
     fold_regional_rows,
@@ -54,7 +55,9 @@ from backend.matcher import (
     loose_title_ratio,
     rebuild_search_index,
     reconcile_owned_duplicates,
+    series_entries,
     settle_reviews,
+    unmark_title_box_sets,
     refresh_owned_editions,
     refresh_release_status,
     title_box_range,
@@ -395,7 +398,12 @@ async def sync_one_series(
     async with get_write_lock():
         for book, _seq in fetched:
             ctx.bump("regional_folded", await fold_regional_rows(conn, book))
-        ctx.bump("box_sets_marked", await mark_title_box_sets(conn, info.id))
+        ctx.box_volumes = boxes_are_volumes(
+            [(b.title, seq) for b, seq in fetched] + await series_entries(conn, info.id))
+        if ctx.box_volumes:
+            await unmark_title_box_sets(conn, info.id)
+        else:
+            ctx.bump("box_sets_marked", await mark_title_box_sets(conn, info.id))
         ctx.bump("duplicates_folded", await reconcile_owned_duplicates(conn, info, ctx.listing_asins))
         # Before asking anything again: volumes inside an owned box set are owned.
         ctx.bump("owned_via_omnibus", await apply_omnibus_ownership(conn, info.id))
