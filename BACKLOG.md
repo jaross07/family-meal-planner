@@ -94,8 +94,8 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 ### Monitor / follow up
 
 - **Check the unsure matches cleared up.** The matcher now settles most of the 43 books that
-  waited for a decision; 7 should be left (First Fist, Masters of the Vortex, Red Star Rising, The
-  Lord of the Rings #1 and three Peter Pan collections). They clear on the first nightly catalog
+  waited for a decision; 5 should be left (Masters of the Vortex, Red Star Rising and three Peter
+  Pan collections). They clear on the first nightly catalog
   sync after the deploy that reaches their series. Also look at a series owned as a box set (Chrysalis, River
   of Fate): books 1-3 should show as owned (omnibus). (2026-12-24)
 - **Confirm the first VM run filled in.** Fresh database on the VM (Justin's choice,

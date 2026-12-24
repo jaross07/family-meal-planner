@@ -31,7 +31,7 @@ LIVE = [
     ("Dirty Broken Savages", "Eva Ashwood", [("Dirty Broken Savages: Complete Series", "1")],
      [("Kings of Chaos: A Dark Reverse Harem Romance", "1", "box")], []),
     ("First Fist", "TJ Reynolds", [("Seventh Bridge to the Heavens: Remastered Edition", "1")],
-     [("First Fist", "1", "ask")], []),
+     [("First Fist", "1", "owned")], []),
     ("Forbidden Desires", "Kendall Ryan", [("Forbidden Desires: The Complete Series", "1")],
      [("Dirty Little Secret", "1", "box")], []),
     ("Kushiel's Legacy Universe", "Jacqueline Carey", [("Kushiel's Dart", "1")],
@@ -75,7 +75,7 @@ LIVE = [
     ("The Inheritance Cycle", "Christopher Paolini", [("Eragon", "1")],
      [("Eragon: The Inheritance Cycle, Book 1 - Part 2", "1", "owned")], []),
     ("The Lord of the Rings", "J.R.R. Tolkien", [("The Fellowship of the Ring", "1")],
-     [("The Lord of the Rings", "1", "ask")], []),
+     [("The Lord of the Rings", "1", "owned")], []),
     ("The Story of the World", "Susan Wise Bauer",
      [("The History of the Ancient World", None), ("The History of the Medieval World", None)],
      [("The History of the Renaissance World", None, "missing")], []),
@@ -125,7 +125,7 @@ def _check(name, outcome, row):
 
 def test_the_fixture_has_all_43() -> None:
     assert WAITING == 43
-    assert sum(o == "ask" for case in LIVE for *_, o in case[3]) == 7
+    assert sum(o == "ask" for case in LIVE for *_, o in case[3]) == 5
 
 
 @pytest.mark.parametrize("case", LIVE, ids=[c[0] for c in LIVE])

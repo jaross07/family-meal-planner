@@ -236,6 +236,14 @@ def _is_bare_volume(title: str, series_title: str, number: float) -> bool:
     return value is not None and float(value) == number
 
 
+def is_series_name(title: str, series_title: str) -> bool:
+    """True for a listing titled only with the series name ("First Fist" at First Fist #1). Next to
+    an owned book at that number it is that book: an old edition of "Seventh Bridge to the Heavens"
+    (Justin, December 24, 2026), or "The Lord of the Rings" for "The Fellowship of the Ring"."""
+    name = clean_title(title, keep_subtitle=True)
+    return bool(name) and name == clean_title(series_title, keep_subtitle=True)
+
+
 def same_book_at_number(a: str, b: str, series_title: str, number: float, author: str = "") -> bool:
     """Do two titles at the *same number of the same series* name the same book? Catches what a
     plain ratio misses: other subtitles, UK/US short forms, "Dark Tower II". A real retitling
@@ -569,7 +577,9 @@ async def find_match(
     if seq_num is not None and candidates:
         author = await _author_name(conn, series.author_id)
         for cand in sorted(candidates, key=lambda c: c["ownership_status"] not in ("owned", "owned_via_omnibus")):
-            if same_book_at_number(book.title, cand["title"], series.title, seq_num, author):
+            if same_book_at_number(book.title, cand["title"], series.title, seq_num, author) or (
+                cand["ownership_status"] in ("owned", "owned_via_omnibus") and is_series_name(book.title, series.title)
+            ):
                 return cand, "same_number", 1.0
     if candidates and seq_num is not None and book.subtitle and seq_num in title_numbers(book.subtitle) \
             and _SERIES_SUBTITLE_RE.search(book.subtitle):
@@ -885,7 +895,9 @@ async def settle_reviews(conn: aiosqlite.Connection, series: SeriesInfo) -> int:
         same = next(
             (o for o in slot
              if loose_title_ratio(row["title"], o["title"]) >= FUZZY_OWNED
-             or same_book_at_number(row["title"], o["title"], o["slot_series"], o["slot_number"], o["slot_author"])),
+             or same_book_at_number(row["title"], o["title"], o["slot_series"], o["slot_number"], o["slot_author"])
+             or (o["ownership_status"] in ("owned", "owned_via_omnibus")
+                 and is_series_name(row["title"], o["slot_series"]))),
             None,
         )
         if same is not None:
