@@ -184,6 +184,8 @@ def test_release_matching_rules() -> None:
 
     assert main_title("Unsouled: Cradle, Book 1") == "Unsouled"
     assert main_title("Magician: Apprentice") == "Magician: Apprentice"  # short main part keeps its subtitle
+    assert main_title("Crex: A Sci-fi Alien Abduction Romance", "Captured by Aliens") == "Crex"  # tagline goes
+    assert main_title("Yce: A Sci-fi Alien Abduction Romance") == "Yce"
     assert main_title("Soulsmith: Cradle") == "Soulsmith: Cradle"
     assert main_title("Soulsmith: Cradle", "Cradle") == "Soulsmith"
     assert main_title("Iron Prince: A Progression Fantasy") == "Iron Prince"

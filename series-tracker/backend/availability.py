@@ -81,8 +81,9 @@ def main_title(title: str, series_title: str | None = None) -> str:
 
     * the subtitle alone when the head is the series ("Roverpowered, Book 1: Ruff Start", "Mana Mirror:
       The First Gate") and the subtitle is not a tagline ("A LitRPG Adventure", "Volume 1");
-    * the head alone when it has two or more words or the subtitle is a series note ("Unsouled: Cradle,
-      Book 1" becomes "Unsouled"), since release names often leave subtitles out;
+    * the head alone when it has two or more words, or the subtitle is a series note ("Unsouled: Cradle,
+      Book 1" becomes "Unsouled") or a tagline ("Crex: A Sci-fi Alien Abduction Romance" becomes
+      "Crex"), since release names often leave subtitles out;
     * otherwise both: "Magician: Apprentice" keeps its subtitle, so it can't match "Magician: Master"."""
     text = title or ""
     while True:  # every trailing note: "Year One (2 of 3) [Dramatized Adaptation]" -> "Year One"
@@ -102,7 +103,7 @@ def main_title(title: str, series_title: str | None = None) -> str:
         # (with its number), the subtitle is the title. Not for "The Primal Hunter 9: A LitRPG
         # Adventure" or "Heretical Oaths: Volume 1", where the subtitle is a tagline.
         return sub.strip()
-    if (len(_significant(head)) >= 2 or _SERIES_NOTE.search(sub_norm)
+    if (len(_significant(head)) >= 2 or _SERIES_NOTE.search(sub_norm) or _TAGLINE.search(sub_norm)
             or (series_norm and series_norm in sub_norm)):
         return head.strip()
     return text.strip()
