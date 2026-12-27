@@ -414,7 +414,7 @@ async def sync_one_series(
     } if ctx.listing_asins else set()
     fetched = sorted(fetched, key=lambda item: 0 if item[0].asin in known else 1)
     async with get_write_lock():
-        ctx.bump("placeholders_dropped", await drop_placeholder_rows(conn, placeholders, [b for b, _ in fetched]))
+        ctx.bump("placeholders_dropped", await drop_placeholder_rows(conn, placeholders, fetched))
         for book, _seq in fetched:
             await detach_moved_asins(conn, ctx.listing_asins, book)
             ctx.bump("regional_folded", await fold_regional_rows(conn, book))

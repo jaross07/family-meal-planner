@@ -25,10 +25,9 @@ from urllib.parse import parse_qs, urlsplit
 import aiosqlite
 import httpx
 
-from backend.catalog_sync import series_key
 from backend.config import Settings, get_settings
 from backend.db import get_write_lock, init_db, open_db
-from backend.discovery import add_watch_series, find_series, resolve_author, upsert_standalone
+from backend.discovery import add_watch_series, find_series, plain_series_name, resolve_author, upsert_standalone
 from backend.edition_coverage import part_info
 from backend.matcher import (
     FUZZY_CROSS_SERIES,
@@ -250,7 +249,8 @@ async def _place_in_series(conn: aiosqlite.Connection, book: ProviderBook, ctx: 
 
     A book the tracker already has in a series stays there, also when Audible calls the series
     something else: that series is tracked, and linked to Audible's when it had no link yet and
-    the book has the same number in both. Audible's name is not added as a second series."""
+    the book has the same number in both. When Audible has the book in several series, only one with
+    the same name is linked. Audible's name is not added as a second series."""
     ref = book.primary_series
     assert ref is not None and ref.name
     shelved = await _shelved_in(conn, book)
@@ -258,9 +258,11 @@ async def _place_in_series(conn: aiosqlite.Connection, book: ProviderBook, ctx: 
                               ref.provider_series_id)
     if shelved is not None and (known is None or known["id"] == shelved[1]["id"]):
         row, series = shelved
-        link = ref.provider_series_id if (
-            series["audible_series_asin"] is None and not series["mapping_locked"]
-            and series["book_number"] is not None and series["book_number"] == parse_sequence(ref.sequence)[0]
+        same = next((r for r in book.series if plain_series_name(r.name) == plain_series_name(series["title"])),
+                    ref if len(book.series) == 1 else None)
+        link = same.provider_series_id if (
+            same is not None and series["audible_series_asin"] is None and not series["mapping_locked"]
+            and series["book_number"] is not None and series["book_number"] == parse_sequence(same.sequence)[0]
         ) else None
         await conn.execute(
             "UPDATE series SET tracking_mode = CASE WHEN tracking_mode = 'ignored' THEN 'full_series' ELSE tracking_mode "
@@ -294,8 +296,8 @@ async def watch_book(conn: aiosqlite.Connection, book: ProviderBook, today: date
         row = await _one(conn, "SELECT author_id, ownership_status FROM books WHERE id = ?", (book_id,))
         return WatchResult("series", book_id, row["author_id"] if row else None, book.title, series_id, series_title,
                            owned=bool(row) and row["ownership_status"] in ("owned", "owned_via_omnibus"),
-                           audible_series=book.primary_series.name
-                           if series_key(book.primary_series.name) != series_key(series_title) else None)
+                           audible_series=None if any(plain_series_name(r.name) == plain_series_name(series_title)
+                                                      for r in book.series) else book.primary_series.name)
     book_id = await upsert_standalone(conn, book, ctx)
     if book_id is None:
         raise LookupError("Audible lists no author for that book, so it can't be tracked.")
@@ -312,13 +314,9 @@ async def _series_ignored(conn: aiosqlite.Connection, book: ProviderBook) -> boo
     being an explicit request, does turn it back on)."""
     ref = book.primary_series
     assert ref is not None
-    row = await _one(
-        conn,
-        "SELECT 1 FROM series WHERE tracking_mode = 'ignored' AND (audible_series_asin = ? OR "
-        "(normalized_title = ? AND author_id IN (SELECT id FROM authors WHERE normalized_name = ?)))",
-        (ref.provider_series_id, normalize_text(ref.name), normalize_text(book.authors[0])),
-    )
-    return row is not None
+    row = await find_series(conn, ref.name, await resolve_author(conn, book.authors[0], create=False),
+                            ref.provider_series_id)
+    return row is not None and row["tracking_mode"] == "ignored"
 
 
 @dataclass

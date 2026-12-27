@@ -31,7 +31,6 @@ import aiosqlite
 import httpx
 from rapidfuzz import fuzz
 
-from backend.catalog_sync import series_key
 from backend.config import Settings, get_settings
 from backend.db import get_write_lock, init_db, open_db
 from backend.edition_coverage import part_info
@@ -74,11 +73,29 @@ async def _all(conn: aiosqlite.Connection, sql: str, params: tuple[Any, ...] = (
     return list(rows)
 
 
+def _squash(name: str) -> str:
+    """"J.R.R. Tolkien", "J. R. R. Tolkien" and "JRR Tolkien" are one name."""
+    return normalize_text(name).replace(" ", "")
+
+
+def plain_series_name(title: str | None) -> str:
+    """A series name without "The" in front or "Series" at the end. Unlike catalog_sync.series_key,
+    "Saga" / "Trilogy" and what is in brackets count: an author can have a "Foo Saga" and a "Foo
+    Trilogy"."""
+    tokens = normalize_text(title).split()
+    if len(tokens) > 1 and tokens[0] == "the":
+        tokens = tokens[1:]
+    if len(tokens) > 1 and tokens[-1] == "series":
+        tokens = tokens[:-1]
+    return " ".join(tokens)
+
+
 # -- watchlist ----------------------------------------------------------------------------------
 
 
 async def resolve_author(conn: aiosqlite.Connection, name: str, create: bool = True) -> str | None:
-    """Find an author by normalized name or alias; optionally create one."""
+    """Find an author by normalized name or alias, else by the same name with other spaces or dots
+    ("JRR Tolkien" / "J. R. R. Tolkien"); optionally create one."""
     norm = normalize_text(name)
     if not norm:
         return None
@@ -92,6 +109,10 @@ async def resolve_author(conn: aiosqlite.Connection, name: str, create: bool = T
             continue
         if norm in aliases:
             return alias_row["id"]
+    for other in await _all(conn, "SELECT id, name FROM authors a ORDER BY EXISTS "
+                                  "(SELECT 1 FROM books b WHERE b.author_id = a.id) DESC, created_at"):
+        if _squash(other["name"]) == _squash(name):
+            return other["id"]
     if not create:
         return None
     new_id = str(uuid.uuid4())
@@ -114,11 +135,6 @@ async def add_watch_author(conn: aiosqlite.Connection, name: str, watch_new_seri
 # -- "did you mean" for a followed author ---------------------------------------------------------
 
 NAME_SUGGEST = 75  # rapidfuzz ratio on squashed names: "Wil Wight" / "Will Wight"
-
-
-def _squash(name: str) -> str:
-    """"J.R.R. Tolkien", "J. R. R. Tolkien" and "JRR Tolkien" are one name."""
-    return normalize_text(name).replace(" ", "")
 
 
 @dataclass
@@ -154,7 +170,7 @@ async def find_series(
 ) -> aiosqlite.Row | None:
     """The series already in the tracker that this is: linked to the same Audible series (whatever
     it is called here), or the author's series with that name, an alias of it, or the name with only
-    "Series" / "Saga" / "The" added, unless that one is linked to a different Audible series."""
+    "The" or "Series" added, unless that one is linked to a different Audible series."""
     if audible_series_asin:
         row = await _one(
             conn, "SELECT * FROM series WHERE audible_series_asin = ? "
@@ -175,7 +191,7 @@ async def find_series(
             aliases = {normalize_text(str(a)) for a in json.loads(row["aliases_json"] or "[]")}
         except (ValueError, TypeError):
             aliases = set()
-        if norm in aliases or (series_key(title) and series_key(row["title"]) == series_key(title)):
+        if norm in aliases or plain_series_name(row["title"]) == plain_series_name(title):
             return row
     return None
 
@@ -432,10 +448,10 @@ async def discover_new_series(
                 )
                 known_asins = {r["audible_series_asin"] for r in known if r["audible_series_asin"]}
                 known_titles = {r["normalized_title"] for r in known}
-                wanted_author = author["normalized_name"]
+                wanted_author = _squash(author["name"])
                 async with get_write_lock():
                     for book in hits:
-                        if not any(normalize_text(a) == wanted_author for a in book.authors):
+                        if not any(_squash(a) == wanted_author for a in book.authors):
                             continue
                         if not passes_guardrails(book, cfg.allowed_languages_list):
                             continue

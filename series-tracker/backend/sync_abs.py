@@ -977,7 +977,11 @@ async def sync_abs_library(
                                     isbn = COALESCE(isbn, ?),
                                     publisher = COALESCE(publisher, ?),
                                     description = COALESCE(description, ?),
-                                    sequence = COALESCE(sequence, ?),
+                                    -- "1" renumbered "1-3" in the library: kept, so that it wins over
+                                    -- the range Audible lists.
+                                    sequence = CASE WHEN ? = 1 AND omnibus_locked = 0 AND series_id IS ?
+                                                         AND sequence_num = ? THEN ?
+                                                    ELSE COALESCE(sequence, ?) END,
                                     sequence_num = COALESCE(sequence_num, ?),
                                     is_omnibus = CASE WHEN omnibus_locked = 0 AND ? = 1 THEN 1 ELSE is_omnibus END,
                                     omnibus_start = CASE WHEN omnibus_locked = 1 THEN omnibus_start
@@ -994,6 +998,10 @@ async def sync_abs_library(
                                     it["isbn"],
                                     it["publisher"],
                                     it["description"],
+                                    1 if is_omnibus else 0,
+                                    series_id,
+                                    seq_num,
+                                    seq_raw,
                                     seq_raw,
                                     seq_num,
                                     1 if is_omnibus else 0,

@@ -19,6 +19,7 @@ from backend.config import Settings
 from backend.crypto import SettingsCryptoError, decrypt_secret
 from backend.db import get_write_lock
 from backend.login import require_admin
+from backend.matcher import box_range_in_series
 from backend.settings_store import save_setting
 
 router = APIRouter()
@@ -157,8 +158,7 @@ async def up_next(profile_id: str | None = None, limit: int = 20,
         SELECT bs.series_id, s.title AS series_title, a.name AS author_name,
                max(pp.last_listened_at) AS last_listened_at,
                max(CASE WHEN pp.is_finished = 1 OR pp.progress > 0
-                        THEN CASE WHEN b.is_omnibus = 1 THEN max(bs.sequence_num, COALESCE(b.omnibus_end, 0))
-                                  ELSE bs.sequence_num END END) AS reached
+                        THEN bs.sequence_num END) AS reached
         FROM profile_progress pp
         JOIN books b ON b.abs_item_id = pp.abs_item_id
         JOIN book_series bs ON bs.book_id = b.id
@@ -172,8 +172,27 @@ async def up_next(profile_id: str | None = None, limit: int = 20,
         """,
         (profile_id, max(1, min(limit, 100))),
     )
+    # A box set reaches as far as it goes in each series' own numbers.
+    boxes = await fetch_all(
+        conn,
+        """
+        SELECT b.title, b.omnibus_start, b.omnibus_end, bs.series_id, bs.sequence, bs.sequence_num, bs.is_primary
+        FROM profile_progress pp JOIN books b ON b.abs_item_id = pp.abs_item_id AND b.is_omnibus = 1
+        JOIN book_series bs ON bs.book_id = b.id
+        WHERE pp.profile_id = ? AND (pp.is_finished = 1 OR pp.progress > 0)
+          AND pp.last_listened_at >= (CAST(strftime('%s', 'now', '-120 days') AS INTEGER) * 1000)
+        """,
+        (profile_id,),
+    )
+    ends: dict[str, float] = {}
+    for box in boxes:
+        held = box_range_in_series(box)
+        if held is not None:
+            ends[box["series_id"]] = max(ends.get(box["series_id"], 0), held[1])
     out = []
     for series in active:
+        if series["series_id"] in ends:
+            series["reached"] = max(series["reached"] or 0, ends[series["series_id"]])
         current = await fetch_one(
             conn,
             """

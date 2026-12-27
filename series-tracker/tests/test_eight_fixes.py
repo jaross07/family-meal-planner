@@ -8,6 +8,8 @@ from typing import Any
 
 from backend.catalog_sync import sync_catalog
 from backend.db import open_db
+from backend.discovery import discover_new_series, find_series
+from backend.watch_link import refresh_standalones
 from tests.test_phase1_5 import FakeABS, abs_settings, sync
 from tests.test_removals import library
 from tests.test_session3 import NO_LIMIT, TODAY, FakeAudible, product, router, rows, seed, settings
@@ -75,13 +77,16 @@ async def test_placeholder_listings_are_skipped_and_old_ones_cleared(tmp_path: P
         if stored_before:
             # Seen first as a placeholder, with the real listing joined to it: the real one stays.
             await add_book(cfg, "two", "Dragonquest", "2", ids["series"], asin="X2", alt_asins_json='["P2"]',
-                           publisher=PLACEHOLDER)
+                           publisher=PLACEHOLDER, release_date="2200-01-01")
             await add_book(cfg, "three", "Never Recorded", "3", ids["series"], asin="X3", publisher=PLACEHOLDER)
         await catalog(cfg, pern())
         assert await states(cfg) == {"Dragonflight": "owned", "Dragonquest": "missing"}
         kept = (await rows(cfg.db_path, "SELECT * FROM books WHERE title = 'Dragonquest'"))[0]
         assert (kept["asin"], kept["alt_asins_json"], kept["publisher"]) == ("P2", None, "Brilliance")
         assert not stored_before or kept["id"] == "two"
+        if stored_before:
+            assert kept["release_date"] == "2020-01-01" and kept["release_status"] == "released"
+            assert await rows(cfg.db_path, "SELECT 1 FROM notifications_log WHERE book_id = 'two'") == []
 
 
 async def test_a_link_to_a_placeholder_is_refused(tmp_path: Path) -> None:
@@ -429,3 +434,135 @@ async def test_followed_author_release_shows_under_its_tracked_series(tmp_path: 
         got = (await client.get("/api/authors/releases")).json()
     assert [(b["title"], b["series_id"], b["series_title"], b["sequence"]) for b in got] \
         == [("New One", "kept", "Kept Series", "2")]
+
+
+# -- found in review ----------------------------------------------------------------------------------
+
+
+async def test_a_bigger_box_set_does_not_change_the_owned_one(tmp_path: Path) -> None:
+    for asin in ("B12", None):
+        cfg = settings(tmp_path / str(asin))
+        fake = savages("Savages Box Set: Books 1-2", "1-2")
+        fake.products["B12"] = {**fake.products.pop("DBOX"), "asin": "B12"}
+        fake.add(product("B14", "Savages Box Set: Books 1-4", "1-4", series_asin="DBS",
+                         series_title="Dirty Broken Savages", author="Eva Ashwood", publisher="E"))
+        fake.series["DBS"] = ("Dirty Broken Savages", ["B14", "B12", "D1", "D2", "D3", "D4", "D5"])
+        await seed(cfg.db_path, "Eva Ashwood", "Dirty Broken Savages",
+                   [{"title": "Savages Box Set: Books 1-2", "sequence": "1", "asin": asin}], audible_series_asin="DBS")
+        for _ in range(2):
+            await catalog(cfg, fake)
+            got = await states(cfg)
+            assert (got["Queen of Anarchy"], got["Reign of Wrath"], got["Empire of Ruin"]) \
+                == ("owned_via_omnibus", "missing", "missing")
+
+
+async def test_a_range_typed_in_audiobookshelf_wins_over_audible(tmp_path: Path) -> None:
+    cfg = abs_settings(tmp_path)
+    title = "Dirty Broken Savages: Complete Series"
+    lib = FakeABS()
+    for number in ("1", "1-3"):  # renumbered after the first sync
+        lib.items = []
+        lib.add("box", title, ("aut1", "Eva Ashwood"), [("ser", "Dirty Broken Savages", number)], asin="DBOX")
+        await sync(cfg, lib)
+    await execute(cfg, "UPDATE series SET audible_series_asin = 'DBS'")
+    for _ in range(2):
+        await catalog(cfg, savages(title, "1-4"))
+        got = await states(cfg)
+        assert (got["Reign of Wrath"], got["Empire of Ruin"]) == ("owned_via_omnibus", "missing")
+
+
+async def test_an_ignored_placeholder_stays_ignored(tmp_path: Path) -> None:
+    cfg = settings(tmp_path)
+    ids = await seed(cfg.db_path, "Anne McCaffrey", "Pern", [{"title": "Dragonflight", "sequence": "1", "asin": "P1"}],
+                     audible_series_asin="PERN")
+    for book_id, title, seq, asin in (("two", "Dragonquest", "2", "X2"), ("three", "Never Recorded", "3", "X3")):
+        await add_book(cfg, book_id, title, seq, ids["series"], asin=asin, ownership_status="ignored",
+                       release_date="2200-01-01")
+    for _ in range(2):
+        await catalog(cfg, pern())
+        assert await states(cfg) == {"Dragonflight": "owned", "Dragonquest": "ignored", "Never Recorded": "ignored"}
+    assert (await rows(cfg.db_path, "SELECT asin FROM books WHERE id = 'two'"))[0]["asin"] == "P2"
+    assert await rows(cfg.db_path, "SELECT event_type FROM notifications_log WHERE book_id = 'two'") == []
+
+
+async def test_up_next_counts_a_box_set_in_each_series_own_numbers(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    ids = await seed(cfg.db_path, "Eva Ashwood", "Main", [{"title": "The Set", "sequence": "1"}])
+    box = ids["The Set"]
+    await execute(cfg, "UPDATE books SET is_omnibus = 1, omnibus_start = 1, omnibus_end = 4 WHERE id = ?", (box,))
+    await execute(cfg, "INSERT INTO series (id, title, normalized_title, author_id) VALUES ('o', 'Other', 'other', ?)",
+                  (ids["author"],))
+    await execute(cfg, "INSERT INTO book_series (book_id, series_id, sequence, sequence_num) VALUES (?, 'o', '1', 1)", (box,))
+    for n in (2, 5):
+        await add_book(cfg, f"m{n}", f"Main {n}", str(n), ids["series"])
+        await add_book(cfg, f"o{n}", f"Other {n}", str(n), "o")
+    await execute(cfg, "INSERT INTO abs_profiles (id, display_name, token_setting_key, is_default) "
+                       "VALUES ('me', 'Me', 'ABS_API_TOKEN', 1)")
+    await execute(cfg, "INSERT INTO owned_items (abs_item_id, title, author_name) "
+                       "SELECT abs_item_id, title, 'x' FROM books WHERE id = ? "
+                       "AND abs_item_id NOT IN (SELECT abs_item_id FROM owned_items)", (box,))
+    await execute(cfg, "INSERT INTO profile_progress (profile_id, abs_item_id, progress, last_listened_at) "
+                       "SELECT 'me', abs_item_id, 0.5, CAST(strftime('%s','now') AS INTEGER) * 1000 FROM books "
+                       "WHERE id = ?", (box,))
+    _, client = await _client(cfg, FakeAudible())
+    async with client:
+        cards = (await client.get("/api/up-next")).json()["series"]
+    assert {c["series_title"]: c["next"]["title"] for c in cards} == {"Main": "Main 5", "Other": "Other 2"}
+
+
+async def test_a_book_in_two_audible_series_links_the_one_with_the_same_name(tmp_path: Path) -> None:
+    for shelf, expected in (("The Riftwar Saga", "SAGA"), ("Midkemia", None)):
+        cfg = make_settings(tmp_path / shelf)
+        fake = FakeAudible()
+        p = product("B0MAGICIAN", "Magician", "1", series_asin="CYCLE", series_title="Riftwar Cycle", author="Ray Feist")
+        p["relationships"].append({"asin": "SAGA", "relationship_to_product": "parent", "relationship_type": "series",
+                                   "sequence": "1", "title": "Riftwar Saga"})
+        fake.add(p)
+        fake.series.update(CYCLE=("Riftwar Cycle", ["B0MAGICIAN"]), SAGA=("Riftwar Saga", ["B0MAGICIAN"]))
+        await seed(cfg.db_path, "Ray Feist", shelf, [{"title": "Magician", "sequence": "1", "asin": "B0MAGICIAN"}])
+        app, client = await _client(cfg, fake)
+        async with client:
+            body = (await client.post("/api/watchlist/link", json={"link": "B0MAGICIAN"}, headers=WRITE)).json()
+            linked_to = await linked(cfg)
+            await asyncio.gather(*app.state.background)
+        assert linked_to == [(shelf, expected)]
+        assert body["audible_series"] == (None if expected else "Riftwar Cycle")
+
+
+async def test_an_ignored_series_is_not_turned_on_by_the_nightly_refresh(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    ids = await seed(cfg.db_path, "Will Wight", "The Foo Series", [], tracking_mode="ignored")
+    await execute(cfg, "INSERT INTO books (id, author_id, title, normalized_title, asin, source_provider, watched) "
+                       "VALUES ('w', ?, 'New One', 'new one', 'B0NEWONE01', 'audible', 1)", (ids["author"],))
+    fake = FakeAudible()
+    fake.add(product("B0NEWONE01", "New One", "1", author="Will Wight", series_asin="FOO", series_title="Foo"))
+    result = await refresh_standalones(settings=cfg, transport=router(fake, covers=False), provider_kwargs=NO_LIMIT,
+                                       today=TODAY)
+    assert (result.checked, result.moved_to_series) == (1, 0)
+    assert [s["tracking_mode"] for s in await rows(cfg.db_path, "SELECT * FROM series")] == ["ignored"]
+
+
+async def test_a_trilogy_is_not_the_saga_of_the_same_name(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    ids = await seed(cfg.db_path, "Ann Author", "Foo Saga", [{"title": "Old", "sequence": "1"}])
+    async with open_db(cfg.db_path) as conn:
+        for name, found in (("Foo Trilogy", False), ("Foo (Chronological)", False), ("The Foo Saga Series", True)):
+            assert (await find_series(conn, name, ids["author"]) is not None) == found, name
+
+
+async def test_following_an_author_spelled_differently_uses_the_one_in_the_library(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path)
+    await seed(cfg.db_path, "JRR Tolkien", "Middle-earth", [{"title": "The Hobbit", "sequence": "1"}])
+    recent = product("B0HOBBIT01", "The Hobbit", None, author="J. R. R. Tolkien", release=TODAY.isoformat())
+    fresh = product("B0NEWTOLK1", "Lost Letters", None, author="J. R. R. Tolkien", release=TODAY.isoformat())
+    fake = FakeAudible()
+    fake.search_results = lambda params: [recent, fresh]
+    _, client = await _client(cfg, fake)
+    async with client:
+        for extra in ({}, {"as_typed": True}):
+            body = (await client.post("/api/watchlist/author", json={"name": "J. R. R. Tolkien", **extra},
+                                      headers=WRITE)).json()
+            assert (body["kind"], body["name"]) == ("author", "JRR Tolkien")
+    await discover_new_series(settings=cfg, transport=router(fake, covers=False), provider_kwargs=NO_LIMIT, today=TODAY)
+    assert [a["name"] for a in await rows(cfg.db_path, "SELECT name FROM authors")] == ["JRR Tolkien"]
+    assert await states(cfg) == {"The Hobbit": "owned", "Lost Letters": "missing"}
