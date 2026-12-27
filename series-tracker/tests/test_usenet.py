@@ -469,6 +469,10 @@ async def test_sweep_order_limit_and_recheck(tmp_path: Path) -> None:
         await conn.commit()
         due = await sweep_candidates(conn, "usenet", 7, 10, rules_version=RULES_VERSION)
         assert [b.title for b in due] == ["Soulsmith", "Blackflame"]
+        # A stricter rule (no widening since version 1) rechecks only the find.
+        await conn.execute("UPDATE availability_checks SET rules_version = 1")
+        due = await sweep_candidates(conn, "usenet", 7, 10, rules_version=RULES_VERSION)
+        assert [b.title for b in due] == ["Blackflame"]
         assert await sweep_candidates(conn, "usenet", 7, 10) == []  # MyAnonamouse: no rules recheck
         await conn.execute("UPDATE availability_checks SET rules_version = ?", (RULES_VERSION,))
         await conn.commit()

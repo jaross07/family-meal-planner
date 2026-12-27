@@ -39,10 +39,13 @@ from backend.providers.sabnzbd import NoAnswer, SABnzbdClient
 logger = logging.getLogger(__name__)
 
 USENET = "usenet"
-# Bump when the matching rules change: Usenet books checked as "none" by older rules are searched
+# Bump when the matching rules change: Usenet books checked by older rules are searched
 # again on the next sweep. 1: author initials, translations, cut-short releases, real subtitles,
 # numbers with zeros, "Book N" (December 27, 2026).
 RULES_VERSION = 2  # 2: raw file posts and tiny releases left out (December 27, 2026)
+# The last version that could find MORE than the one before. A "none" is searched again only if older
+# than this (a stricter rule can't turn it into a find); a "found" is searched again after any bump.
+WIDENED_RULES_VERSION = 1
 # Even a low-bitrate audiobook is about 0.2 MB a minute (~28 kbps); well below that, a release is a
 # sample, one part, or an ebook, not the whole book ("An Echo in the Bone" at 74 MB for ~45 hours).
 MIN_MB_PER_MINUTE = 0.12
@@ -577,12 +580,13 @@ async def sweep_candidates(conn: aiosqlite.Connection, source: str, recheck_days
     shouldn't push a book back a week), then the oldest check; none checked recently.
 
     A check without a query is a match that came from elsewhere (MyAnonamouse's new uploads), so the
-    book itself still counts as never searched. With ``rules_version``, a search made by older matching
-    rules is due too, right after the failed ones (Usenet only: MyAnonamouse has a daily request cap)."""
+    book itself still counts as never searched. With ``rules_version``, a find made by older matching
+    rules, or a "none" from before WIDENED_RULES_VERSION, is due too, right after the failed ones (Usenet only: MyAnonamouse has a daily request cap)."""
     # A "found" from older rules may be a wrong match (The Reckoning), so it is due too; a found with no
     # query came from MyAnonamouse's upload scan, not from a search, and is handled above.
-    stale = ("((c.status = 'none' OR (c.status = 'found' AND c.query IS NOT NULL)) AND c.rules_version < ?)"
-             if rules_version is not None else "0")
+    stale = ("((c.status = 'none' AND c.rules_version < ?) OR (c.status = 'found' AND c.query IS NOT NULL"
+             " AND c.rules_version < ?))" if rules_version is not None else "0")
+    stale_args = ((min(rules_version, WIDENED_RULES_VERSION), rules_version) if rules_version is not None else ())
     cursor = await conn.execute(
         f"""SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence,
                    b.runtime_minutes
@@ -596,8 +600,7 @@ async def sweep_candidates(conn: aiosqlite.Connection, source: str, recheck_days
                      NOT {stale}, c.checked_at, m.release_date DESC
             LIMIT ?""",
         (source, f"-{int(failed_after_days)} days",
-         *((rules_version,) if rules_version is not None else ()), f"-{int(recheck_days)} days",
-         *((rules_version,) if rules_version is not None else ()), limit))
+         *stale_args, f"-{int(recheck_days)} days", *stale_args, limit))
     rows = await cursor.fetchall()
     await cursor.close()
     return [BookRef(r["id"], r["title"], r["author_name"], r["series_title"], r["edition_type"],
