@@ -73,6 +73,21 @@ async def _record_run(cfg: Settings, job_type: str, started: datetime, status: s
         await conn.commit()
 
 
+async def close_interrupted_runs(conn: Any) -> int:
+    """At startup, mark runs still recorded as "running" failed: nothing runs before the scheduler
+    starts, so they were cut off by the last restart (a deploy mid catalog sync, 2026-12-27) and would
+    otherwise show as running for good. Returns how many were closed; the caller commits."""
+    cursor = await conn.execute(
+        "UPDATE sync_runs SET status = 'failed', finished_at = ?, "
+        "error_summary = coalesce(error_summary, 'Interrupted: the tracker restarted while it ran') "
+        "WHERE status = 'running'",
+        (_fmt(_utc_now()),),
+    )
+    closed = cursor.rowcount or 0
+    await cursor.close()
+    return closed
+
+
 async def last_successful_runs(conn: Any) -> dict[str, datetime]:
     """Latest successful finish per job type, for scheduling the first run after a restart."""
     cursor = await conn.execute(
