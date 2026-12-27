@@ -58,6 +58,7 @@ class MamPage:
     torrents: list[MamTorrent]
     returned: int  # rows in the answer, before unusable ones are dropped
     total: int | None
+    ids: list[str] = field(default_factory=list)  # every row's id, usable or not
 
 
 def _text(value: Any) -> str:
@@ -139,9 +140,18 @@ class MamProvider(BaseProvider):
     def _build_client(self) -> httpx.AsyncClient:
         client = super()._build_client()
         client.follow_redirects = False  # a redirect means "sign in", and the cookie must not travel
+        client.event_hooks = {"response": [self._read_cookie]}  # error answers too, before they raise
         return client
 
-    async def search(self, text: str = "", *, start_date: str | None = None, newest_first: bool = False,
+    async def _read_cookie(self, resp: httpx.Response) -> None:
+        """Note a replacement cookie. Read by hand: the site may set mam_id twice for different paths,
+        which ``cookies.get`` refuses."""
+        fresh = next((c.value for c in reversed(list(resp.cookies.jar)) if c.name == "mam_id"
+                      and c.value and c.value != "deleted"), None)
+        if fresh and fresh != self.mam_id:
+            self.rotated = fresh
+
+    async def search(self, text: str = "", *, start_date: str = "", end_date: str = "", newest_first: bool = False,
                      offset: int = 0, page_size: int = PAGE_SIZE) -> MamPage:
         """One page of audiobook torrents that have a seeder. One request."""
         if not self.mam_id:
@@ -154,8 +164,8 @@ class MamProvider(BaseProvider):
                 "searchIn": "torrents",
                 "main_cat": [str(AUDIOBOOKS)],
                 "browseFlagsHideVsShow": "0",
-                "startDate": start_date or "",
-                "endDate": "",
+                "startDate": start_date,
+                "endDate": end_date,
                 "hash": "",
                 "sortType": "dateDesc" if newest_first else "default",
                 "startNumber": str(offset),
@@ -163,7 +173,7 @@ class MamProvider(BaseProvider):
             }
         }
         try:
-            resp = await self.request("POST", SEARCH_URL, json=body, headers={"Cookie": f"mam_id={self.mam_id}"})
+            resp = await self.request("POST", SEARCH_URL, json=body, headers={"Cookie": f"mam_id={self.rotated or self.mam_id}"})
         except ProviderError as exc:
             if exc.http_status in (401, 403):
                 raise MamAuthError(self.name, "the site refused the session (expired, or made for another IP)",
@@ -171,12 +181,8 @@ class MamProvider(BaseProvider):
             raise
         except Exception as exc:  # a corrupt body, a cookie that can't be sent...: never the value itself
             raise ProviderError(self.name, f"the request failed ({type(exc).__name__})") from None
-        # Read by hand: the site may set mam_id twice for different paths, which cookies.get refuses.
-        fresh = next((c.value for c in reversed(list(resp.cookies.jar)) if c.name == "mam_id"
-                      and c.value and c.value != "deleted"), None)
-        self.client.cookies.clear()  # the cookie is always sent by hand, once
-        if fresh and fresh != self.mam_id:
-            self.rotated = self.mam_id = fresh
+        finally:
+            self.client.cookies.clear()  # the cookie is always sent by hand, once
         if resp.status_code >= 300 or "text/html" in resp.headers.get("Content-Type", "") and not resp.text.lstrip().startswith("{"):
             raise MamAuthError(self.name, "the site answered with a page instead of results; the session is not signed in",
                                resp.status_code)
@@ -195,4 +201,5 @@ class MamProvider(BaseProvider):
         if rows and not torrents and not any(isinstance(r, dict) and r.get("id") and r.get("title") is not None for r in rows):
             raise SchemaError(self.name, "no usable torrent in the answer", http_status=resp.status_code)
         total = _int(payload.get("found"))
-        return MamPage(torrents, len(rows), total if total is not None else _int(payload.get("total")))
+        return MamPage(torrents, len(rows), total if total is not None else _int(payload.get("total")),
+                       [str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")])

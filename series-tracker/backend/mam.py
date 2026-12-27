@@ -35,6 +35,7 @@ import aiosqlite
 import httpx
 
 from backend.availability import (
+    _POSITION,
     BookRef,
     _book_ref,
     _significant,
@@ -46,6 +47,7 @@ from backend.availability import (
     sweep_candidates,
 )
 from backend.config import Settings
+from backend.crypto import SettingsCryptoError
 from backend.db import get_write_lock, open_db
 from backend.providers.base import HealthResult, ProviderError
 from backend.providers.mam import PAGE_SIZE, MamAuthError, MamPage, MamProvider, MamTorrent
@@ -69,7 +71,7 @@ _PAUSE = {"auth": timedelta(hours=24), "busy": timedelta(hours=12), "other": tim
 _NO_ERROR = dict.fromkeys(("last_error", "last_error_kind", "query_errors", "paused_until", "paused_reason", "paused_cookie"))
 _LANGUAGE_CODES = {"en": "ENG", "de": "GER", "fr": "FRE", "es": "SPA", "it": "ITA"}
 _DRAMATIZED = re.compile(r"graphic ?audio|dramati[sz]ed|full[ -]?cast", re.IGNORECASE)
-_ABRIDGED = re.compile(r"\babridged\b", re.IGNORECASE)
+_ABRIDGED = re.compile(r"(?<!un-)(?<!un )\babridged\b", re.IGNORECASE)
 UPLOAD = "new upload"  # availability_hits.indexer of a match from the daily look
 UPLOAD_KEPT_DAYS = 60
 
@@ -180,24 +182,31 @@ async def _request(conn: aiosqlite.Connection, base: Settings, kind: str,
             raise MamUnavailable(f"MyAnonamouse is paused: {reason}")
         answer, rotated = await _send(conn, cfg.MAM_SEARCHES_PER_DAY, kind, cfg.MAM_ID, call, transport, sleep)
         async with get_write_lock():
-            saved = (await effective_settings(conn, base)).MAM_ID
-            if rotated and saved == cfg.MAM_ID:  # not if someone cleared or replaced it meanwhile
-                await _save_cookie(conn, base, rotated)
-                saved = rotated
+            cookie = cfg.MAM_ID
+            # A refusal can carry a signed-out cookie, which must not replace the good one. Nor may an
+            # answer undo a clear or a change made while it was on its way.
+            if (rotated and not isinstance(answer, MamAuthError)
+                    and (await effective_settings(conn, base)).MAM_ID == cookie
+                    and await _save_cookie(conn, base, rotated)):
+                cookie = rotated
             if not isinstance(answer, ProviderError):
                 await _set_state(conn, last_ok_at=_fmt(_now()), **_NO_ERROR)
             elif _about_the_query(answer) and not state.get("query_errors"):
                 # One search the site can't answer is that book's problem. A second in a row isn't.
                 await _set_state(conn, query_errors="1")
             else:
-                why = "auth" if isinstance(answer, MamAuthError) else "busy" if answer.http_status == 429 else "other"
-                await _set_state(conn, last_error=str(answer)[:500], last_error_kind=why,
-                                 paused_until=_fmt(_now() + _PAUSE[why]), paused_reason=str(answer)[:300],
-                                 paused_cookie=_fingerprint(saved if saved == rotated else cfg.MAM_ID))
+                await _record_error(conn, answer, cookie)
             await conn.commit()
         if isinstance(answer, ProviderError):
             raise answer
         return answer
+
+
+async def _record_error(conn: aiosqlite.Connection, error: ProviderError, cookie: str) -> None:
+    """Remember the error and pause. Caller holds the write lock and commits."""
+    why = "auth" if isinstance(error, MamAuthError) else "busy" if error.http_status == 429 else "other"
+    await _set_state(conn, last_error=str(error)[:500], last_error_kind=why, paused_until=_fmt(_now() + _PAUSE[why]),
+                     paused_reason=str(error)[:300], paused_cookie=_fingerprint(cookie))
 
 
 def _about_the_query(error: ProviderError) -> bool:
@@ -205,11 +214,15 @@ def _about_the_query(error: ProviderError) -> bool:
     return not isinstance(error, MamAuthError) and error.http_status == 200
 
 
-async def _save_cookie(conn: aiosqlite.Connection, cfg: Settings, value: str) -> None:
-    if not cfg.SETTINGS_ENCRYPTION_KEY:
-        logger.warning("MyAnonamouse replaced the session cookie, but SETTINGS_ENCRYPTION_KEY is not set, so it can't be saved")
-        return
-    await save_setting(conn, cfg, "MAM_ID", value, verified=True)
+async def _save_cookie(conn: aiosqlite.Connection, cfg: Settings, value: str) -> bool:
+    try:
+        if cfg.SETTINGS_ENCRYPTION_KEY:
+            await save_setting(conn, cfg, "MAM_ID", value, verified=True)
+            return True
+    except SettingsCryptoError:
+        pass
+    logger.warning("MyAnonamouse replaced the session cookie, but it can't be saved without a valid SETTINGS_ENCRYPTION_KEY")
+    return False
 
 
 async def test_cookie(conn: aiosqlite.Connection, base: Settings, mam_id: str,
@@ -220,6 +233,12 @@ async def test_cookie(conn: aiosqlite.Connection, base: Settings, mam_id: str,
         answer, rotated = await _send(conn, base.MAM_SEARCHES_PER_DAY, "test", mam_id,
                                       lambda p: p.search("", newest_first=True, page_size=5), transport, sleep)
         if isinstance(answer, ProviderError):
+            saved = (await effective_settings(conn, base)).MAM_ID
+            # A refused cookie says nothing about the saved one. A site in trouble does.
+            if saved and not isinstance(answer, MamAuthError):
+                async with get_write_lock():
+                    await _record_error(conn, answer, saved)
+                    await conn.commit()
             raise answer
         async with get_write_lock():
             await _set_state(conn, last_ok_at=_fmt(_now()), **_NO_ERROR)
@@ -257,25 +276,26 @@ def build_mam_query(book: BookRef) -> str:
 
 
 def _matching_author(book: BookRef, authors: list[str]) -> str | None:
-    """The book's author that the upload lists: same surname and first initial ("J.N. Chaney" is "JN Chaney"; "Ann Smith" isn't "Bob Smith")."""
+    """The book's author that the upload lists: the same words in any order ("Liu Cixin"), or the same
+    surname and first initial ("J.N. Chaney" is "JN Chaney"; "Ann Smith" isn't "Bob Smith")."""
     for name in _author_names(book.author_name):
         for other in authors:
             a, b = _tokens(name), _tokens(other)
-            if a == b or (a and b and author_key(name) == author_key(other)
+            if sorted(a) == sorted(b) or (a and b and author_key(name) == author_key(other)
                           and (len(a) == 1 or len(b) == 1 or a[0][0] == b[0][0])):
                 return name
     return None
 
 
 def _covers(position: str, sequence: float) -> bool | None:
-    """Whether a position as written ("2", "2.5", "1-3") includes this book; None when unreadable."""
-    numbers = re.findall(r"\d+(?:\.\d+)?", position)
-    if not numbers:
-        return None
-    values = [float(n) for n in numbers]
-    if "-" in position and len(values) == 2:
-        return values[0] <= sequence <= values[1]
-    return sequence in values
+    """Whether a position as written ("2", "2.5", "1-3", "1-3, 5") includes this book; None when unreadable."""
+    found = False
+    for part in re.sub(r"\s*[-\u2010-\u2015]\s*|\s+to\s+", "-", position).split(","):
+        values = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", part)]
+        found = found or bool(values)
+        if "-" in part and len(values) == 2 and values[0] <= sequence <= values[1] or sequence in values:
+            return True
+    return False if found else None
 
 
 def display_name(torrent: MamTorrent) -> str:
@@ -289,6 +309,15 @@ def display_name(torrent: MamTorrent) -> str:
     return name
 
 
+def _title_words(book: BookRef) -> tuple[set[str], set[str]]:
+    """The words an upload's title must have, and the ones it may leave to the series field: the "book"
+    of "..., Book 2", but not of "The Book of ..."."""
+    title = main_title(book.title, book.series_title)
+    position = {m.group(0).split()[0] for m in _POSITION.finditer(" ".join(_tokens(title)))}
+    words = {w for w in _significant(title) if len(w) > 1 and not w.isdigit()}
+    return words - position, position
+
+
 def score_torrent(book: BookRef, torrent: MamTorrent, languages: frozenset[str] = frozenset()) -> float | None:
     """How well an upload matches the book, or None.
 
@@ -296,17 +325,18 @@ def score_torrent(book: BookRef, torrent: MamTorrent, languages: frozenset[str] 
     the shared title rules (volumes, parts, editions) to availability.score_release."""
     if languages and torrent.language and torrent.language not in languages:
         return None
-    if torrent.authors:
-        author = _matching_author(book, torrent.authors)
-        if author is None:
-            return None
-        book = replace(book, author_name=author)
-    title_words = {w for w in _significant(main_title(book.title, book.series_title)) if len(w) > 1 and not w.isdigit()}
+    title_words, position_words = _title_words(book)
     if not title_words <= set(_tokens(torrent.title)):
         return None  # the series name alone doesn't make it this book
-    extras: list[str] = []
     series_words = set(_significant(book.series_title or ""))
     same_series = [(n, p) for n, p in torrent.series if series_words and series_words == set(_significant(n))]
+    if torrent.authors:
+        author = _matching_author(book, torrent.authors)
+        if author is not None:
+            book = replace(book, author_name=author)
+        elif book.sequence is None or not any(_covers(p, book.sequence) for _, p in same_series):
+            return None  # a pen name is fine when title, series and position all agree
+    extras = sorted(position_words)
     if book.sequence is not None and title_words <= series_words:
         # Named after its series, so the title can't tell the volumes apart: the position must.
         covered = [_covers(p, book.sequence) for _, p in same_series]
@@ -358,14 +388,15 @@ async def _search_book(conn: aiosqlite.Connection, base: Settings, book: BookRef
         raise
     hits = match_torrents(book, page.torrents, _languages(base))
     async with get_write_lock():
-        kept = await _uploads_to_keep(conn, book.id, {rel.guid for rel, _ in hits})
+        kept = await _uploads_to_keep(conn, book.id, {f"mam:{i}" for i in page.ids})
         await record_check(conn, book.id, MAM, query, page.returned, hits + kept, None)
         await conn.commit()
     return len(hits)
 
 
-async def _uploads_to_keep(conn: aiosqlite.Connection, book_id: str, found: set[str]) -> list[tuple[Release, float]]:
-    """Recent matches from the daily look that the book's own search didn't return."""
+async def _uploads_to_keep(conn: aiosqlite.Connection, book_id: str, returned: set[str]) -> list[tuple[Release, float]]:
+    """Recent matches from the daily look that the book's own search didn't return at all. One it
+    returned was judged again, so it isn't kept if it no longer matches."""
     cursor = await conn.execute(
         "SELECT * FROM availability_hits WHERE book_id = ? AND source = ? AND indexer = ? AND publish_date > ?",
         (book_id, MAM, UPLOAD, (_now() - timedelta(days=UPLOAD_KEPT_DAYS)).strftime("%Y-%m-%d")))
@@ -373,7 +404,7 @@ async def _uploads_to_keep(conn: aiosqlite.Connection, book_id: str, found: set[
     await cursor.close()
     return [(Release(guid=r["guid"], title=r["title"], indexer=UPLOAD, indexer_id=None, size_bytes=r["size_bytes"],
                      publish_date=r["publish_date"], grabs=r["grabs"], info_url=r["info_url"], download_url=None,
-                     protocol="torrent", categories=[]), r["score"]) for r in rows if r["guid"] not in found]
+                     protocol="torrent", categories=[]), r["score"]) for r in rows if r["guid"] not in returned]
 
 
 async def check_book(conn: aiosqlite.Connection, base: Settings, book_id: str,
@@ -455,8 +486,8 @@ def match_uploads(books: list[BookRef], torrents: list[MamTorrent],
     whole list isn't scored against every upload."""
     by_word: dict[str, list[BookRef]] = defaultdict(list)
     for book in books:
-        words = [w for w in _significant(main_title(book.title, book.series_title)) if len(w) > 1 and not w.isdigit()]
-        by_word[max(words, key=len) if words else ""].append(book)
+        words, _ = _title_words(book)
+        by_word[max(sorted(words), key=len) if words else ""].append(book)
     candidates: dict[str, tuple[BookRef, list[MamTorrent]]] = {}
     for torrent in torrents:
         for word in {"", *_tokens(torrent.title)}:
@@ -464,6 +495,40 @@ def match_uploads(books: list[BookRef], torrents: list[MamTorrent],
                 candidates.setdefault(book.id, (book, []))[1].append(torrent)
     matched = {book_id: match_torrents(book, found, languages) for book_id, (book, found) in candidates.items()}
     return {book_id: hits for book_id, hits in matched.items() if hits}
+
+
+async def _read_uploads(conn: aiosqlite.Connection, base: Settings, start_date: str, end_date: str, pages: int,
+                        result: MamResult, transport: httpx.AsyncBaseTransport | None,
+                        sleep: SleepFn) -> tuple[list[MamTorrent], bool]:
+    """Uploads in a range of days, newest first, and whether that was all of them."""
+    torrents: list[MamTorrent] = []
+    offset = 0
+    for _ in range(pages):
+        def call(provider: MamProvider, offset: int = offset) -> Awaitable[MamPage]:
+            return provider.search("", start_date=start_date, end_date=end_date, newest_first=True, offset=offset)
+
+        try:
+            page = await _request(conn, base, "recent", call, transport, sleep)
+        except (MamUnavailable, ProviderError) as exc:
+            result.stopped_early = str(exc)[:300]
+            return torrents, False
+        result.searched += 1
+        torrents += page.torrents
+        offset += page.returned
+        more = offset < page.total if page.total is not None else page.returned >= PAGE_SIZE
+        if not page.returned or not more:
+            return torrents, True
+    return torrents, False
+
+
+def _resume_before(seen: list[MamTorrent], end_date: str) -> str:
+    """The end date for the next look at a range that was cut off: the day after the oldest upload
+    seen, so that day is read again. A single day that fills a whole look is skipped after that."""
+    added = min((t.added[:10] for t in seen if t.added), default="")
+    if not added:
+        return end_date
+    after = (datetime.strptime(added, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+    return added if after == end_date else after
 
 
 async def scan_recent(db_path: str | Path, base: Settings, transport: httpx.AsyncBaseTransport | None = None,
@@ -476,28 +541,24 @@ async def scan_recent(db_path: str | Path, base: Settings, transport: httpx.Asyn
             result.skipped = "MAM_ID is not set"
             return result
         started = _now()
-        last = (await _state(conn)).get("last_recent_scan")
+        state = await _state(conn)
+        last = state.get("last_recent_scan")
         # An hour of overlap for uploads still being indexed; startDate is a whole day anyway.
         since = _parse(last) - timedelta(hours=1) if last else started - timedelta(days=RECENT_FIRST_DAYS)
-        start_date = max(since, started - timedelta(days=RECENT_MAX_DAYS)).strftime("%Y-%m-%d")
+        windows = [(max(since, started - timedelta(days=RECENT_MAX_DAYS)).strftime("%Y-%m-%d"), "")]
+        if state.get("backlog_start"):  # what an earlier, truncated look didn't reach
+            windows.append((state["backlog_start"], state["backlog_end"]))
         torrents: list[MamTorrent] = []
-        offset = 0
-        for page_number in range(RECENT_MAX_PAGES):
-            def call(provider: MamProvider, offset: int = offset) -> Awaitable[MamPage]:
-                return provider.search("", start_date=start_date, newest_first=True, offset=offset)
-
-            try:
-                page = await _request(conn, base, "recent", call, transport, sleep)
-            except (MamUnavailable, ProviderError) as exc:
-                result.stopped_early = str(exc)[:300]
+        left: list[tuple[str, str]] = []
+        for start_date, end_date in windows:
+            seen, complete = await _read_uploads(conn, base, start_date, end_date, RECENT_MAX_PAGES - result.searched,
+                                                 result, transport, sleep)
+            torrents += seen
+            if result.stopped_early is not None:
                 break
-            result.searched += 1
-            torrents += page.torrents
-            offset += page.returned
-            more = offset < page.total if page.total is not None else page.returned >= PAGE_SIZE
-            if not page.returned or not more:
-                break
-            result.truncated = page_number == RECENT_MAX_PAGES - 1
+            if not complete:
+                left.append((start_date, _resume_before(seen, end_date)))
+        result.truncated = bool(left)
         result.uploads_seen = len({t.id for t in torrents})
         cursor = await conn.execute(
             "SELECT id, title, author_name, series_title, edition_type, effective_sequence FROM v_missing_books "
@@ -511,7 +572,10 @@ async def scan_recent(db_path: str | Path, base: Settings, transport: httpx.Asyn
             for book_id, hits in matched.items():
                 await _add_hits(conn, book_id, hits)
             if result.stopped_early is None:  # otherwise tomorrow's look starts from the same day again
-                await _set_state(conn, last_recent_scan=_fmt(started))
+                left = [(a, b) for a, b in left if not b or b > a]
+                await _set_state(conn, last_recent_scan=_fmt(started),
+                                 backlog_start=min(a for a, _ in left) if left else None,
+                                 backlog_end=max(b for _, b in left) if left else None)
             await conn.commit()
         result.found = len(matched)
         result.found_titles = [titles[b] for b in matched][:20]
@@ -529,7 +593,9 @@ async def _add_hits(conn: aiosqlite.Connection, book_id: str, hits: list[tuple[R
     await conn.execute(
         """INSERT INTO availability_checks (book_id, source, checked_at, query, status, result_count, match_count)
            VALUES (?1, ?2, ?3, NULL, 'found', ?4, ?4)
-           ON CONFLICT(book_id, source) DO UPDATE SET status = 'found', error = NULL,
+           ON CONFLICT(book_id, source) DO UPDATE SET
+               query = CASE WHEN status = 'error' THEN NULL ELSE query END,  -- a failed search stays due
+               status = 'found', error = NULL,
                match_count = (SELECT count(*) FROM availability_hits WHERE book_id = ?1 AND source = ?2)""",
         (book_id, MAM, _fmt(_now()), len(hits)))
 

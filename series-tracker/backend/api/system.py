@@ -22,9 +22,10 @@ from backend.calendar_ics import build_calendar
 from backend.config import Settings
 from backend.db import get_write_lock
 from backend.jobs import JOBS, backup_status
-from backend.login import require_admin
+from backend.login import is_admin, require_admin
 from backend.mam import MamUnavailable, test_cookie
 from backend.providers.base import ProviderError
+from backend.providers.mam import MamProvider
 from backend.vm_backup_status import vm_backup_status
 from backend.settings_store import (
     SETTING_KEYS,
@@ -83,6 +84,9 @@ async def health(request: Request, response: Response, conn: aiosqlite.Connectio
 async def providers_health(request: Request, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     providers = await fetch_all(conn, "SELECT * FROM provider_health ORDER BY provider_name")
     cfg = base_settings(request)
+    # MyAnonamouse is for admins, and its last status means nothing once it is turned off.
+    if not is_admin(request) or not (await current_settings(request, conn)).mam_configured:
+        providers = [p for p in providers if p["provider_name"] != MamProvider.name]
     return {"providers": providers, "backup": await backup_status(conn, cfg),
             "vm_backup": vm_backup_status(cfg.VM_BACKUP_STATUS_DIR)}
 

@@ -16,7 +16,7 @@ from backend.config import Settings
 from backend.db import open_db
 from backend.health import run_health_checks
 from backend.jobs import _mam_summary, resolve_settings
-from backend.mam import build_mam_query, daily_target, rolling_search, scan_recent, score_torrent
+from backend.mam import _covers, build_mam_query, daily_target, rolling_search, scan_recent, score_torrent
 from backend.providers.mam import SEARCH_URL, parse_size, parse_torrent
 from backend.providers.base import ProviderError
 from backend.settings_store import clear_setting, save_setting, validate_setting
@@ -25,13 +25,15 @@ from tests.test_session3 import rows
 from tests.test_session4 import M2M, make_settings
 from tests.test_usenet import wanted_library
 
+NOW = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
 
 def torrent(tor_id: int, title: Any, author: str = "Will Wight", series: tuple[str, str] | None = ("Cradle", "2"),
             **extra: Any) -> dict[str, Any]:
     return {"id": tor_id, "title": title, "main_cat": 13, "author_info": json.dumps({"11": author}),
             "narrator_info": json.dumps({"5": "Travis Baldree"}),
             "series_info": json.dumps({"7": list(series)}) if series else "", "filetype": "m4b", "lang_code": "ENG",
-            "size": "412.5 MiB", "added": "2026-12-26 10:00:00", "times_completed": 40, **extra}
+            "size": "412.5 MiB", "added": NOW, "times_completed": 40, **extra}
 
 
 class Mam(ABSLogin):
@@ -59,6 +61,7 @@ class Mam(ABSLogin):
         headers = {"Set-Cookie": f"mam_id={self.new_cookie}; path=/; secure"} if self.new_cookie else {}
         if not found:
             return httpx.Response(200, json={"error": "Nothing returned, out of 0"}, headers=headers)
+        found = [t for t in found if tor["startDate"] <= t["added"][:10] and (not tor["endDate"] or t["added"][:10] < tor["endDate"])]
         start, size = int(tor["startNumber"]), int(tor["perpage"])
         return httpx.Response(200, json={"data": found[start:start + size], "found": len(found)}, headers=headers)
 
@@ -100,7 +103,7 @@ def test_matching() -> None:
     soul = BookRef("b", "Soulsmith: Cradle, Book 2", "Will Wight", "Cradle", sequence=2.0)
     assert score(soul, "Soulsmith") and score(soul, "Soulsmith", series=None)
     assert score(soul, "Unsouled", series=("Cradle", "1")) is None
-    assert score(soul, "Soulsmith", author="Bob Wight") is None  # same surname, someone else
+    assert score(soul, "Soulsmith", author="Bob Wight", series=None) is None  # same surname, someone else
     assert score(soul, "Soulsmith", lang_code="GER") is None
     assert score(soul, "Soulsmith", tags="GraphicAudio") is None  # dramatized; the standard book is wanted
     assert score(BookRef("d", "Soulsmith", "Will Wight", "Cradle", "dramatized"), "Soulsmith", tags="GraphicAudio")
@@ -123,6 +126,19 @@ def test_matching() -> None:
     assert build_mam_query(BookRef("t", "The Things They Carried", "Tim O\u2019Brien")) == "The Things They Carried O'Brien"
     assert build_mam_query(BookRef("m", "The Last Reaper", "Scott Moon, J.N. Chaney")) == "The Last Reaper"
     assert build_mam_query(BookRef("m", "Home", "Scott Moon, J.N. Chaney")) == "Home Moon"
+
+    # The site keeps "Book 2" in its series field.
+    hwfwm = "He Who Fights with Monsters"
+    two = BookRef("h", f"{hwfwm}, Book 2", "Shirtaloon", hwfwm, sequence=2.0)
+    assert score(two, f"{hwfwm} 2", "Shirtaloon", (hwfwm, "2")) and score(two, hwfwm, "Shirtaloon", (hwfwm, "2"))
+    assert score(two, f"{hwfwm} 3", "Shirtaloon", (hwfwm, "3")) is None
+    assert score(two, f"{hwfwm} 2", "Travis Deverell", (hwfwm, "2"))  # the name behind the pen name; all else agrees
+    assert score(two, f"{hwfwm} 2", "Travis Deverell", None) is None
+    assert score(BookRef("g", "The Book of Lost Things", "John Connolly"), "Lost Things", "John Connolly", None) is None
+    assert score(BookRef("l", "The Dark Forest", "Cixin Liu"), "The Dark Forest", "Liu Cixin", None)
+    assert score(soul, "Soulsmith", tags="Un-abridged")
+    for position, expected in (("1-3, 5", True), ("1\u20133", True), ("1 to 3", True), ("3, 5", False), ("n/a", None)):
+        assert _covers(position, 2.0) is expected
 
     jn = BookRef("j", "The Last Reaper", "J.N. Chaney, Scott Moon", None)
     assert score(jn, "The Last Reaper", "JN Chaney", None)
@@ -389,3 +405,98 @@ async def test_testing_a_cookie_is_paced_too(tmp_path: Path, monkeypatch: pytest
             with pytest.raises(error):
                 await mam.test_cookie(conn, cfg, "bad", httpx.MockTransport(upstream), sleep)
     assert len(upstream.requests) == 2 and len(sleeps) == 1
+
+
+async def test_a_refusal_never_replaces_the_cookie(tmp_path: Path) -> None:
+    for name, key in (("saved", {}), ("nokey", {"SETTINGS_ENCRYPTION_KEY": ""}), ("badkey", {"SETTINGS_ENCRYPTION_KEY": "nope"})):
+        cfg = mam_settings(tmp_path / name, **key)
+        await wanted_library(cfg)
+        upstream = Mam()
+        transport = httpx.MockTransport(upstream)
+        upstream.new_cookie = "new"
+        await scan_recent(cfg.db_path, cfg, transport)  # a replacement that may not be savable
+        expected = "new" if name == "saved" else "cookie-1"
+        assert (await resolve_settings(cfg)).MAM_ID == expected
+        upstream.answer = httpx.Response(302, headers={"Location": "/login.php", "Set-Cookie": "mam_id=anon; path=/"})
+        for _ in range(3):
+            await scan_recent(cfg.db_path, cfg, transport)
+        assert len(upstream.requests) == 2  # refused once, then paused
+        assert (await resolve_settings(cfg)).MAM_ID == expected
+    # A struggling site's answer can still carry a good one.
+    cfg = mam_settings(tmp_path / "busy")
+    await wanted_library(cfg)
+    upstream = Mam()
+    upstream.answer = httpx.Response(503, headers={"Set-Cookie": "mam_id=next; path=/"})
+    await scan_recent(cfg.db_path, cfg, httpx.MockTransport(upstream))
+    await scan_recent(cfg.db_path, cfg, httpx.MockTransport(upstream))
+    assert (await resolve_settings(cfg)).MAM_ID == "next" and len(upstream.requests) == 1
+
+
+async def test_a_busy_site_during_a_cookie_test_pauses_the_jobs(tmp_path: Path) -> None:
+    cfg = mam_settings(tmp_path)
+    await wanted_library(cfg)
+    upstream = Mam()
+    transport = httpx.MockTransport(upstream)
+    async with open_db(cfg.db_path) as conn:
+        for answer, paused in ((httpx.Response(403), False), (httpx.Response(429), True)):
+            upstream.answer = answer
+            with pytest.raises(ProviderError):
+                await mam.test_cookie(conn, cfg, "other", transport)
+            assert ((await mam.mam_status(conn, cfg))["paused"] is not None) == paused
+
+
+async def test_uploads_are_judged_again_and_failed_searches_stay_due(tmp_path: Path) -> None:
+    cfg = mam_settings(tmp_path)
+    ids = await wanted_library(cfg)
+    upstream = Mam()
+    transport = httpx.MockTransport(upstream)
+    async with open_db(cfg.db_path) as conn:
+        upstream.answer = httpx.Response(200, json={"error": "syntax error"})
+        with pytest.raises(ProviderError):
+            await mam.check_book(conn, cfg, ids["Soulsmith"], transport)
+        upstream.answer = None
+        upstream.results[""] = [torrent(90, "Soulsmith")]
+        assert (await scan_recent(cfg.db_path, cfg, transport)).found == 1
+        assert len(await mam.sweep_candidates(conn, "mam", 28, 10, failed_after_days=1)) == 2
+        # The search returns the same upload, since corrected to German: the match goes.
+        upstream.results["Soulsmith Wight"] = [torrent(90, "Soulsmith", lang_code="GER")]
+        await mam.check_book(conn, cfg, ids["Soulsmith"], transport)
+    assert not await rows(cfg.db_path, "SELECT * FROM availability_hits")
+
+
+async def test_a_truncated_look_is_finished_next_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mam, "RECENT_MAX_PAGES", 2)
+    cfg = mam_settings(tmp_path)
+    ids = await wanted_library(cfg)
+    now = datetime.now(timezone.utc)
+    days = [(now - timedelta(days=d)).strftime("%Y-%m-%d 00:00:01") for d in range(3)]
+    upstream = Mam()
+    upstream.results[""] = [torrent(1000 * d + i, "Other", "Someone Else", None, added=day)
+                            for d, day in enumerate(days) for i in range(1, 81)]
+    upstream.results[""].append(torrent(9000, "Blackflame", series=("Cradle", "3"), added=days[2]))
+    transport = httpx.MockTransport(upstream)
+    first = await scan_recent(cfg.db_path, cfg, transport)
+    assert first.truncated and first.found == 0 and first.searched == 2
+    second = await scan_recent(cfg.db_path, cfg, transport)
+    third = await scan_recent(cfg.db_path, cfg, transport)
+    assert second.found + third.found >= 1
+    assert [h["book_id"] for h in await rows(cfg.db_path, "SELECT * FROM availability_hits")] == [ids["Blackflame"]]
+    for _ in range(4):
+        last = await scan_recent(cfg.db_path, cfg, transport)
+    assert not last.truncated and not await rows(cfg.db_path, "SELECT * FROM mam_state WHERE key LIKE 'backlog%'")
+
+
+async def test_health_bar_shows_it_to_admins_while_it_is_on(tmp_path: Path) -> None:
+    cfg = mam_settings(tmp_path, LOGIN_REQUIRED=True)
+    await wanted_library(cfg)
+    upstream = Mam()
+    upstream.answer = httpx.Response(500, text="account 12345")
+    await scan_recent(cfg.db_path, cfg, httpx.MockTransport(upstream))
+    await run_health_checks(db_path=cfg.db_path, settings=cfg, transport=httpx.MockTransport(upstream))
+    off = cfg.model_copy(update={"MAM_ID": ""})
+    for settings, who, shown in ((cfg, "Justin", True), (cfg, "kid", False), (off, "Justin", False)):
+        _, client = await make_client(settings, upstream)
+        async with client:
+            await sign_in(client, who, f"pw-{who.lower()}")
+            body = (await client.get("/api/providers/health")).text
+            assert ("12345" in body) == ("myanonamouse" in body) == shown
