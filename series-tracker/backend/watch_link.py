@@ -25,9 +25,10 @@ from urllib.parse import parse_qs, urlsplit
 import aiosqlite
 import httpx
 
+from backend.catalog_sync import series_key
 from backend.config import Settings, get_settings
 from backend.db import get_write_lock, init_db, open_db
-from backend.discovery import add_watch_series, upsert_standalone
+from backend.discovery import add_watch_series, find_series, resolve_author, upsert_standalone
 from backend.edition_coverage import part_info
 from backend.matcher import (
     FUZZY_CROSS_SERIES,
@@ -37,9 +38,10 @@ from backend.matcher import (
     strict_title_ratio,
     upsert_upstream_book,
 )
-from backend.normalize import normalize_text
+from backend.normalize import normalize_text, parse_sequence
 from backend.providers.audible import AudibleProvider
 from backend.providers.base import ProviderError
+from backend.providers.editions import is_placeholder
 from backend.providers.goodreads import GoodreadsProvider
 from backend.providers.hardcover import HardcoverProvider
 from backend.providers.models import ProviderBook
@@ -113,7 +115,7 @@ def _best_audible_hit(hits: list[ProviderBook], title: str, authors: list[str]) 
     for hit in hits:
         if wanted and not wanted & {normalize_text(a) for a in hit.authors}:
             continue
-        if hit.edition_type != "standard" or part_info(hit.title) != (None, None):
+        if is_placeholder(hit) or hit.edition_type != "standard" or part_info(hit.title) != (None, None):
             continue
         score = strict_title_ratio(hit.title, title)
         if score > best_score:
@@ -201,6 +203,7 @@ class WatchResult:
     series_id: str | None = None
     series_title: str | None = None
     owned: bool = False
+    audible_series: str | None = None  # Audible's name for the series when the tracker's differs
 
 
 async def _one(conn: aiosqlite.Connection, sql: str, params: tuple[Any, ...]) -> aiosqlite.Row | None:
@@ -210,10 +213,62 @@ async def _one(conn: aiosqlite.Connection, sql: str, params: tuple[Any, ...]) ->
     return row
 
 
+async def _shelved_in(conn: aiosqlite.Connection, book: ProviderBook) -> tuple[aiosqlite.Row, aiosqlite.Row] | None:
+    """(book row, series row) when the tracker already has this book in a series: found by ASIN, or
+    by title among the author's owned books at the same number (library books often have no ASIN).
+    A tracked series comes before an ignored one, the book's main series before its others."""
+    refs = {r.provider_series_id for r in book.series if r.provider_series_id}
+    found = await _one(
+        conn, "SELECT * FROM books WHERE asin = ? OR (alt_asins_json IS NOT NULL AND EXISTS "
+              "(SELECT 1 FROM json_each(books.alt_asins_json) WHERE json_each.value = ?)) ORDER BY asin IS ? DESC",
+        (book.asin, book.asin, book.asin))
+    if found is None:
+        author_id = await resolve_author(conn, book.authors[0], create=False)
+        numbers = {parse_sequence(r.sequence)[0] for r in book.series}
+        cursor = await conn.execute(
+            "SELECT * FROM books WHERE author_id = ? AND edition_type = ? AND is_omnibus = 0 AND series_id IS NOT NULL "
+            "AND ownership_status = 'owned'", (author_id, book.edition_type))
+        owned = await cursor.fetchall()
+        await cursor.close()
+        same = [r for r in owned if strict_title_ratio(book.title, r["title"]) >= FUZZY_CROSS_SERIES
+                and (r["manual_sequence"] if r["manual_sequence"] is not None else r["sequence_num"]) in numbers]
+        found = same[0] if len(same) == 1 else None
+    if found is None:
+        return None
+    cursor = await conn.execute(
+        "SELECT s.*, bs.sequence_num AS book_number FROM book_series bs JOIN series s ON s.id = bs.series_id "
+        "WHERE bs.book_id = ? ORDER BY s.tracking_mode = 'ignored', bs.is_primary DESC, bs.created_at", (found["id"],))
+    places = list(await cursor.fetchall())
+    await cursor.close()
+    if not places:
+        return None
+    return found, next((p for p in places if p["audible_series_asin"] in refs), places[0])
+
+
 async def _place_in_series(conn: aiosqlite.Connection, book: ProviderBook, ctx: MatchContext) -> tuple[str, str, str]:
-    """Track the book's (primary) series and put the book in it. Returns (series_id, title, book_id)."""
+    """Track the book's (primary) series and put the book in it. Returns (series_id, title, book_id).
+
+    A book the tracker already has in a series stays there, also when Audible calls the series
+    something else: that series is tracked, and linked to Audible's when it had no link yet and
+    the book has the same number in both. Audible's name is not added as a second series."""
     ref = book.primary_series
     assert ref is not None and ref.name
+    shelved = await _shelved_in(conn, book)
+    known = await find_series(conn, ref.name, await resolve_author(conn, book.authors[0], create=False),
+                              ref.provider_series_id)
+    if shelved is not None and (known is None or known["id"] == shelved[1]["id"]):
+        row, series = shelved
+        link = ref.provider_series_id if (
+            series["audible_series_asin"] is None and not series["mapping_locked"]
+            and series["book_number"] is not None and series["book_number"] == parse_sequence(ref.sequence)[0]
+        ) else None
+        await conn.execute(
+            "UPDATE series SET tracking_mode = CASE WHEN tracking_mode = 'ignored' THEN 'full_series' ELSE tracking_mode "
+            "END, audible_series_asin = COALESCE(audible_series_asin, ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (link, series["id"]))
+        if row["asin"] is None and book.asin:
+            await conn.execute("UPDATE books SET asin = ? WHERE id = ?", (book.asin, row["id"]))
+        return series["id"], series["title"], row["id"]
     series_id = await add_watch_series(conn, ref.name, book.authors[0], ref.provider_series_id)
     row = await _one(conn, "SELECT * FROM series WHERE id = ?", (series_id,))
     assert row is not None
@@ -231,12 +286,16 @@ async def watch_book(conn: aiosqlite.Connection, book: ProviderBook, today: date
     """Start tracking a looked-up book (the caller holds the write lock and commits)."""
     if not book.authors:
         raise LookupError("Audible lists no author for that book, so it can't be tracked.")
+    if is_placeholder(book):
+        raise LookupError("Audible only has a placeholder for that book: there's no audiobook of it to buy.")
     ctx = MatchContext(today=today)
     if book.primary_series is not None and book.primary_series.name:
         series_id, series_title, book_id = await _place_in_series(conn, book, ctx)
         row = await _one(conn, "SELECT author_id, ownership_status FROM books WHERE id = ?", (book_id,))
         return WatchResult("series", book_id, row["author_id"] if row else None, book.title, series_id, series_title,
-                           owned=bool(row) and row["ownership_status"] in ("owned", "owned_via_omnibus"))
+                           owned=bool(row) and row["ownership_status"] in ("owned", "owned_via_omnibus"),
+                           audible_series=book.primary_series.name
+                           if series_key(book.primary_series.name) != series_key(series_title) else None)
     book_id = await upsert_standalone(conn, book, ctx)
     if book_id is None:
         raise LookupError("Audible lists no author for that book, so it can't be tracked.")

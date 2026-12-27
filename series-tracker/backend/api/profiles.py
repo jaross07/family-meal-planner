@@ -177,7 +177,8 @@ async def up_next(profile_id: str | None = None, limit: int = 20,
         current = await fetch_one(
             conn,
             """
-            SELECT b.id, b.title, bs.sequence, pp.progress FROM profile_progress pp
+            SELECT b.id, b.title, bs.sequence, pp.progress,
+                   b.ownership_status IN ('owned', 'owned_via_omnibus') AS on_server FROM profile_progress pp
             JOIN books b ON b.abs_item_id = pp.abs_item_id
             JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
             WHERE pp.profile_id = ? AND pp.is_finished = 0 AND pp.progress > 0
@@ -189,7 +190,7 @@ async def up_next(profile_id: str | None = None, limit: int = 20,
             conn,
             """
             SELECT b.id, b.title, bs.sequence, bs.sequence_num, b.ownership_status, b.release_status, b.release_date,
-                   b.covered_by_edition
+                   b.covered_by_edition, b.abs_item_id IS NOT NULL AS on_server
             FROM book_series bs JOIN books b ON b.id = bs.book_id
             LEFT JOIN profile_progress pp ON pp.abs_item_id = b.abs_item_id AND pp.profile_id = ?
             WHERE bs.series_id = ? AND bs.sequence_num > COALESCE(?, 0)

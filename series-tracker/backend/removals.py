@@ -8,7 +8,8 @@ or Delete from server (ABS ``DELETE /api/items/:id?hard=1``, which deletes the f
   tracked (``tracking_mode = 'ignored'``), with its missing and upcoming books.
 * The ABS sync notices library items that are gone (:func:`apply_vanished_items`). A book on an
   open or removed request becomes ``ignored`` (and the request closes as removed once all of its
-  items are gone); any other book goes back to ``missing``. Before this, a book deleted from ABS
+  items are gone); any other book goes back to ``missing``. An ignored book that is in the
+  library again (added back later) becomes ``owned``. Before this, a book deleted from ABS
   stayed ``owned`` forever.
 * Every ABS user's listening progress is read with the server's admin token
   (:func:`refresh_user_progress`), so the list can warn when someone else is listening to a book
@@ -28,6 +29,7 @@ import httpx
 from backend.audit import audit
 from backend.config import Settings
 from backend.db import get_write_lock
+from backend.matcher import release_uncovered_volumes
 
 logger = logging.getLogger(__name__)
 
@@ -202,17 +204,26 @@ async def listening_for(conn: aiosqlite.Connection, req: dict[str, Any], item_id
 
 async def mark_items_gone(conn: aiosqlite.Connection, item_ids: list[str], removed: bool) -> int:
     """Books on these (now deleted) library items lose their ABS link: ``ignored`` when they were
-    removed on purpose, else ``missing``. Returns books changed. The caller holds the write lock."""
+    removed on purpose, else ``missing``. Volumes owned only through a box set among them follow it.
+    Returns the library books changed. The caller holds the write lock."""
     if not item_ids:
         return 0
     marks = ",".join("?" * len(item_ids))
+    status = "ignored" if removed else "missing"
+    cursor = await conn.execute(
+        f"SELECT DISTINCT bs.series_id FROM books b JOIN book_series bs ON bs.book_id = b.id "
+        f"WHERE b.is_omnibus = 1 AND b.abs_item_id IN ({marks})", item_ids)
+    box_series = [r["series_id"] for r in await cursor.fetchall()]
+    await cursor.close()
     cursor = await conn.execute(
         f"UPDATE books SET ownership_status = ?, abs_item_id = NULL, pending_ingest_at = NULL "
         f"WHERE abs_item_id IN ({marks}) AND ownership_status IN ('owned', 'owned_via_omnibus')",
-        ("ignored" if removed else "missing", *item_ids),
+        (status, *item_ids),
     )
     changed = cursor.rowcount
     await cursor.close()
+    for series_id in box_series:
+        await release_uncovered_volumes(conn, series_id, status)
     await conn.execute(f"DELETE FROM owned_items WHERE abs_item_id IN ({marks})", item_ids)
     return changed
 
@@ -260,13 +271,15 @@ async def close_emptied(conn: aiosqlite.Connection, before: list[tuple[dict[str,
 
 
 async def removal_item_ids(conn: aiosqlite.Connection) -> set[str]:
-    """Library items on an open request or on one already decided as removed."""
+    """Library items on an open request, or that one decided as removed covered at the time. A book
+    added again since then is a new item, and the old decision doesn't apply to it."""
     cursor = await conn.execute("SELECT * FROM removal_requests WHERE status IN ('open', 'removed')")
     reqs = [dict(r) for r in await cursor.fetchall()]
     await cursor.close()
     ids: set[str] = set()
     for req in reqs:
-        ids.update(i["abs_item_id"] for i in await covered_items(conn, req))
+        if req["status"] == "open":
+            ids.update(i["abs_item_id"] for i in await covered_items(conn, req))
         ids.update(str(i.get("abs_item_id")) for i in frozen_items(req) if i.get("abs_item_id"))
     return ids
 

@@ -19,7 +19,9 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -27,7 +29,9 @@ from typing import Any
 
 import aiosqlite
 import httpx
+from rapidfuzz import fuzz
 
+from backend.catalog_sync import series_key
 from backend.config import Settings, get_settings
 from backend.db import get_write_lock, init_db, open_db
 from backend.edition_coverage import part_info
@@ -49,6 +53,7 @@ from backend.providers.editions import passes_guardrails
 from backend.providers.models import ProviderBook
 
 RECENT_LAUNCH_DAYS = 60
+_ROLE_RE = re.compile(r"\s[-\u2013\u2014]\s")
 
 
 def _now() -> str:
@@ -106,6 +111,75 @@ async def add_watch_author(conn: aiosqlite.Connection, name: str, watch_new_seri
     return author_id
 
 
+# -- "did you mean" for a followed author ---------------------------------------------------------
+
+NAME_SUGGEST = 75  # rapidfuzz ratio on squashed names: "Wil Wight" / "Will Wight"
+
+
+def _squash(name: str) -> str:
+    """"J.R.R. Tolkien", "J. R. R. Tolkien" and "JRR Tolkien" are one name."""
+    return normalize_text(name).replace(" ", "")
+
+
+@dataclass
+class AuthorLookup:
+    name: str | None  # the name to follow, in Audible's spelling, or None when unsure
+    suggestions: list[str] = field(default_factory=list)
+
+
+async def look_up_author(name: str, known: list[str], audible: AudibleProvider) -> AuthorLookup:
+    """Check a typed author name against Audible. ``known``: author names already in the tracker,
+    which are suggested as well. Two searches at most: Audible's author search finds nothing for a
+    misspelled name, its keyword search usually does (checked live December 27, 2026)."""
+    wanted = _squash(name)
+    counts: Counter[str] = Counter()
+    for query in ({"author": name}, {"keywords": name}):
+        for book in await audible.search(**query):
+            # "Christopher Tolkien - editor", "Ulrike Raimer-Nolte - translator"
+            counts.update(a for a in book.authors if not _ROLE_RE.search(a))
+        same = [n for n in counts if _squash(n) == wanted]
+        if same:
+            return AuthorLookup(max(same, key=lambda n: (normalize_text(n) == normalize_text(name), counts[n])))
+    best: dict[str, tuple[float, int, str]] = {}
+    for candidate in [*known, *counts]:
+        score = fuzz.ratio(wanted, _squash(candidate))
+        if score >= NAME_SUGGEST:
+            rank = (score, counts[candidate], candidate)
+            best[_squash(candidate)] = max(best.get(_squash(candidate), rank), rank)
+    return AuthorLookup(None, [r[2] for r in sorted(best.values(), reverse=True)[:3]])
+
+
+async def find_series(
+    conn: aiosqlite.Connection, title: str, author_id: str | None, audible_series_asin: str | None = None
+) -> aiosqlite.Row | None:
+    """The series already in the tracker that this is: linked to the same Audible series (whatever
+    it is called here), or the author's series with that name, an alias of it, or the name with only
+    "Series" / "Saga" / "The" added, unless that one is linked to a different Audible series."""
+    if audible_series_asin:
+        row = await _one(
+            conn, "SELECT * FROM series WHERE audible_series_asin = ? "
+                  "ORDER BY tracking_mode = 'ignored', author_id IS NOT ?, created_at LIMIT 1",
+            (audible_series_asin, author_id))
+        if row is not None:
+            return row
+    norm = normalize_text(title)
+    rows = await _all(conn, "SELECT * FROM series WHERE author_id = ? ORDER BY tracking_mode = 'ignored', created_at",
+                      (author_id,))
+    exact = next((r for r in rows if r["normalized_title"] == norm), None)
+    if exact is not None:
+        return exact
+    for row in rows:
+        if audible_series_asin and row["audible_series_asin"]:
+            continue
+        try:
+            aliases = {normalize_text(str(a)) for a in json.loads(row["aliases_json"] or "[]")}
+        except (ValueError, TypeError):
+            aliases = set()
+        if norm in aliases or (series_key(title) and series_key(row["title"]) == series_key(title)):
+            return row
+    return None
+
+
 async def add_watch_series(
     conn: aiosqlite.Connection,
     title: str,
@@ -116,13 +190,14 @@ async def add_watch_series(
     author_id = await resolve_author(conn, author_name)
     assert author_id is not None, "author name must not be empty"
     norm = normalize_text(title)
-    row = await _one(conn, "SELECT id FROM series WHERE author_id = ? AND normalized_title = ?", (author_id, norm))
+    row = await find_series(conn, title, author_id, audible_series_asin)
     if row is not None:
         await conn.execute(
             """
             UPDATE series SET tracking_mode = CASE WHEN tracking_mode = 'ignored' THEN 'full_series' ELSE tracking_mode END,
-                audible_series_asin = COALESCE(audible_series_asin, ?),
-                hardcover_series_id = COALESCE(hardcover_series_id, ?), updated_at = CURRENT_TIMESTAMP
+                audible_series_asin = COALESCE(audible_series_asin, CASE WHEN mapping_locked = 0 THEN ? END),
+                hardcover_series_id = COALESCE(hardcover_series_id, CASE WHEN mapping_locked = 0 THEN ? END),
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             (audible_series_asin, hardcover_series_id, row["id"]),
@@ -378,6 +453,8 @@ async def discover_new_series(
                             continue
                         if ref.provider_series_id in known_asins or normalize_text(ref.name) in known_titles:
                             continue
+                        if await find_series(conn, ref.name, author["id"], ref.provider_series_id) is not None:
+                            continue  # in the tracker under a slightly different name
                         series_id = await add_watch_series(conn, ref.name, author["name"], ref.provider_series_id)
                         known_asins.add(ref.provider_series_id)
                         known_titles.add(normalize_text(ref.name))

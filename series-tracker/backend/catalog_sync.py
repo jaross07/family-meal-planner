@@ -43,6 +43,7 @@ from backend.db import get_write_lock, init_db, open_db
 from backend.events import queue_event
 from backend.edition_coverage import refresh_edition_coverage
 from backend.matcher import (
+    FUZZY_CROSS_SERIES,
     FUZZY_OWNED,
     MatchContext,
     SeriesInfo,
@@ -50,13 +51,17 @@ from backend.matcher import (
     boxes_are_volumes,
     mark_title_box_sets,
     check_narrator_continuity,
+    detach_moved_asins,
+    drop_placeholder_rows,
     fold_regional_rows,
     is_tba,
     loose_title_ratio,
     rebuild_search_index,
     reconcile_owned_duplicates,
+    release_uncovered_volumes,
     series_entries,
     settle_reviews,
+    strict_title_ratio,
     unmark_title_box_sets,
     refresh_owned_editions,
     refresh_release_status,
@@ -70,7 +75,7 @@ from backend.providers.abs_community import ABSCommunityProvider
 from backend.providers.apple_books import AppleBooksProvider
 from backend.providers.audible import REGION_COUNTRY, AudibleProvider
 from backend.providers.base import ProviderError
-from backend.providers.editions import passes_guardrails
+from backend.providers.editions import is_placeholder, passes_guardrails
 from backend.providers.hardcover import HardcoverProvider
 from backend.providers.models import ProviderBook, ProviderSeries
 
@@ -224,7 +229,11 @@ def link_regional_titles(
     """Treat a listing sold only outside the home region as another title of the home listing at
     the same number ("Red Star Rising" in the UK, "Dragonseye" in the US) and keep the home one,
     with the other's ASIN on it (Justin, December 23, 2026: US titles by default). A book sold only
-    abroad has no home listing at its number, so it stays."""
+    abroad has no home listing at its number, so it stays.
+
+    A foreign edition whose title is that of the home listing at *another* number was numbered wrongly
+    upstream ("Written in My Own Heart's Blood (International Edition)" is 8.5 in Outlander, the
+    number of a novella): it goes with the title, not the number."""
     def slot(book: ProviderBook, seq: str | None) -> tuple[float, str] | None:
         num, omnibus, _, _ = parse_sequence(seq)
         if book.source_provider != "audible" or num is None or omnibus or title_box_range(book.title, num):
@@ -239,10 +248,17 @@ def link_regional_titles(
     kept = []
     for book, seq in fetched:
         key = slot(book, seq)
-        options = at_home.get(key, []) if key and book.asin and _sold_at_home(book, home) is False else []
-        if any(loose_title_ratio(options[0].title, o.title) < FUZZY_OWNED for o in options[1:]):
+        here = at_home.get(key, []) if key and book.asin and _sold_at_home(book, home) is False else []
+        options = here
+        if any(loose_title_ratio(here[0].title, o.title) < FUZZY_OWNED for o in here[1:]):
             # Different home books share the number: only a matching title says which one it is.
             options = [o for o in options if loose_title_ratio(book.title, o.title) >= FUZZY_OWNED][:1]
+        if here and not any(loose_title_ratio(book.title, o.title) >= FUZZY_OWNED for o in here):
+            namesakes = [(num, o) for (num, edition), group in at_home.items() if (num, edition) != key
+                         and edition == key[1] for o in group
+                         if strict_title_ratio(book.title, o.title) >= FUZZY_CROSS_SERIES]
+            if len({num for num, _ in namesakes}) == 1:
+                options = [namesakes[0][1]]
         if options:
             options[0].regional_asins.append(book.asin)
         else:
@@ -257,8 +273,9 @@ async def fetch_series_books(
     providers: dict[str, Any],
     cfg: Settings,
     today: date,
-) -> tuple[list[tuple[ProviderBook, str | None]], dict[str, Any]]:
-    """Run the provider waterfall for one series. Returns ([(book, sequence)], series id updates)."""
+) -> tuple[list[tuple[ProviderBook, str | None]], dict[str, Any], list[ProviderBook]]:
+    """Run the provider waterfall for one series. Returns ([(book, sequence)], series id updates,
+    placeholder listings that were left out)."""
     mode = series_row["provider_mode"]
     title = series_row["title"]
     fetched: list[tuple[ProviderBook, str | None]] = []
@@ -316,7 +333,8 @@ async def fetch_series_books(
             (b, seq) for b, seq in kept
             if parse_sequence(seq)[0] is not None or (b.release_date and str(b.release_date)[:10] > cutoff)
         ]
-    return link_regional_titles(kept, audible.regions[0]), id_updates
+    placeholders = [b for b, _ in fetched if is_placeholder(b) and b.asin]
+    return link_regional_titles(kept, audible.regions[0]), id_updates, placeholders
 
 
 _NON_BOOK_RE = re.compile(
@@ -374,7 +392,7 @@ async def sync_one_series(
     with_deals: bool = False,
 ) -> None:
     author_name = series_row["author_name"]
-    fetched, id_updates = await fetch_series_books(conn, series_row, author_name, providers, cfg, ctx.today)
+    fetched, id_updates, placeholders = await fetch_series_books(conn, series_row, author_name, providers, cfg, ctx.today)
 
     info = SeriesInfo(
         id=series_row["id"],
@@ -396,7 +414,9 @@ async def sync_one_series(
     } if ctx.listing_asins else set()
     fetched = sorted(fetched, key=lambda item: 0 if item[0].asin in known else 1)
     async with get_write_lock():
+        ctx.bump("placeholders_dropped", await drop_placeholder_rows(conn, placeholders, [b for b, _ in fetched]))
         for book, _seq in fetched:
+            await detach_moved_asins(conn, ctx.listing_asins, book)
             ctx.bump("regional_folded", await fold_regional_rows(conn, book))
         ctx.box_volumes = boxes_are_volumes(
             [(b.title, seq) for b, seq in fetched] + await series_entries(conn, info.id))
@@ -415,6 +435,8 @@ async def sync_one_series(
         if id_updates and not series_row["mapping_locked"]:
             cols = ", ".join(f"{k} = ?" for k in id_updates)
             await conn.execute(f"UPDATE series SET {cols} WHERE id = ?", (*id_updates.values(), info.id))
+        # After the listing has said what the box sets hold.
+        ctx.bump("box_volumes_released", await release_uncovered_volumes(conn, info.id))
         ctx.bump("owned_via_omnibus", await apply_omnibus_ownership(conn, info.id))
         ctx.bump("narrator_mismatch", await check_narrator_continuity(conn, info, ctx))
         await refresh_release_status(conn, ctx.today, info.id)

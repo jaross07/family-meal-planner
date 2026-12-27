@@ -2,6 +2,7 @@ import { Trash2, Undo2 } from "lucide-react";
 import { useState } from "react";
 import { api, type RemovalTarget } from "../api";
 import { useApp } from "../context";
+import { cls } from "../util";
 import { Modal, Spinner, useAction } from "./ui";
 
 /** "No longer wanted" on an owned book or a whole series: opens a short form with an optional
@@ -13,6 +14,7 @@ export function NoLongerWantedButton({
   title,
   target,
   label = "No longer wanted",
+  compact = false,
   onChange,
 }: {
   kind: "book" | "series";
@@ -20,6 +22,8 @@ export function NoLongerWantedButton({
   title: string;
   target: RemovalTarget | undefined;
   label?: string;
+  /** Icon only, for tight rows. */
+  compact?: boolean;
   onChange: () => void;
 }) {
   const app = useApp();
@@ -31,8 +35,8 @@ export function NoLongerWantedButton({
     const canUndo = app.admin || (app.username !== null && app.username === target.requested_by);
     return (
       <span className="inline-flex items-center gap-1">
-        <span className="badge bg-rose-950 text-rose-200" title="On the removal list">
-          <Trash2 className="h-3 w-3" /> Marked by {target.requested_by}
+        <span className="badge bg-rose-950 text-rose-200" title={`On the removal list, marked by ${target.requested_by}`}>
+          <Trash2 className="h-3 w-3" /> {compact ? "Marked" : <>Marked by {target.requested_by}</>}
         </span>
         {canUndo && (
           <button
@@ -66,8 +70,10 @@ export function NoLongerWantedButton({
 
   return (
     <>
-      <button className="btn btn-sm" onClick={() => setOpen(true)} title={kind === "series" ? "Mark the whole series as no longer wanted" : "Mark as no longer wanted"}>
-        <Trash2 className="h-3.5 w-3.5" /> {label}
+      <button className={cls("btn btn-sm", compact && "btn-ghost")} onClick={() => setOpen(true)}
+        title={kind === "series" ? "Mark the whole series as no longer wanted" : "Mark as no longer wanted"}
+        aria-label={compact ? `Mark ${title} as no longer wanted` : undefined}>
+        <Trash2 className="h-3.5 w-3.5" /> {!compact && label}
       </button>
       {open && (
         <Modal title={kind === "series" ? "Whole series no longer wanted" : "No longer wanted"} onClose={() => setOpen(false)}>
