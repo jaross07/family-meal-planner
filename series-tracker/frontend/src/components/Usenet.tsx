@@ -172,6 +172,7 @@ export function UsenetModal({ book, onClose }: { book: UsenetTarget; onClose: ()
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [sending, setSending] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
   const [sentGuid, setSentGuid] = useState<string | null>(null);
   const status = app.usenet;
   const check = data?.checks.usenet;
@@ -194,12 +195,18 @@ export function UsenetModal({ book, onClose }: { book: UsenetTarget; onClose: ()
     }
   }
 
-  async function send(guid: string) {
+  async function send(guid: string, incomplete = false) {
+    if (incomplete && confirming !== guid) {
+      setConfirming(guid); // a cut-short release: a second press sends it
+      return;
+    }
+    setConfirming(null);
     setSending(guid);
     try {
-      await api.post(`/api/books/${book.id}/usenet/send`, { guid });
+      const res = await api.post<{ warning?: string | null }>(`/api/books/${book.id}/usenet/send`, { guid });
       setSentGuid(guid);
-      toast(`Sent to SABnzbd (${status?.category ?? "audiobooks"}). The book is marked Acquiring.`);
+      if (res?.warning) toast(`Sent, but ${res.warning}.`, "error");
+      else toast(`Sent to SABnzbd (${status?.category ?? "audiobooks"}). The book is marked Acquiring.`);
       book.onChange?.({ bookId: book.id, sent: true });
       app.changed();
       reload();
@@ -254,6 +261,11 @@ export function UsenetModal({ book, onClose }: { book: UsenetTarget; onClose: ()
                     <div className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-stone-500">
                       {h.indexer && <span>{h.indexer}</span>}
                       {h.size_bytes ? <span>{fmtBytes(h.size_bytes)}</span> : null}
+                      {h.looks_incomplete && (
+                        <span className="text-amber-400" title="Far too small for this book's length: probably one part, a sample or an ebook">
+                          Looks incomplete
+                        </span>
+                      )}
                       {h.publish_date && <span title={fmtDate(h.publish_date.slice(0, 10))}>{age(h.publish_date)}</span>}
                       {h.grabs ? <span>{h.grabs} grabs</span> : null}
                       {h.info_url && h.info_url.startsWith("https://") && (
@@ -265,13 +277,13 @@ export function UsenetModal({ book, onClose }: { book: UsenetTarget; onClose: ()
                   </div>
                   {status?.can_send && (
                     <button
-                      className="btn btn-sm shrink-0"
+                      className={cls("btn btn-sm shrink-0", confirming === h.guid && "text-amber-300")}
                       disabled={sending !== null || sentGuid !== null}
-                      onClick={() => send(h.guid)}
+                      onClick={() => send(h.guid, h.looks_incomplete)}
                       title={`Send to SABnzbd, category ${status.category}`}
                     >
                       {sending === h.guid ? <Spinner className="h-3.5 w-3.5" /> : <Send className="h-3.5 w-3.5" />}
-                      {sentGuid === h.guid ? "Sent" : "Send"}
+                      {sentGuid === h.guid ? "Sent" : confirming === h.guid ? "Send anyway?" : "Send"}
                     </button>
                   )}
                 </li>

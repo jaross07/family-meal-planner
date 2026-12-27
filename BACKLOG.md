@@ -131,7 +131,9 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   missing books take about two weeks. Check Settings → Jobs for its result, and the indexers'
   API usage in Prowlarr; lower the limit if an indexer runs out of daily calls (a book with no results costs a second search, by series name). Also check a few
   "On Usenet" matches are the right book (the match needs every title word plus the author's
-  surname or the series name). (2026-12-21)
+  surname or the series name). Since 2026-12-27 a release far too small for the book's length is
+  marked "Looks incomplete" (lengths fill in from Audible at each series' next catalog sync), and
+  books checked "none" by older matching rules are searched again first (`RULES_VERSION`). (2026-12-21)
 - **Check the first Usenet send gets filed.** Usenet is set up on the VM and a real send worked
   (2026-12-26: "Sean Oswald - Unique" downloaded in SABnzbd). Confirm the organizer files it and
   the book leaves Acquiring for owned after the next ABS sync. Acquiring lasts 24 hours; if

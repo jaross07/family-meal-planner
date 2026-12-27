@@ -175,7 +175,12 @@ async def job_digest(cfg: Settings) -> dict[str, Any]:
 async def job_usenet_sweep(cfg: Settings) -> dict[str, Any]:
     """Nightly: search Prowlarr's Usenet indexers for up to USENET_SWEEP_PER_NIGHT missing books."""
     eff = await resolve_settings(cfg)
-    return _plain(await sweep_usenet(eff.db_path, eff))
+    result = await sweep_usenet(eff.db_path, eff)
+    # Counts only: /api/health shows job results without a sign-in. Titles and errors go to the log.
+    if result.found_titles or result.stopped_early:
+        logger.info("Usenet sweep: found %s; stopped early: %s", result.found_titles, result.stopped_early)
+    return {"searched": result.searched, "found": result.found, "errors": result.errors,
+            "stopped_early": result.stopped_early is not None, "skipped": result.skipped}
 
 
 def _mam_summary(result: MamResult) -> dict[str, Any]:

@@ -726,15 +726,15 @@ async def _insert_book(
         book.title, norm_title, seq_raw, seq_num, 1 if is_omnibus else 0, omni_start, omni_end,
         book.asin, book.isbn, book.provider_ids.get("hardcover_book_id"), book.publisher, book.edition_type,
         book.source_provider, classify_release(None, date.today()), confidence, book.description,
-        1 if book.audible_plus else (0 if book.audible_plus is False else None),
+        1 if book.audible_plus else (0 if book.audible_plus is False else None), book.runtime_minutes,
     ]
     sql = """
         INSERT INTO books (
             id, series_id, author_id, co_authors_json, title, normalized_title, sequence, sequence_num,
             is_omnibus, omnibus_start, omnibus_end, asin, isbn, hardcover_book_id, publisher, edition_type,
             source_provider, release_status, ownership_status, match_confidence, description,
-            audible_plus
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'missing', ?, ?, ?)
+            audible_plus, runtime_minutes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'missing', ?, ?, ?, ?)
     """
     try:
         await conn.execute(sql, values)
@@ -770,7 +770,8 @@ async def _merge_into(
     hc_id = book.provider_ids.get("hardcover_book_id")
     if hc_id and row["hardcover_book_id"] is None:
         updates["hardcover_book_id"] = int(hc_id)
-    for column, value in (("isbn", book.isbn), ("publisher", book.publisher), ("description", book.description)):
+    for column, value in (("isbn", book.isbn), ("publisher", book.publisher), ("description", book.description),
+                          ("runtime_minutes", book.runtime_minutes)):
         if value and not row[column]:
             updates[column] = value
 
