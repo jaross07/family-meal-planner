@@ -223,6 +223,18 @@ def score_release(book: BookRef, release_title: str) -> float | None:
     return round(score, 3)
 
 
+def filed_as_audio(release: Release) -> bool:
+    """Whether a release may be an audiobook going by its category and name.
+
+    A release filed under Audio (Newznab 3000-3999), or with no category, goes on to the match. One
+    filed elsewhere, such as Books (7000), counts only when its name says it is audio ("m4b",
+    "audiobook", "unabridged"...), so a plain ebook named "Author - Title" is never offered."""
+    standard = [c for c in release.categories if c < 100000]  # 100000+ are indexer-specific ids
+    if not standard or any(3000 <= c < 4000 for c in standard):
+        return True
+    return bool(set(_tokens(release.title)) & _AUDIO)
+
+
 def match_releases(book: BookRef, releases: list[Release]) -> list[tuple[Release, float]]:
     """Matching releases, best first (score, then most grabbed, then newest)."""
     seen: set[str] = set()
@@ -231,6 +243,8 @@ def match_releases(book: BookRef, releases: list[Release]) -> list[tuple[Release
         if rel.guid in seen:
             continue
         seen.add(rel.guid)
+        if not filed_as_audio(rel):
+            continue
         score = score_release(book, rel.title)
         if score is not None:
             out.append((rel, score))

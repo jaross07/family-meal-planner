@@ -199,6 +199,13 @@ def test_release_matching_rules() -> None:
             Release("c", "Something else", "x", 1, 1, None, 1, None, None, "usenet", [])]
     assert [r.guid for r, _ in match_releases(book, rels)] == ["b", "a"]
 
+    # Books (7000) is searched too, but only a release whose name says it's audio is kept from it.
+    books = [Release("e", "Will Wight - Soulsmith", "x", 1, 1, None, 1, None, None, "usenet", [7000, 7020]),
+             Release("f", "Will Wight - Soulsmith (Unabridged)", "x", 1, 1, None, 1, None, None, "usenet", [7000]),
+             Release("g", "Will Wight - Soulsmith", "x", 1, 1, None, 1, None, None, "usenet", [7000, 3030]),
+             Release("h", "Will Wight - Soulsmith", "x", 1, 1, None, 1, None, None, "usenet", [100042])]
+    assert sorted(r.guid for r, _ in match_releases(book, books)) == ["f", "g", "h"]
+
     assert strip_api_key(f"{PROWLARR}/7/download?apikey=k&link=abc") == f"{PROWLARR}/7/download?link=abc"
 
 
@@ -233,7 +240,8 @@ async def test_check_and_send_admins_only(tmp_path: Path) -> None:
         assert [h["guid"] for h in body["hits"]] == ["g-good"]
         assert "download_url" not in body["hits"][0]
         params = upstream.searches[0]
-        assert params["indexerIds"] == ["7"]  # by id: Prowlarr 2.7 finds nothing for -2 and params["categories"] == ["3030"]
+        assert params["indexerIds"] == ["7"]  # by id: Prowlarr 2.7 finds nothing for -2
+        assert params["categories"] == ["3030", "7000"]  # Audiobook and Books
         stored = await rows(cfg.db_path, "SELECT download_url FROM availability_hits")
         assert "apikey" not in stored[0]["download_url"]
 
