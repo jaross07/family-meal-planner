@@ -905,3 +905,22 @@ async def test_two_editions_at_one_number_are_one_book(tmp_path: Path) -> None:
     await sync_catalog(settings=cfg2, transport=router(mb), provider_kwargs=NO_LIMIT, today=TODAY, fetch_covers=False)
     ones = await rows(cfg2.db_path, "SELECT * FROM books WHERE sequence_num = 1 AND is_omnibus = 0")
     assert len(ones) == 1 and json.loads(ones[0]["alt_asins_json"] or "[]") + [ones[0]["asin"]] in (["MB1", "FE"], ["FE", "MB1"])
+
+
+async def test_book_length_stored_from_audible(tmp_path: Path) -> None:
+    """Audible's runtime_length_min lands on the book (new rows, and a row that had none), so the
+    Usenet check can flag a release far too small for it (December 27, 2026)."""
+    from backend.providers.audible import parse_product
+
+    assert parse_product({"asin": "X", "title": "T", "runtime_length_min": 754}).runtime_minutes == 754
+    assert parse_product({"asin": "X", "title": "T", "runtime_length_min": 0}).runtime_minutes is None
+    assert parse_product({"asin": "X", "title": "T"}).runtime_minutes is None
+    cfg = settings(tmp_path)
+    await seed(cfg.db_path, "Matt Dinniman", "Dungeon Crawler Carl", [
+        {"title": "Dungeon Crawler Carl", "sequence": "1", "asin": "A1"}])
+    fake = dcc_catalogue()
+    for asin, minutes in (("A1", 820), ("A2", 900)):
+        fake.products[asin]["runtime_length_min"] = minutes
+    await sync_catalog(settings=cfg, transport=router(fake), provider_kwargs=NO_LIMIT, today=TODAY)
+    books = {r["asin"]: r["runtime_minutes"] for r in await rows(cfg.db_path, "SELECT asin, runtime_minutes FROM books")}
+    assert books["A1"] == 820 and books["A2"] == 900

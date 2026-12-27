@@ -219,6 +219,7 @@ export interface AvailabilityHit {
   grabs: number | null;
   score: number;
   info_url: string | null;
+  looks_incomplete?: boolean; // far too small for the book's length
 }
 
 export interface AvailabilityCheck {

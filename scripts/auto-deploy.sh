@@ -9,6 +9,8 @@
 # What it does, in order:
 #   * skips while a backup or drill might be running (03:00-04:59 Pacific, or any fmp-*backup*
 #     or fmp-*drill* unit active), so a container restart never lands in the middle of one;
+#   * skips while the series tracker's Usenet sweep runs (it keeps
+#     series-tracker/data/usenet-sweep.running fresh; one older than 30 minutes is a leftover);
 #   * refuses (and reports) when the checkout isn't on main or has local edits to tracked files;
 #   * fetches origin/main; nothing to do when it is already deployed;
 #   * fast-forwards, then `docker compose up -d --build --remove-orphans --wait`. A failed build
@@ -68,6 +70,10 @@ main() {
     fi
     if systemctl list-units --state=activating,active --no-legend 'fmp-*backup*.service' 'fmp-*drill*.service' 2>/dev/null | grep -q .; then
       log "a backup or drill is running; skipped"
+      exit 0
+    fi
+    if [ -n "$(find "$REPO_DIR/series-tracker/data/usenet-sweep.running" -mmin -30 2>/dev/null)" ]; then
+      log "the series tracker's Usenet sweep is running; skipped"
       exit 0
     fi
   fi

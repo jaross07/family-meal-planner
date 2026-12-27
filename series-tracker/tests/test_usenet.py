@@ -14,7 +14,11 @@ from backend.availability import (
     build_query,
     fallback_query,
     main_title,
+    RULES_VERSION,
+    SWEEP_MARKER,
+    looks_incomplete,
     match_releases,
+    sweep_candidates,
     score_release,
     sweep_usenet,
 )
@@ -135,6 +139,21 @@ def test_release_matching_rules() -> None:
     envy = BookRef("e", "King of Envy", "Ana Huang", "Kings of Sin", sequence=5)
     assert score_release(envy, "Ana Huang - King of Envy (Kings of Sin 5) Ungekuerzt") is None
     assert score_release(envy, "Ana Huang - King of Envy (Kings of Sin 5) Unabridged") is not None
+    assert score_release(envy, "Ana Huang - King of Envy [German]") is None
+    assert score_release(envy, "Ana Huang - King of Envy - German") is None
+    # A language name that is a name: the author's, or a narrator's in the middle of the name.
+    searcher = BookRef("t", "The Searcher", "Tana French", None)
+    assert score_release(searcher, "Tana French - The Searcher [m4b]") is not None
+    assert score_release(envy, "Ana Huang - King of Envy - read by Dawn French - m4b") is not None
+
+    # Far too small for the book's length: still listed, but last and flagged.
+    assert looks_incomplete(74_000_000, 2700) and not looks_incomplete(900_000_000, 2700)
+    assert not looks_incomplete(74_000_000, None) and not looks_incomplete(None, 2700)
+    echo = BookRef("o", "An Echo in the Bone", "Diana Gabaldon", "Outlander", sequence=7, runtime_minutes=2700)
+    pair = [Release("small", "Diana Gabaldon - Outlander 07 - An Echo in the Bone", "x", 1, 74_000_000, None, 50, None, None, "usenet", []),
+            Release("full", "Diana Gabaldon - Outlander 07 - An Echo in the Bone", "x", 1, 1_400_000_000, None, 1, None, None, "usenet", [])]
+    ranked = match_releases(echo, pair)
+    assert [r.guid for r, _ in ranked] == ["full", "small"] and ranked[0][1] - ranked[1][1] >= 0.29
     assert score_release(book, "Will Wight - Unsouled") is None  # another book
     assert score_release(book, "Will Wight - Soulsmith (epub)") is None  # ebook
     assert score_release(book, "Will Wight - Soulsmith (Abridged)") is None
@@ -362,16 +381,27 @@ async def test_sweep_order_limit_and_recheck(tmp_path: Path) -> None:
         sleeps.append(seconds)
 
     async with open_db(cfg.db_path) as conn:  # Soulsmith was checked yesterday
-        await conn.execute("INSERT INTO availability_checks (book_id, source, checked_at, status) "
-                           "VALUES (?, 'usenet', datetime('now', '-1 day'), 'none')", (ids["Soulsmith"],))
+        await conn.execute("INSERT INTO availability_checks (book_id, source, checked_at, status, rules_version) "
+                           "VALUES (?, 'usenet', datetime('now', '-1 day'), 'none', ?)", (ids["Soulsmith"], RULES_VERSION))
         await conn.commit()
     first = await sweep_usenet(cfg.db_path, cfg, transport=transport, sleep=no_sleep)
+    assert not (Path(cfg.db_path).parent / SWEEP_MARKER).exists()  # removed when the sweep ends
     assert first.searched == 1 and first.found == 1 and first.found_titles == ["Blackflame"]
     assert [s["query"] for s in upstream.searches] == [["wight blackflame"]]
 
     # Both checked within USENET_RECHECK_DAYS: nothing to do.
     cfg2 = cfg.model_copy(update={"USENET_SWEEP_PER_NIGHT": 10})
     assert (await sweep_usenet(cfg2.db_path, cfg2, transport=transport, sleep=no_sleep)).searched == 0
+
+    # A "none" from older matching rules is due again at once; a "found" is not.
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE availability_checks SET rules_version = 0")
+        await conn.commit()
+        due = await sweep_candidates(conn, "usenet", 7, 10, rules_version=RULES_VERSION)
+        assert [b.title for b in due] == ["Soulsmith"]
+        assert await sweep_candidates(conn, "usenet", 7, 10) == []  # MyAnonamouse: no rules recheck
+        await conn.execute("UPDATE availability_checks SET rules_version = ?", (RULES_VERSION,))
+        await conn.commit()
 
     # A week later both are due again; oldest first, spaced out.
     async with open_db(cfg.db_path) as conn:
