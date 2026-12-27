@@ -150,3 +150,27 @@ def test_a_penciled_in_meal_needs_its_title(client):
     with patch.object(mealie_client, "create_meal_plan_entry", AsyncMock(return_value={"id": 1})) as create:
         assert client.post("/api/plan", json={**body, "title": "Eating out"}).status_code == 200
     assert create.await_args.kwargs["title"] == "Eating out"
+
+
+@pytest.mark.parametrize(("method", "path", "body"), [CALLS[0], CALLS[2], CALLS[3]])
+def test_other_refusals_from_mealie_are_explained(client, method, path, body):
+    _set_auth_cookie(client, "u-justin")
+    with _mealie_answers(404):
+        resp = client.request(method, path, json=body)
+    assert resp.status_code == 502 and resp.json()["detail"].startswith("Mealie refused this (error 404)")
+    assert ("deleted" in resp.json()["detail"]) == (path == "/api/plan")
+    assert "set-cookie" not in resp.headers
+
+
+@pytest.mark.parametrize(("name", "category"), [
+    ("Eggplant", "Produce"), ("Eggs", "Dairy & Eggs"), ("Graham crackers", "Pantry"), ("Ham", "Meat & Seafood"),
+    ("Hamburger buns", "Bakery"), ("Peanut butter", "Pantry"), ("Unsalted butter", "Dairy & Eggs"),
+    ("Garlic powder", "Pantry"), ("Garlic cloves", "Produce"), ("Chicken broth", "Pantry"),
+    ("Chicken breasts", "Meat & Seafood"), ("Ice cream", "Frozen"), ("Frozen berries", "Frozen"),
+    ("Strawberries", "Produce"), ("Peaches", "Produce"), ("Tomatoes", "Produce"), ("Shampoo", "Other"),
+    ("Paper towels", "Other"), ("Rice", "Pantry"), ("", "Pantry"),
+])
+def test_shopping_category_guesses_use_whole_words(name, category):
+    from app.shopping import guess_category, normalize_item_name
+
+    assert guess_category(normalize_item_name(name)) == category

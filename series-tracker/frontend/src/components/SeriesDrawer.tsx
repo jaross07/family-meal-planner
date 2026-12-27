@@ -62,7 +62,7 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
         tabs={[
           { id: "books", label: `Books${data ? ` (${data.books.length})` : ""}` },
           { id: "settings", label: "Settings" },
-          { id: "audit", label: "History" },
+          ...(app.admin ? [{ id: "audit" as Tab, label: "History" }] : []), // the log is for admins only
         ]}
       />
       {loading && !data && <Loading />}

@@ -17,7 +17,8 @@ pause only when the site had refused the old one.
 
 Too many errors in 48 hours (:func:`_turn_off_after`) turn every search off until an admin has looked
 at them and turned it back on (:func:`resume`). That is kept in ``mam_state``, so a restart doesn't
-end it.
+end it. An error answer about one book stops counting once another search works
+(:func:`_excuse_book_errors`).
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ MAX_PER_RUN = 3
 RECENT_MAX_PAGES = 5
 RECENT_FIRST_DAYS = 2
 RECENT_MAX_DAYS = 7
+FAILED_AGAIN_DAYS = 7  # a book the site couldn't answer for is searched again after this long
 MANUAL_RECHECK_HOURS = 6
 MAX_HITS_KEPT = 15
 
@@ -211,6 +213,7 @@ async def _request(conn: aiosqlite.Connection, base: Settings, kind: str,
                 await _log_error(conn, kind, str(answer), answer.http_status, _severity(answer))
                 await _turn_off_after(conn, state)
             if not isinstance(answer, ProviderError):
+                await _excuse_book_errors(conn)
                 await _set_state(conn, last_ok_at=_fmt(_now()), **_NO_ERROR)
             elif _about_the_query(answer) and not state.get("query_errors"):
                 # One search the site can't answer is that book's problem. A second in a row isn't.
@@ -230,6 +233,15 @@ async def _record_error(conn: aiosqlite.Connection, error: ProviderError, cookie
     pause = _PAUSE.get(why) or _PAUSE_OTHER[min(fails, len(_PAUSE_OTHER) - 1)]
     await _set_state(conn, last_error=str(error)[:500], last_error_kind=why, fails_in_row=str(fails + 1),
                      paused_until=_fmt(_now() + pause), paused_reason=str(error)[:300], paused_cookie=_fingerprint(cookie))
+
+
+async def _excuse_book_errors(conn: aiosqlite.Connection) -> None:
+    """A search just worked, so book searches the site was up for but couldn't answer are about those
+    books: they stay on the admins' list but no longer count towards the shutoff. Refusals, "slow down"
+    answers, outages and failed looks at the new uploads keep counting. Caller holds the write lock and
+    commits."""
+    await conn.execute("UPDATE mam_errors SET severity = NULL WHERE severity = 'failed' AND http_status = 200 "
+                       "AND kind IN ('rolling', 'manual')")
 
 
 def _severity(error: ProviderError) -> str:
@@ -564,7 +576,7 @@ async def rolling_search(db_path: str | Path, base: Settings, transport: httpx.A
         runs_so_far = local.hour * 2 + local.minute // 30 + 1
         due = math.ceil(target * runs_so_far / RUNS_PER_DAY) - await _count_since(conn, midnight, "rolling")
         books = await sweep_candidates(conn, MAM, cfg.MAM_PASS_DAYS, max(0, min(due, MAX_PER_RUN)),
-                                       failed_after_days=1)
+                                       failed_after_days=FAILED_AGAIN_DAYS)
         for book in books:
             try:
                 matches = await _search_book(conn, base, book, "rolling", transport, sleep)

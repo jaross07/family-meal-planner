@@ -696,3 +696,52 @@ async def test_key_tests_and_new_keys_respect_the_site(tmp_path: Path) -> None:
     other = cfg.model_copy(update={"MAM_ID": "cookie-2"})
     assert "paused" in ((await scan_recent(cfg.db_path, other, transport)).stopped_early or "")
     assert len(upstream.requests) == sent
+
+
+async def test_books_the_site_cant_answer_for_dont_turn_it_off(tmp_path: Path) -> None:
+    cfg = mam_settings(tmp_path)
+    ids = await wanted_library(cfg)
+    upstream = Mam()
+    transport = httpx.MockTransport(upstream)
+    odd, down = httpx.Response(200, json={"error": "syntax error"}), httpx.Response(503)
+
+    async def look(title: str, answer: httpx.Response | None) -> None:
+        upstream.answer = answer
+        await later(cfg, 1)
+        async with open_db(cfg.db_path) as conn:
+            await conn.execute("DELETE FROM availability_checks")  # as if every search were a new book
+            await conn.commit()
+            try:
+                await mam.check_book(conn, cfg, ids[title], transport)
+            except ProviderError:
+                assert answer is not None
+
+    for _ in range(8):  # eight odd books, each followed by a search that works
+        await look("Soulsmith", odd)
+        await look("Blackflame", None)
+    assert "off_at" not in await mam_state(cfg)
+    assert len(await rows(cfg.db_path, "SELECT 1 FROM mam_errors")) == 8  # still listed
+
+    for _ in range(6):  # outages count, also when searches work in between
+        assert "off_at" not in await mam_state(cfg)
+        await look("Soulsmith", down)
+        if "off_at" not in await mam_state(cfg):
+            await look("Blackflame", None)
+    assert "6 searches failed" in (await mam_state(cfg))["off_reason"]
+
+
+async def test_error_answers_with_no_working_search_still_turn_it_off(tmp_path: Path) -> None:
+    cfg = mam_settings(tmp_path)
+    ids = await wanted_library(cfg)
+    upstream = Mam()
+    upstream.answer = httpx.Response(200, json={"error": "syntax error"})
+    for _ in range(6):
+        assert "off_at" not in await mam_state(cfg)
+        async with open_db(cfg.db_path) as conn:
+            await conn.execute("DELETE FROM availability_checks")
+            await conn.commit()
+            with pytest.raises(ProviderError):
+                await mam.check_book(conn, cfg, ids["Soulsmith"], httpx.MockTransport(upstream))
+        # Six within 48 hours, although the waits grow to 6 hours.
+        await later(cfg, 7)
+    assert "6 searches failed" in (await mam_state(cfg))["off_reason"]

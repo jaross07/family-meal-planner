@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from cryptography.fernet import Fernet
 
 from backend.config import Settings
@@ -222,7 +223,8 @@ async def test_abs_entry_split_in_two_keeps_both_books_apart(tmp_path: Path) -> 
     assert {tuple(dict(b).values()) for b in await rows(cfg.db_path, query)} == expected
 
 
-async def test_abs_book_moved_onto_its_missing_copy_joins_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize("status", ["missing", "pending_ingest", "ignored"])
+async def test_abs_book_moved_onto_its_missing_copy_joins_it(tmp_path: Path, status: str) -> None:
     """Dragonsblood: no number or ASIN in ABS, then filed as #17 where the missing copy (listed under
     the co-author) already was. Neither the library nor the catalog sync joined the two."""
     cfg = abs_settings(tmp_path)
@@ -235,7 +237,7 @@ async def test_abs_book_moved_onto_its_missing_copy_joins_it(tmp_path: Path) -> 
         await conn.execute(
             "INSERT INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num, asin, "
             "source_provider, ownership_status) SELECT 'up', series_id, author_id, 'Dragonsblood', 'dragonsblood', "
-            "'17', 17.0, 'B002V1LOR4', 'audible', 'missing' FROM books WHERE abs_item_id = 'li0'")
+            "'17', 17.0, 'B002V1LOR4', 'audible', ? FROM books WHERE abs_item_id = 'li0'", (status,))
         # The state the tracker was in: linked to the new series, but without a number there.
         await conn.execute(
             "INSERT INTO book_series (book_id, series_id, sequence, sequence_num, is_primary, source) SELECT b.id, "
