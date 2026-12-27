@@ -215,16 +215,14 @@ Docs: [docs/BACKUP.md](docs/BACKUP.md); second copy in Backblaze B2:
 
 ### Monitor / follow up
 
-- **Check the second copy's first nights.** After the setup below, look for a green "Second copy
+- **Check the second copy's first nights.** Set up on the VM 2026-12-26; the first
+  copy worked (1.2 GB, VM backup restored from B2 and matched). Look for a green "Second copy
   of the small backups (B2)" in the tracker's Settings two mornings in a row, and try
   `b2-copy-restore.sh vm` plus `restore.sh --drill` once from real B2. (2026-12-27)
 
 ### To do
 
-- **Turn on the second copy in Backblaze B2 on the VM.** The scripts are built and the bucket
-  `vmConfigsBackup` exists. Left for Justin: set the bucket's lifecycle to 30 days of prior versions,
-  make a key for that bucket only, and run `scripts/setup-b2-copy.sh` on the VM (docs/B2_COPY.md,
-  "One-time setup"). (2026-12-27)
+Nothing yet.
 
 ### Enhancements / ideas
 
