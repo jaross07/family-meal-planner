@@ -19,7 +19,7 @@ from backend.api import availability, library, profiles, removals, system
 from backend.auth import JWKSCache
 from backend.config import PROJECT_DIR, Settings, get_settings
 from backend.db import init_db, open_db
-from backend.jobs import last_successful_runs
+from backend.jobs import close_interrupted_runs, last_successful_runs
 from backend.scheduler import JobRunner, build_scheduler
 from backend.settings_store import effective_settings
 
@@ -40,6 +40,9 @@ def create_app(
         await init_db(cfg.db_path)
         if start_scheduler:
             async with open_db(cfg.db_path) as conn:
+                if closed := await close_interrupted_runs(conn):
+                    await conn.commit()
+                    logger.warning("marked %d interrupted job run(s) failed", closed)
                 eff = await effective_settings(conn, cfg)  # a DIGEST_CRON saved in the UI wins
                 last_runs = await last_successful_runs(conn)
             scheduler = build_scheduler(eff, app.state.runner, last_runs)
