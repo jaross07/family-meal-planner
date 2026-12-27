@@ -383,15 +383,26 @@ async def _search_book(conn: aiosqlite.Connection, base: Settings, book: BookRef
     except ProviderError as exc:
         if _about_the_query(exc):  # stored, so the slow search moves on to other books
             async with get_write_lock():
-                await record_check(conn, book.id, MAM, query, 0, [], str(exc))
+                if await _book_exists(conn, book.id):
+                    await record_check(conn, book.id, MAM, query, 0, [], str(exc))
                 await conn.commit()
         raise
     hits = match_torrents(book, page.torrents, _languages(base))
     async with get_write_lock():
+        if not await _book_exists(conn, book.id):
+            return 0
         kept = await _uploads_to_keep(conn, book.id, {f"mam:{i}" for i in page.ids})
         await record_check(conn, book.id, MAM, query, page.returned, hits + kept, None)
         await conn.commit()
     return len(hits)
+
+
+async def _book_exists(conn: aiosqlite.Connection, book_id: str) -> bool:
+    """A library or catalog sync can remove a book while its search is out. Caller holds the write lock."""
+    cursor = await conn.execute("SELECT 1 FROM books WHERE id = ?", (book_id,))
+    row = await cursor.fetchone()
+    await cursor.close()
+    return row is not None
 
 
 async def _uploads_to_keep(conn: aiosqlite.Connection, book_id: str, returned: set[str]) -> list[tuple[Release, float]]:
@@ -502,6 +513,7 @@ async def _read_uploads(conn: aiosqlite.Connection, base: Settings, start_date: 
                         sleep: SleepFn) -> tuple[list[MamTorrent], bool]:
     """Uploads in a range of days, newest first, and whether that was all of them."""
     torrents: list[MamTorrent] = []
+    seen: set[str] = set()
     offset = 0
     for _ in range(pages):
         def call(provider: MamProvider, offset: int = offset) -> Awaitable[MamPage]:
@@ -513,6 +525,10 @@ async def _read_uploads(conn: aiosqlite.Connection, base: Settings, start_date: 
             result.stopped_early = str(exc)[:300]
             return torrents, False
         result.searched += 1
+        if page.ids and seen.issuperset(page.ids):
+            result.stopped_early = "the site sent the same page again"
+            return torrents, False
+        seen.update(page.ids)
         torrents += page.torrents
         offset += page.returned
         more = offset < page.total if page.total is not None else page.returned >= PAGE_SIZE
@@ -570,7 +586,8 @@ async def scan_recent(db_path: str | Path, base: Settings, transport: httpx.Asyn
         titles = {b.id: b.title for b in books}
         async with get_write_lock():
             for book_id, hits in matched.items():
-                await _add_hits(conn, book_id, hits)
+                if await _book_exists(conn, book_id):
+                    await _add_hits(conn, book_id, hits)
             if result.stopped_early is None:  # otherwise tomorrow's look starts from the same day again
                 left = [(a, b) for a, b in left if not b or b > a]
                 await _set_state(conn, last_recent_scan=_fmt(started),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -46,12 +47,15 @@ class Mam(ABSLogin):
         self.cookies: list[str] = []
         self.answer: httpx.Response | None = None
         self.new_cookie: str | None = None
+        self.stuck = False  # always sends the first page
 
     def __call__(self, request: httpx.Request) -> Any:
         if request.url.host != "www.myanonamouse.net":
             return super().__call__(request)
         assert str(request.url) == SEARCH_URL and request.method == "POST"  # the only allowed endpoint
-        tor = json.loads(request.content)["tor"]
+        body = json.loads(request.content)
+        tor = body["tor"]
+        assert "dlLink" not in body and 5 <= body["perpage"] <= 1000
         assert tor["main_cat"] == ["13"]  # audiobooks only
         self.requests.append(tor)
         self.cookies.append(request.headers["cookie"])
@@ -62,8 +66,8 @@ class Mam(ABSLogin):
         if not found:
             return httpx.Response(200, json={"error": "Nothing returned, out of 0"}, headers=headers)
         found = [t for t in found if tor["startDate"] <= t["added"][:10] and (not tor["endDate"] or t["added"][:10] < tor["endDate"])]
-        start, size = int(tor["startNumber"]), int(tor["perpage"])
-        return httpx.Response(200, json={"data": found[start:start + size], "found": len(found)}, headers=headers)
+        start, size = 0 if self.stuck else int(tor["startNumber"]), body["perpage"]
+        return httpx.Response(200, json={"data": found[start:start + size], "total": start + size, "total_found": len(found)}, headers=headers)
 
 
 @pytest.fixture(autouse=True)
@@ -500,3 +504,55 @@ async def test_health_bar_shows_it_to_admins_while_it_is_on(tmp_path: Path) -> N
             await sign_in(client, who, f"pw-{who.lower()}")
             body = (await client.get("/api/providers/health")).text
             assert ("12345" in body) == ("myanonamouse" in body) == shown
+
+
+def test_the_sites_own_example() -> None:
+    t = parse_torrent({
+        "id": "273200", "language": "1", "main_cat": "13", "category": "108", "size": "6324306932",
+        "name": "Love at Stake series", "tags": "Love at Stake series unabridged 64\u2013128 Kbps Fiction mp3 m4a",
+        "author_info": '{"8234": "Kerrelyn Sparks"}', "narrator_info": '{"1": "Abby Craden", "1220": "Deanna Hurst"}',
+        "series_info": '{"67": ["Love at Stake", "01-16, 13.5"]}', "filetype": "m4a mp3", "bookmarked": None})
+    assert t is not None and t.id == "273200" and t.size_bytes == 6324306932 and t.authors == ["Kerrelyn Sparks"]
+    assert t.series == [("Love at Stake", "01-16, 13.5")] and t.filetype == "m4a mp3"
+    assert _covers("01-16, 13.5", 5.0) and _covers("01-16, 13.5", 13.5) and not _covers("01-16, 13.5", 17.0)
+
+
+async def test_a_repeated_page_stops_the_look(tmp_path: Path) -> None:
+    cfg = mam_settings(tmp_path)
+    await wanted_library(cfg)
+    upstream = Mam()
+    upstream.stuck = True
+    upstream.results[""] = [torrent(i, "Other", "Someone Else", None) for i in range(1, 301)]
+    result = await scan_recent(cfg.db_path, cfg, httpx.MockTransport(upstream))
+    assert result.searched == 2 and "same page" in (result.stopped_early or "")
+
+
+async def test_a_book_removed_meanwhile_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = mam_settings(tmp_path)
+    ids = await wanted_library(cfg)
+    upstream = Mam()
+    upstream.results["Soulsmith Wight"] = [torrent(77, "Soulsmith")]
+    upstream.results[""] = [torrent(91, "Blackflame", series=("Cradle", "3")), torrent(90, "Soulsmith")]
+
+    async def remove(title: str) -> None:
+        async with open_db(cfg.db_path) as conn:
+            await conn.execute("DELETE FROM books WHERE id = ?", (ids[title],))
+            await conn.commit()
+
+    match = mam.match_uploads
+
+    def slow_match(*args: Any) -> Any:  # runs in a thread, after the wanted books were read
+        asyncio.run(remove("Blackflame"))
+        return match(*args)
+
+    monkeypatch.setattr(mam, "match_uploads", slow_match)
+    await scan_recent(cfg.db_path, cfg, httpx.MockTransport(upstream))
+    assert [h["guid"] for h in await rows(cfg.db_path, "SELECT * FROM availability_hits")] == ["mam:90"]
+
+    async def answer(request: httpx.Request) -> Any:
+        await remove("Soulsmith")
+        return upstream(request)
+
+    async with open_db(cfg.db_path) as conn:
+        await mam.check_book(conn, cfg, ids["Soulsmith"], httpx.MockTransport(answer))
+    assert not await rows(cfg.db_path, "SELECT * FROM availability_checks")
