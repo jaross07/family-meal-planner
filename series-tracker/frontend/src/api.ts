@@ -213,6 +213,15 @@ export interface MamStatus {
   paused: string | null;
 }
 
+/** GET /api/mam/errors, newest first. */
+export interface MamError {
+  id: number;
+  occurred_at: string;
+  kind: string;
+  http_status: number | null;
+  message: string;
+}
+
 export interface AvailabilityHit {
   source: string;
   guid: string;
