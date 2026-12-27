@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from backend import dispatcher
 from backend.availability import sweep_usenet
+from backend.busy import running_marker
 from backend.catalog_sync import sync_catalog
 from backend.config import Settings
 from backend.db import get_write_lock, init_db, open_db
@@ -105,8 +106,17 @@ async def job_health(cfg: Settings) -> dict[str, Any]:
     return {r.provider_name: r.status for r in results}
 
 
+CATALOG_SYNC_MARKER = "catalog-sync"
+
+
 async def job_catalog_sync(cfg: Settings) -> dict[str, Any]:
     eff = await resolve_settings(cfg)
+    # ~20 minutes: auto-deploy waits rather than restart the container mid-sync (2026-12-27).
+    async with running_marker(eff.db_path, CATALOG_SYNC_MARKER):
+        return await _catalog_sync(eff)
+
+
+async def _catalog_sync(eff: Settings) -> dict[str, Any]:
     result = await sync_catalog(db_path=eff.db_path, settings=eff, today=local_today(eff))
     standalones = await refresh_standalones(db_path=eff.db_path, settings=eff, today=local_today(eff))
     discovery = await discover_new_series(db_path=eff.db_path, settings=eff, today=local_today(eff))
