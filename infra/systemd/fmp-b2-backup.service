@@ -1,0 +1,14 @@
+[Unit]
+Description=Second copy of the VM and seedbox settings backups to Backblaze B2
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+EnvironmentFile=-/etc/default/fmp-b2-copy
+ExecStart=/home/ubuntu/family-meal-planner/scripts/b2-copy.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h

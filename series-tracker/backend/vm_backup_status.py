@@ -9,7 +9,8 @@ Judging follows the writer's rules: red when a run failed, the backup is more th
 otherwise. A missing file means that job has not run yet; for the optional seedbox files
 (docs/SEEDBOX_BACKUP.md) and the auto-deploy's deploy.json (docs/DEPLOY.md) it means that isn't
 set up, and they are left out. The same goes for the audiobook backup's audiobooks.json and
-audiobooks-verify.json (docs/AUDIOBOOK_BACKUP.md).
+audiobooks-verify.json (docs/AUDIOBOOK_BACKUP.md) and the second copy's b2-copy.json
+(docs/B2_COPY.md).
 """
 
 from __future__ import annotations
@@ -30,11 +31,13 @@ MAX_AGE = {
     # first Sunday of each month. Optional like the seedbox files.
     "audiobooks": timedelta(hours=36),
     "audiobooks-verify": timedelta(days=40),
+    # The second copy of the VM and seedbox backups in Backblaze B2 (docs/B2_COPY.md). Optional too.
+    "b2-copy": timedelta(hours=36),
     # scripts/auto-deploy.sh writes deploy.json only when it deploys or fails, so age means
     # nothing; a failure (red) is what matters. Optional: missing until auto-deploy is set up.
     "deploy": timedelta(days=36500),
 }
-OPTIONAL = ("seedbox", "seedbox-drill", "audiobooks", "audiobooks-verify", "deploy")
+OPTIONAL = ("seedbox", "seedbox-drill", "audiobooks", "audiobooks-verify", "b2-copy", "deploy")
 MAX_FILE_BYTES = 64 * 1024
 LEVELS = ("unknown", "green", "amber", "red")
 
@@ -92,7 +95,7 @@ def judge(kind: str, data: dict[str, Any] | None, now: datetime, error: str | No
     if isinstance(data.get("local"), dict):
         local = data["local"]
         out["local_bytes"] = local.get("bytes") if isinstance(local.get("bytes"), int) else None
-    if isinstance(data.get("offsite"), dict):  # backup.json, seedbox.json and audiobooks.json
+    if isinstance(data.get("offsite"), dict):  # backup, seedbox, audiobooks and b2-copy
         offsite = data["offsite"]
         out["offsite"] = {k: offsite.get(k) for k in ("status", "total_bytes", "warn_bytes", "max_bytes")
                           if isinstance(offsite.get(k), (int, str))}

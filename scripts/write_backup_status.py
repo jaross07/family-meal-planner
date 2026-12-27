@@ -6,8 +6,8 @@ backup scripts; not meant to be run by hand. Usage:
 
     write_backup_status.py STATUS_DIR KIND STATUS MESSAGE
 
-KIND is "backup", "drill", "seedbox", "seedbox-drill", "audiobooks", "audiobooks-verify"
-or "deploy" (scripts/auto-deploy.sh, whose FMP_STAMP is the short commit); STATUS is "ok", "warning" or "failed".
+KIND is "backup", "drill", "seedbox", "seedbox-drill", "audiobooks", "audiobooks-verify",
+"b2-copy" (scripts/b2-copy.sh) or "deploy" (scripts/auto-deploy.sh, whose FMP_STAMP is the short commit); STATUS is "ok", "warning" or "failed".
 Optional details come from environment variables (all may be unset):
 
     FMP_STARTED_AT        ISO-8601 UTC start time
@@ -33,7 +33,7 @@ import tempfile
 from datetime import datetime, timezone
 
 
-KINDS = ("backup", "drill", "seedbox", "seedbox-drill", "audiobooks", "audiobooks-verify", "deploy")
+KINDS = ("backup", "drill", "seedbox", "seedbox-drill", "audiobooks", "audiobooks-verify", "b2-copy", "deploy")
 
 
 def _int(name):
@@ -79,7 +79,7 @@ def main():
             "path": os.environ.get("FMP_LOCAL_PATH") or None,
             "bytes": _int("FMP_LOCAL_BYTES"),
         }
-    if kind in ("backup", "seedbox", "audiobooks"):
+    if kind in ("backup", "seedbox", "audiobooks", "b2-copy"):
         doc["offsite"] = {
             "dest": os.environ.get("FMP_OFFSITE_DEST") or None,
             "status": os.environ.get("FMP_OFFSITE_STATUS") or "disabled",

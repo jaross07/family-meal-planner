@@ -8,6 +8,9 @@ to prove it restores. Nothing in the drill touches live data.
 The Whatbox seedbox's app settings are backed up separately, also from the
 VM to R2: see [SEEDBOX_BACKUP.md](SEEDBOX_BACKUP.md).
 
+Both also get a second, independent copy in Backblaze B2: see
+[B2_COPY.md](B2_COPY.md).
+
 | What | File in each day's folder |
 | --- | --- |
 | Mealie Postgres | `mealie-db.sql.gz` |
@@ -110,6 +113,7 @@ Each run writes a small JSON file to `STATUS_DIR` (default
 - `seedbox.json` and `seedbox-drill.json` ([SEEDBOX_BACKUP.md](SEEDBOX_BACKUP.md)), and
   `audiobooks.json` and `audiobooks-verify.json` ([AUDIOBOOK_BACKUP.md](AUDIOBOOK_BACKUP.md)):
   same format with a few extra fields each
+- `b2-copy.json` ([B2_COPY.md](B2_COPY.md)): same format, `offsite` but no `local`
 
 The series tracker reads these and shows backup health. Format (schema 1):
 

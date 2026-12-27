@@ -308,7 +308,7 @@ export interface BackupStatus {
 export type VmLevel = "unknown" | "green" | "amber" | "red";
 
 export interface VmJob {
-  kind: "backup" | "drill" | "seedbox" | "seedbox-drill" | "audiobooks" | "audiobooks-verify" | "deploy";
+  kind: "backup" | "drill" | "seedbox" | "seedbox-drill" | "audiobooks" | "audiobooks-verify" | "b2-copy" | "deploy";
   present: boolean;
   level: VmLevel;
   status?: string | null;
@@ -335,6 +335,7 @@ export const VM_JOBS = [
   ["seedbox-drill", "Seedbox restore drill"],
   ["audiobooks", "Audiobook backup (B2)"],
   ["audiobooks-verify", "Monthly audiobook check"],
+  ["b2-copy", "Second copy of the small backups (B2)"],
   ["deploy", "Auto-deploy from GitHub"],
 ] as const;
 
@@ -350,6 +351,8 @@ export interface VmBackup {
   /** The audiobook backup to B2 (docs/AUDIOBOOK_BACKUP.md); null when it isn't set up. */
   audiobooks?: VmJob | null;
   "audiobooks-verify"?: VmJob | null;
+  /** The second copy of the VM and seedbox backups in B2 (docs/B2_COPY.md); null when it isn't set up. */
+  "b2-copy"?: VmJob | null;
   /** scripts/auto-deploy.sh (docs/DEPLOY.md); null until it is set up. */
   deploy?: VmJob | null;
   error?: string;
