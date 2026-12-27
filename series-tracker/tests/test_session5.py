@@ -110,6 +110,15 @@ def test_vm_backup_status_levels(tmp_path: Path) -> None:
     assert books["audiobooks-verify"]["verify"] == {"files": 20, "bytes": 9, "differences": 0}
     _write(tmp_path, "audiobooks-verify", finished_at="2026-11-01T18:00:00Z")
     assert vm_backup_status(str(tmp_path), NOW)["audiobooks-verify"]["level"] == "red"  # a missed month
+    # The second copy in B2: optional, nightly, and its size is shown.
+    assert vm_backup_status(str(tmp_path), NOW)["b2-copy"] is None
+    _write(tmp_path, "b2-copy", offsite={"dest": "b2:x/restic", "status": "ok", "total_bytes": 7, "warn_bytes": 8,
+                                         "max_bytes": None, "pruned_for_cap": []})
+    copy = vm_backup_status(str(tmp_path), NOW)["b2-copy"]
+    assert copy["level"] == "green" and copy["offsite"]["total_bytes"] == 7
+    _write(tmp_path, "b2-copy", finished_at="2026-12-01T00:00:00Z")
+    assert vm_backup_status(str(tmp_path), NOW)["b2-copy"]["level"] == "red"
+    (tmp_path / "b2-copy.json").unlink()
     (tmp_path / "audiobooks.json").unlink()
     (tmp_path / "audiobooks-verify.json").unlink()
 

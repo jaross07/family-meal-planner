@@ -210,21 +210,21 @@ Nothing yet.
 
 ## VM backups (meal planner, Mealie, series tracker data)
 
-Docs: [docs/BACKUP.md](docs/BACKUP.md).
+Docs: [docs/BACKUP.md](docs/BACKUP.md); second copy in Backblaze B2:
+[docs/B2_COPY.md](docs/B2_COPY.md).
 
 ### Monitor / follow up
 
-Nothing yet.
+- **Check the second copy's first nights.** After the setup below, look for a green "Second copy
+  of the small backups (B2)" in the tracker's Settings two mornings in a row, and try
+  `b2-copy-restore.sh vm` plus `restore.sh --drill` once from real B2. (2026-12-27)
 
 ### To do
 
-- **Second copy of the small backups in Backblaze B2.** Copy the VM backups (meal planner,
-  Mealie, series tracker) and the seedbox settings backup to B2 as well as R2, not instead of it,
-  so losing the Cloudflare account or a damaged R2 backup doesn't lose them. The meal planner data
-  matters most, since it can't be downloaded again. Only a few GB, so pennies a month. Use a
-  separate private B2 bucket with its own bucket-only key, not `nobleshrew-audiobooks`; movies and
-  TV stay out. Not urgent, put off by Justin. Starts with Justin making the bucket and key.
-  (2026-12-23)
+- **Turn on the second copy in Backblaze B2 on the VM.** The scripts are built and the bucket
+  `vmConfigsBackup` exists. Left for Justin: set the bucket's lifecycle to 30 days of prior versions,
+  make a key for that bucket only, and run `scripts/setup-b2-copy.sh` on the VM (docs/B2_COPY.md,
+  "One-time setup"). (2026-12-27)
 
 ### Enhancements / ideas
 

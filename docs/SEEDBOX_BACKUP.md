@@ -3,7 +3,8 @@
 The Whatbox seedbox keeps no backups of its own: if its disk fails, everything
 on it is gone. Every night the VM pulls the seedbox apps' settings and
 databases over ssh and stores them in R2 with [restic](https://restic.net),
-next to the VM's own backups (docs/BACKUP.md). Nothing is installed or stored
+next to the VM's own backups (docs/BACKUP.md). A second copy goes to Backblaze
+B2 ([B2_COPY.md](B2_COPY.md)). Nothing is installed or stored
 on the seedbox, and the R2 key stays on the VM.
 
 | What | How |
