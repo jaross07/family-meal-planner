@@ -183,6 +183,45 @@ async def test_abs_sync_moves_books_and_series_to_a_corrected_author(tmp_path: P
     assert [s["entity_id"] for s in search] == [new_id]
 
 
+async def test_abs_entry_split_in_two_keeps_both_books_apart(tmp_path: Path) -> None:
+    """One ABS entry held two books under the wrong title (Runner of Pern / The Skies of Pern)."""
+    cfg = abs_settings(tmp_path)
+    fake = FakeABS()
+    author, old = ("aut_a", "Anne McCaffrey"), ("ser_d", "Dragonriders of Pern Series", "")
+    pern = ("ser_p", "Pern Novels", "15")
+    fake.add("li0", "The Masterharper of Pern", author, [("ser_p", "Pern Novels", "14")])
+    fake.add("li2", "Runner of Pern", author, [old])
+    await sync(cfg, fake)
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute(
+            "INSERT INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num, asin, "
+            "source_provider, ownership_status) SELECT 'up', series_id, author_id, 'The Skies of Pern', "
+            "'the skies of pern', '15', 15.0, 'B000000001', 'audible', 'missing' FROM books WHERE abs_item_id = 'li0'")
+        await conn.commit()
+
+    # The entry is corrected; the other book gets a new entry, which ABS happens to list first.
+    fake.items = []
+    fake.add("li1", "Runner of Pern", author, [old])
+    fake.add("li2", "The Skies of Pern", author, [pern], asin="B000000002")
+    fake.add("li0", "The Masterharper of Pern", author, [("ser_p", "Pern Novels", "14")])
+    query = ("SELECT b.title, b.abs_item_id, b.ownership_status, b.sequence, s.title AS series FROM books b "
+             "JOIN series s ON s.id = b.series_id WHERE b.abs_item_id IS NOT 'li0'")
+    expected = {("The Skies of Pern", "li2", "owned", "15", "Pern Novels"),
+                ("Runner of Pern", "li1", "owned", None, "Dragonriders of Pern Series")}
+    await sync(cfg, fake)
+    assert {tuple(dict(b).values()) for b in await rows(cfg.db_path, query)} == expected
+    found = await rows(cfg.db_path, "SELECT book_title FROM search_fts WHERE entity_type = 'book'")
+    assert {f["book_title"] for f in found} >= {"The Skies of Pern", "Runner of Pern"}
+
+    # A leftover from before this fix: Runner's row holding the ASIN that belongs to Skies.
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE books SET asin = 'B000000002' WHERE abs_item_id = 'li1'")
+        await conn.commit()
+    await sync(cfg, fake)
+    assert not [b for b in await rows(cfg.db_path, "SELECT asin FROM books WHERE abs_item_id = 'li1'") if b["asin"]]
+    assert {tuple(dict(b).values()) for b in await rows(cfg.db_path, query)} == expected
+
+
 async def test_series_with_several_authors_is_not_moved_back_and_forth(tmp_path: Path) -> None:
     cfg = abs_settings(tmp_path)
     fake = FakeABS()

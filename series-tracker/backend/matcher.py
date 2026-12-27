@@ -1190,6 +1190,25 @@ async def fold_regional_rows(conn: aiosqlite.Connection, book: ProviderBook) -> 
     return folded
 
 
+async def fold_same_position(
+    conn: aiosqlite.Connection, book_id: str, series_id: str | None, seq_num: float | None, norm_title: str
+) -> set[str]:
+    """Fold the missing copy listed under this title at this position in the series into the owned
+    ``book_id``. Returns the ids of the rows that are gone."""
+    twins = await _fetch_all(
+        conn,
+        """
+        SELECT * FROM books WHERE series_id = ? AND round(COALESCE(manual_sequence, sequence_num, -1.0), 2) = ?
+          AND normalized_title = ? AND id <> ? AND ownership_status = 'missing' AND source_provider <> 'abs'
+        """,
+        (series_id, _seq_key(seq_num), norm_title, book_id),
+    )
+    for twin in twins:
+        owned = await _fetch_one(conn, "SELECT * FROM books WHERE id = ?", (book_id,))
+        await _fold_into(conn, twin, owned)
+    return {t["id"] for t in twins}
+
+
 async def _fold_into(conn: aiosqlite.Connection, up: aiosqlite.Row, owned: aiosqlite.Row) -> None:
     """Move an upstream duplicate's history, notifications, narrators and memberships onto the
     owned row, delete it, then copy over identifiers the owned row lacks."""

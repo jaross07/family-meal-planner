@@ -19,7 +19,7 @@ from backend.config import Settings, get_settings
 from backend.crypto import SettingsCryptoError, decrypt_secret
 from backend.db import get_write_lock, init_db, open_db
 from backend.edition_coverage import refresh_edition_coverage
-from backend.matcher import rebuild_search_index
+from backend.matcher import fold_same_position, rebuild_search_index
 from backend.normalize import normalize_text, parse_sequence
 from backend.removals import apply_vanished_items, fetch_user_progress, store_user_progress
 
@@ -798,7 +798,7 @@ async def sync_abs_library(
                     # Index existing books for fast matching & ownership realignment.
                     cursor = await conn.execute(
                         """
-                        SELECT id, series_id, author_id, normalized_title, sequence_num, manual_sequence,
+                        SELECT id, series_id, author_id, title, normalized_title, sequence_num, manual_sequence,
                                asin, isbn, abs_item_id, ownership_status, source_provider
                         FROM books
                         """
@@ -830,7 +830,20 @@ async def sync_abs_library(
                         else:
                             book_by_standalone_key[(row["author_id"], norm_t)] = row
 
-                    for it in extracted_items:
+                    # A book holding the ASIN of another library item (left over from a mix-up): the
+                    # item that carries it in ABS is the right one.
+                    item_by_asin = {it["asin"]: it["abs_item_id"] for it in extracted_items if it["asin"]}
+                    for asin, row in list(book_by_asin.items()):
+                        own = items_by_id.get(row["abs_item_id"])
+                        if (own is not None and row["source_provider"] == "abs" and own["asin"] != asin
+                                and item_by_asin.get(asin, own["abs_item_id"]) != own["abs_item_id"]):
+                            await conn.execute("UPDATE books SET asin = NULL WHERE id = ?", (row["id"],))
+                            del book_by_asin[asin]
+
+                    retitled = 0
+                    # Items the tracker already knows go first: when one entry is split in two and
+                    # relabelled, its book must have its new title before the new entry is matched.
+                    for it in sorted(extracted_items, key=lambda i: i["abs_item_id"] not in book_by_abs):
                         abs_item_id = it["abs_item_id"]
                         author_id = await resolve_or_upsert_author(
                             it["author_name"], it["abs_author_id"]
@@ -880,6 +893,26 @@ async def sync_abs_library(
                             ):
                                 await conn.execute("UPDATE books SET author_id = ? WHERE id = ?", (author_id, row_id))
                                 moved_authors[matched_row["author_id"]] = author_id
+                            # Title corrected in ABS: a book that came from ABS follows it. A missing
+                            # copy already listed under the corrected title and position is the same
+                            # book, so it is folded in first.
+                            if from_abs and matched_row["title"] != it["title"]:
+                                folded = await fold_same_position(conn, row_id, series_id, seq_num, norm_title)
+                                for asin, row in list(book_by_asin.items()):
+                                    if row["id"] in folded:
+                                        book_by_asin[asin] = matched_row
+                                try:
+                                    await conn.execute(
+                                        "UPDATE books SET title = ?, normalized_title = ? WHERE id = ?",
+                                        (it["title"], norm_title, row_id),
+                                    )
+                                    retitled += 1
+                                    for index in (book_by_series_key, book_by_standalone_key):
+                                        for key in [k for k, row in index.items() if row["id"] == row_id]:
+                                            del index[key]
+                                except sqlite3.IntegrityError:
+                                    logger.warning("book %s keeps its old title: another book holds %r at that position",
+                                                   row_id, it["title"])
                             # Main series changed in ABS: a series-less book takes its series; an ABS
                             # book moves when ABS gives it a series and no longer lists it in its old
                             # main series. A book ABS has no series for keeps the series the matcher
@@ -1066,7 +1099,7 @@ async def sync_abs_library(
                                 (new_author_id,),
                             )
                         await conn.execute("DELETE FROM authors WHERE id = ?", (old_author_id,))
-                    if moved_authors:
+                    if moved_authors or retitled:
                         await rebuild_search_index(conn)
 
                     # 3c. Books whose library item was deleted from ABS: removed on purpose (on the
