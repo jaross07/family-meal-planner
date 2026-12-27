@@ -3,7 +3,9 @@
 The tracker searches Justin's Prowlarr on Whatbox rather than each indexer, so indexer keys stay in
 one place. Only the enabled Usenet indexers are searched, named by id: the laptop test (December 23,
 2026) showed Prowlarr 2.7 answering every search with nothing for ``indexerIds=-2`` ("all Usenet"),
-while the same search by NZBgeek's own id found results. The search runs in the audiobook category (Newznab 3030) unless PROWLARR_CATEGORIES says otherwise.
+while the same search by NZBgeek's own id found results. The search runs in the audiobook category (Newznab 3030) and Books (7000), where some indexers file
+audiobooks, unless PROWLARR_CATEGORIES says otherwise; availability.match_releases keeps a result
+filed outside Audio only when its name says it is audio.
 
 Prowlarr's ``downloadUrl`` points back at Prowlarr itself and carries its API key in the query
 string. :func:`strip_api_key` removes it before anything is stored, and :meth:`fetch_nzb` puts it

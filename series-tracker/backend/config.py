@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     # Usenet availability (Phase 2): search through Prowlarr, send to SABnzbd (admins only)
     PROWLARR_URL: str = ""
     PROWLARR_API_KEY: str = ""
-    PROWLARR_CATEGORIES: str = "3030"  # Newznab Audio > Audiobook
+    PROWLARR_CATEGORIES: str = "3030,7000"  # Newznab Audio > Audiobook, and Books (only audio releases are kept)
     SABNZBD_URL: str = ""
     SABNZBD_API_KEY: str = ""
     SABNZBD_CATEGORY: str = "audiobooks"
