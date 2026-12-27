@@ -458,6 +458,8 @@ async def sync_abs_library(
                 extracted_items = [_extract_item_fields(item) for item in raw_items]
                 owned_item_ids = {item["abs_item_id"] for item in extracted_items}
                 items_by_id = {item["abs_item_id"]: item for item in extracted_items}
+                # ABS can list an item twice when the library changes between two pages.
+                extracted_items = list(items_by_id.values())
 
                 async with get_write_lock():
                     # The author and main series each item had in ABS at the last sync, to tell a
@@ -900,6 +902,7 @@ async def sync_abs_library(
                         if matched_row is not None and matched_row["abs_item_id"] == abs_item_id:
                             row_id = matched_row["id"]
                             from_abs = matched_row["source_provider"] == "abs"
+                            stale: set[str] = set()  # rows whose title or series key changed below
                             # Author corrected in ABS: books that came from ABS always follow it;
                             # a provider's book only when the item's ABS author changed since the
                             # last sync (a co-author listed first is not a correction).
@@ -914,6 +917,7 @@ async def sync_abs_library(
                             # book, so it is folded in first.
                             if from_abs and matched_row["title"] != it["title"]:
                                 folded = await fold_same_position(conn, row_id, series_id, seq_num, norm_title)
+                                stale |= {row_id, *folded}
                                 for asin, row in list(book_by_asin.items()):
                                     if row["id"] in folded:
                                         book_by_asin[asin] = matched_row
@@ -923,9 +927,6 @@ async def sync_abs_library(
                                         (it["title"], norm_title, row_id),
                                     )
                                     retitled += 1
-                                    for index in (book_by_series_key, book_by_standalone_key):
-                                        for key in [k for k, row in index.items() if row["id"] == row_id]:
-                                            del index[key]
                                 except sqlite3.IntegrityError:
                                     logger.warning("book %s keeps its old title: another book holds %r at that position",
                                                    row_id, it["title"])
@@ -941,6 +942,7 @@ async def sync_abs_library(
                             if series_id is not None and series_id != old_series and (
                                 old_series is None or (from_abs and old_series not in current_ids)
                             ):
+                                stale.add(row_id)
                                 # The old link stays as a secondary one (migration 009 trigger). If ABS
                                 # had the book there it is ABS's to drop (the 3b rebuild below does);
                                 # if the matcher put it there, it is kept as a provider link.
@@ -967,6 +969,21 @@ async def sync_abs_library(
                                 except sqlite3.IntegrityError:
                                     logger.warning("book %s not moved to series %s: that position is taken",
                                                    row_id, series_id)
+                            if stale:
+                                # Found under its new title and series from here on, so that a second
+                                # copy joins this book instead of colliding with it.
+                                for index in (book_by_series_key, book_by_standalone_key):
+                                    for key in [k for k, row in index.items() if row["id"] in stale]:
+                                        del index[key]
+                                cursor = await conn.execute(
+                                    "SELECT *, round(COALESCE(manual_sequence, sequence_num, -1.0), 2) AS seq_key "
+                                    "FROM books WHERE id = ?", (row_id,))
+                                now = await cursor.fetchone()
+                                await cursor.close()
+                                if now["series_id"]:
+                                    book_by_series_key[(now["series_id"], now["seq_key"], now["normalized_title"])] = now
+                                else:
+                                    book_by_standalone_key.setdefault((now["author_id"], now["normalized_title"]), now)
                         if matched_row is not None:
                             prev_status = matched_row["ownership_status"]
                             # Ignored too: a book taken off the server (or ignored while missing)
@@ -1065,6 +1082,7 @@ async def sync_abs_library(
                                 "id": new_book_id,
                                 "series_id": series_id,
                                 "author_id": author_id,
+                                "title": it["title"],
                                 "normalized_title": norm_title,
                                 "sequence_num": seq_num,
                                 "manual_sequence": None,

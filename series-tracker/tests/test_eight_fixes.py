@@ -675,3 +675,31 @@ async def test_a_placeholder_that_says_more_keeps_its_title(tmp_path: Path) -> N
     for _ in range(2):
         await catalog(cfg, fake)
         assert await states(cfg) == {"Gauntlet Wars: Fateless Victory": "owned", "Gauntlet Wars: Mind Raider": "missing"}
+
+
+# -- library syncs that stopped partway -----------------------------------------------------------------
+
+
+async def test_an_item_listed_twice_is_one_book(tmp_path: Path) -> None:
+    cfg = abs_settings(tmp_path)
+    lib = FakeABS()
+    lib.add("a", "Book One", ("aut1", "Ann Author"), [("ser", "Saga", "1")])
+    lib.items *= 2
+    await sync(cfg, lib)
+    assert await states(cfg) == {"Book One": "owned"}
+
+
+async def test_a_second_copy_of_a_renamed_book(tmp_path: Path) -> None:
+    author = ("aut1", "Ann Author")
+    for before, after in (("Wrong Title", "Book One"), ("Book One", "Book One")):  # renamed, or moved to a series
+        cfg = abs_settings(tmp_path / before)
+        lib = FakeABS()
+        lib.add("a", before, author, [("old" if before == after else "ser", "Old" if before == after else "Saga", "1")])
+        lib.add("z", "Other", author, [("ser", "Saga", "2")])
+        await sync(cfg, lib)
+        lib.add("a", after, author, [("ser", "Saga", "1")])
+        lib.add("b", after, author, [("ser", "Saga", "1")])
+        for _ in range(2):
+            await sync(cfg, lib)
+            assert await states(cfg) == {"Book One": "owned", "Other": "owned"}
+            assert len(await rows(cfg.db_path, "SELECT id FROM books")) == 2
