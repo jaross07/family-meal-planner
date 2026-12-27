@@ -648,3 +648,30 @@ async def test_a_stored_placeholder_in_no_series_is_cleared(tmp_path: Path) -> N
     await refresh_standalones(settings=cfg, transport=router(fake, covers=False), provider_kwargs=NO_LIMIT, today=TODAY)
     assert await states(cfg) == {}
     assert [s["title"] for s in await rows(cfg.db_path, "SELECT * FROM series")] == ["Known"]
+
+
+async def test_a_placeholder_that_says_more_keeps_its_title(tmp_path: Path) -> None:
+    """Star Force #90 "Gauntlet Wars: Mind Raider" is sold as just "Gauntlet Wars", which is also the
+    name of its other series: it must not pass for the owned "Gauntlet Wars: Fateless Victory"."""
+    cfg = settings(tmp_path)
+    author = "Aer-ki Jyr"
+    fake = FakeAudible()
+    real = product("REAL", "Gauntlet Wars", "90", series_asin="STAR", series_title="Star Force", author=author)
+    real["relationships"].append({"asin": "GAUNT", "relationship_to_product": "parent", "relationship_type": "series",
+                                  "sequence": "4", "title": "Gauntlet Wars"})
+    fake.add(real)
+    fake.add(product("GHOST", "Gauntlet Wars: Mind Raider", "90", series_asin="STAR", series_title="Star Force",
+                     author=author, publisher=PLACEHOLDER, release="2200-01-01"))
+    fake.add(product("OWNED", "Gauntlet Wars: Fateless Victory", "91", series_asin="STAR", series_title="Star Force",
+                     author=author))
+    fake.series.update(STAR=("Star Force", ["REAL", "GHOST", "OWNED"]), GAUNT=("Gauntlet Wars", ["REAL"]))
+    ids = await seed(cfg.db_path, author, "Star Force",
+                     [{"title": "Gauntlet Wars: Fateless Victory", "sequence": "91", "asin": "OWNED"}],
+                     audible_series_asin="STAR")
+    await add_book(cfg, "raider", "Gauntlet Wars: Mind Raider", "90", ids["series"], asin="GHOST",
+                   alt_asins_json='["REAL"]', release_date="2200-01-01")
+    await execute(cfg, "INSERT INTO series (id, title, normalized_title, author_id, audible_series_asin) "
+                       "VALUES ('g', 'Gauntlet Wars', 'gauntlet wars', ?, 'GAUNT')", (ids["author"],))
+    for _ in range(2):
+        await catalog(cfg, fake)
+        assert await states(cfg) == {"Gauntlet Wars: Fateless Victory": "owned", "Gauntlet Wars: Mind Raider": "missing"}
