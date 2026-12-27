@@ -33,6 +33,10 @@ def job_name(text: str, asin: str | None = None) -> str:
     return cleaned[:150 - len(tag)].rstrip(" .") + tag
 
 
+class NoAnswer(ProviderError):
+    """The NZB was uploaded (or partly) but SABnzbd gave no answer: the job may be queued."""
+
+
 class SABnzbdClient(BaseProvider):
     name = "sabnzbd"
 
@@ -89,6 +93,8 @@ class SABnzbdClient(BaseProvider):
                         "cat": self.category, "nzbname": job_name(name, asin)},
                 files={"name": (filename, nzb, "application/x-nzb")},
             )
+        except (httpx.ReadTimeout, httpx.WriteTimeout) as exc:
+            raise NoAnswer(self.name, "SABnzbd didn't answer in time") from exc
         except httpx.HTTPError as exc:
             raise ProviderError(self.name, f"couldn't reach SABnzbd: {type(exc).__name__}") from exc
         if resp.status_code >= 400:

@@ -203,9 +203,10 @@ export function UsenetModal({ book, onClose }: { book: UsenetTarget; onClose: ()
     setConfirming(null);
     setSending(guid);
     try {
-      await api.post(`/api/books/${book.id}/usenet/send`, { guid });
+      const res = await api.post<{ warning?: string | null }>(`/api/books/${book.id}/usenet/send`, { guid });
       setSentGuid(guid);
-      toast(`Sent to SABnzbd (${status?.category ?? "audiobooks"}). The book is marked Acquiring.`);
+      if (res?.warning) toast(`Sent, but ${res.warning}.`, "error");
+      else toast(`Sent to SABnzbd (${status?.category ?? "audiobooks"}). The book is marked Acquiring.`);
       book.onChange?.({ bookId: book.id, sent: true });
       app.changed();
       reload();
