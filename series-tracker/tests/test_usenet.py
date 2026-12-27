@@ -22,6 +22,7 @@ from backend.db import open_db
 from backend.health import run_health_checks
 from backend.normalize import normalize_text
 from backend.providers.prowlarr import Release, strip_api_key
+from backend.providers.sabnzbd import job_name
 from tests.test_login import ABSLogin, make_client, sign_in
 from tests.test_session3 import rows, seed
 from tests.test_session4 import M2M, make_settings
@@ -106,9 +107,10 @@ async def wanted_library(cfg: Any) -> dict[str, str]:
             ids[title] = book_id
             await conn.execute(
                 """INSERT INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num,
-                       source_provider, ownership_status, release_status, release_date)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, 'audible', 'missing', 'released', '2017-01-01')""",
-                (book_id, ids["series"], ids["author"], title, normalize_text(title), seq, float(seq)))
+                       asin, source_provider, ownership_status, release_status, release_date)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'audible', 'missing', 'released', '2017-01-01')""",
+                (book_id, ids["series"], ids["author"], title, normalize_text(title), seq, float(seq),
+                 "B01SOULSM1" if title == "Soulsmith" else None))
         await conn.commit()
     return ids
 
@@ -208,6 +210,12 @@ def test_release_matching_rules() -> None:
 
     assert strip_api_key(f"{PROWLARR}/7/download?apikey=k&link=abc") == f"{PROWLARR}/7/download?link=abc"
 
+    # The seedbox organizer reads "[ASIN]" from the download folder's name; a bad ASIN is left out.
+    assert job_name("Will Wight - Soulsmith", "b01soulsm1") == "Will Wight - Soulsmith [B01SOULSM1]"
+    assert job_name("A.G. Wilde - Crex: A Romance", None) == "A.G. Wilde - Crex A Romance"
+    assert job_name("Will Wight - Soulsmith", "C1") == "Will Wight - Soulsmith"
+    assert job_name("x" * 200, "B01SOULSM1").endswith("x [B01SOULSM1]") and len(job_name("x" * 200, "B01SOULSM1")) == 150
+
 
 # -- on-demand check and send -------------------------------------------------------------------
 
@@ -273,8 +281,8 @@ async def test_check_and_send_admins_only(tmp_path: Path) -> None:
 
     assert "apikey=prowl-key" in upstream.downloads[0]
     sent = upstream.sab_added[0]
-    assert sent.url.params["cat"] == "audiobooks" and sent.url.params["nzbname"] == "Will Wight - Soulsmith"
-    assert NZB in sent.content and b'filename="Will Wight - Soulsmith.nzb"' in sent.content
+    assert sent.url.params["cat"] == "audiobooks" and sent.url.params["nzbname"] == "Will Wight - Soulsmith [B01SOULSM1]"
+    assert NZB in sent.content and b'filename="Will Wight - Soulsmith [B01SOULSM1].nzb"' in sent.content
     book = (await rows(cfg.db_path, "SELECT ownership_status FROM books WHERE id = ?", (ids["Soulsmith"],)))[0]
     assert book["ownership_status"] == "pending_ingest"
     sends = await rows(cfg.db_path, "SELECT status, sent_by, client_job_id FROM availability_sends")
