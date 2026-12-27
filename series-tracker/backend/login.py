@@ -246,11 +246,15 @@ async def login_middleware(request: Request, call_next: Any) -> Any:
     return await call_next(request)
 
 
-async def require_admin(request: Request) -> None:
-    """Hygiene and Settings: ABS root/admin only. Scripts with the write secret, and the app with
-    sign-in turned off, are not limited."""
+def is_admin(request: Request) -> bool:
+    """ABS root/admin. Scripts with the write secret, and the app with sign-in turned off, count too."""
     user: SessionUser | None = getattr(request.state, "user", None)
-    if user is not None and not user.is_admin:
+    return user is None or user.is_admin
+
+
+async def require_admin(request: Request) -> None:
+    """Hygiene and Settings: ABS root/admin only."""
+    if not is_admin(request):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only Audiobookshelf admins can open this.")
 
 

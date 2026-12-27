@@ -22,7 +22,10 @@ from backend.calendar_ics import build_calendar
 from backend.config import Settings
 from backend.db import get_write_lock
 from backend.jobs import JOBS, backup_status
-from backend.login import require_admin
+from backend.login import is_admin, require_admin
+from backend.mam import MamUnavailable, test_cookie
+from backend.providers.base import ProviderError
+from backend.providers.mam import MamProvider
 from backend.vm_backup_status import vm_backup_status
 from backend.settings_store import (
     SETTING_KEYS,
@@ -81,6 +84,9 @@ async def health(request: Request, response: Response, conn: aiosqlite.Connectio
 async def providers_health(request: Request, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     providers = await fetch_all(conn, "SELECT * FROM provider_health ORDER BY provider_name")
     cfg = base_settings(request)
+    # MyAnonamouse is for admins, and its last status means nothing once it is turned off.
+    if not is_admin(request) or not (await current_settings(request, conn)).mam_configured:
+        providers = [p for p in providers if p["provider_name"] != MamProvider.name]
     return {"providers": providers, "backup": await backup_status(conn, cfg),
             "vm_backup": vm_backup_status(cfg.VM_BACKUP_STATUS_DIR)}
 
@@ -107,8 +113,9 @@ class SettingIn(BaseModel):
     test: bool = False
 
 
-async def _test_setting(request: Request, cfg: Settings, key: str, value: str) -> None:
-    """Prove a credential works before it is saved. Raises HTTPException(400) on failure."""
+async def _test_setting(request: Request, conn: aiosqlite.Connection, cfg: Settings, key: str, value: str) -> str:
+    """Prove a credential works before it is saved, and return the value to save. Raises
+    HTTPException(400) on failure."""
     transport = request.app.state.transport
     trial = cfg.model_copy(update={key: value})
     try:
@@ -142,14 +149,17 @@ async def _test_setting(request: Request, cfg: Settings, key: str, value: str) -
                 await provider.aclose()
             if not result.is_healthy:
                 raise ValueError(f"{name} probe: {result.status}: {result.error_message or ''}".rstrip(": "))
+        elif key == "MAM_ID":
+            value = await test_cookie(conn, base_settings(request), value, transport)
         elif key == "WEBHOOK_URL":
             if value:
                 await dispatcher.make_sender(value, transport)("test", "Series tracker", "Test notification")
     except HTTPException:
         raise
-    except (ValueError, httpx.HTTPError) as exc:
-        detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+    except (ValueError, ProviderError, MamUnavailable, httpx.HTTPError) as exc:
+        detail = type(exc).__name__ if isinstance(exc, httpx.HTTPError) else str(exc)
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{key} test failed: {detail}") from exc
+    return value
 
 
 @router.get("/api/settings", dependencies=[ADMIN_ONLY])
@@ -175,7 +185,7 @@ async def put_setting(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if body.test:
-        await _test_setting(request, await current_settings(request, conn), key, value)
+        value = await _test_setting(request, conn, await current_settings(request, conn), key, value)
     async with get_write_lock():
         await save_setting(conn, cfg, key, value, verified=body.test)
         await audit(conn, actor, "setting", key, "value")
@@ -217,7 +227,7 @@ async def delete_setting(
 
 class TriggerIn(BaseModel):
     job: Literal["abs_sync", "health", "catalog_sync", "release_check", "narrator_scan", "digest",
-                 "flush", "backup", "backup_verify", "usenet_sweep"]
+                 "flush", "backup", "backup_verify", "usenet_sweep", "mam_search", "mam_recent"]
 
 
 def _start(request: Request, job: str) -> dict[str, Any]:

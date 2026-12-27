@@ -177,6 +177,9 @@ export interface Book {
   /** Usenet: releases that matched at the last check (null = never checked). */
   usenet_matches?: number | null;
   usenet_checked_at?: string | null;
+  /** MyAnonamouse, the same way. */
+  mam_matches?: number | null;
+  mam_checked_at?: string | null;
 }
 
 /** GET /api/availability/status */
@@ -190,6 +193,20 @@ export interface UsenetStatus {
   wanted: number;
   checked: number;
   found: number;
+}
+
+/** GET /api/availability/status, `mam`: null for people who aren't admins, or when MAM_ID isn't set. */
+export interface MamStatus {
+  configured: boolean;
+  wanted: number;
+  checked: number;
+  found: number;
+  pass_days: number;
+  searches_today: number;
+  daily_limit: number;
+  last_recent_scan: string | null;
+  /** Why searches are paused, or null. */
+  paused: string | null;
 }
 
 export interface AvailabilityHit {

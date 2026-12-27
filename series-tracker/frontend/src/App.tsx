@@ -1,6 +1,6 @@
 import { BookAudio } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type UsenetStatus, type Me, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
+import { api, type MamStatus, type UsenetStatus, type Me, type AppHealth, type BackupStatus, type Profile, type ProviderHealth, type SearchHit, type Series, type Stats, type VmBackup, VM_JOBS } from "./api";
 import { DateHistoryModal } from "./components/DateHistory";
 import { UsenetModal } from "./components/Usenet";
 import { HealthBar, ProfileSwitcher, ScanButton, SearchBox, SettingsButton } from "./components/Header";
@@ -46,6 +46,7 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
   const [version, setVersion] = useState(0);
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [usenet, setUsenet] = useState<UsenetStatus | null>(null);
+  const [mam, setMam] = useState<MamStatus | null>(null);
   const [usenetBook, setUsenetBook] = useState<UsenetTarget | null>(null);
   const [settingsTab, setSettingsTab] = useState<"keys" | "system" | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
@@ -129,9 +130,15 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
   }, [loadStats, loadHealth, loadProfiles]);
 
   useEffect(() => {
-    api.get<{ usenet: UsenetStatus }>("/api/availability/status").then(
-      (r) => setUsenet(r.usenet.search_configured ? r.usenet : null),
-      () => setUsenet(null),
+    api.get<{ usenet: UsenetStatus; mam: MamStatus | null }>("/api/availability/status").then(
+      (r) => {
+        setUsenet(r.usenet.search_configured ? r.usenet : null);
+        setMam(r.mam);
+      },
+      () => {
+        setUsenet(null);
+        setMam(null);
+      },
     );
   }, [version]);
 
@@ -156,6 +163,7 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
       },
       openDateHistory: (id: string) => setHistoryId(id),
       usenet,
+      mam,
       openUsenet: (book: UsenetTarget) => setUsenetBook(book),
       changed: () => {
         setVersion((v) => v + 1);
@@ -166,7 +174,7 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
       username: me.username,
       admin,
     }),
-    [loadStats, profileId, version, me.username, admin, usenet],
+    [loadStats, profileId, version, me.username, admin, usenet, mam],
   );
 
   async function onSearchPick(hit: SearchHit) {

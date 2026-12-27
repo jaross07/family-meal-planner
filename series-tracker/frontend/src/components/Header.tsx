@@ -14,6 +14,7 @@ const PROVIDER_LABEL: Record<string, string> = {
   google_books: "Google",
   prowlarr: "Prowlarr",
   sabnzbd: "SABnzbd",
+  myanonamouse: "MyAnonamouse",
 };
 
 const DOT = {

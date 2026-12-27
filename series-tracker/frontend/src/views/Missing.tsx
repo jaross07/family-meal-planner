@@ -2,7 +2,7 @@ import { EyeOff, Hourglass, RefreshCw, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, getAll, type Book } from "../api";
 import { Cover, CopyButton, DealBadges, EditionBadge, SlipBadge } from "../components/book";
-import { UsenetBadge, type UsenetChange } from "../components/Usenet";
+import { MamBadge, UsenetBadge, type UsenetChange } from "../components/Usenet";
 import { Empty, ErrorBox, Loading, Spinner, Toggle, errorText, useLoad, useToast } from "../components/ui";
 import { useApp } from "../context";
 import { cls, fmtDate, seqLabel } from "../util";
@@ -30,13 +30,14 @@ export function MissingView() {
   const toast = useToast();
   const [dealsOnly, setDealsOnly] = useState(false);
   const [usenetOnly, setUsenetOnly] = useState(false);
+  const [mamOnly, setMamOnly] = useState(false);
   const [filter, setFilter] = useState("");
   const [shown, setShown] = useState(PAGE);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const { data, error, loading, reload, setData } = useLoad(
-    () => getAll<Book>("/api/books/missing", { deals_only: dealsOnly || undefined, usenet_only: usenetOnly || undefined }),
-    [dealsOnly, usenetOnly],
+    () => getAll<Book>("/api/books/missing", { deals_only: dealsOnly || undefined, usenet_only: usenetOnly || undefined, mam_only: mamOnly || undefined }),
+    [dealsOnly, usenetOnly, mamOnly],
   );
 
   // Plus and sale data come from Audible price checks, which are shelved for now; until any
@@ -69,8 +70,8 @@ export function MissingView() {
     setData((d) =>
       d
         ? d
-            .map((b) => (b.id === c.bookId ? { ...b, usenet_matches: c.matches ?? b.usenet_matches, usenet_checked_at: c.checkedAt ?? b.usenet_checked_at } : b))
-            .filter((b) => !usenetOnly || b.usenet_matches)
+            .map((b) => (b.id === c.bookId ? { ...b, usenet_matches: c.matches ?? b.usenet_matches, usenet_checked_at: c.checkedAt ?? b.usenet_checked_at, mam_matches: c.mamMatches ?? b.mam_matches, mam_checked_at: c.mamCheckedAt ?? b.mam_checked_at } : b))
+            .filter((b) => (!usenetOnly || b.usenet_matches) && (!mamOnly || b.mam_matches))
         : d,
     );
   };
@@ -138,6 +139,17 @@ export function MissingView() {
             }
           />
         )}
+        {app.mam && (
+          <Toggle
+            checked={mamOnly}
+            onChange={(v) => { setMamOnly(v); setSelected(new Set()); }}
+            label={
+              <span title={`Every missing book is searched about once in ${app.mam.pass_days} days, and new uploads are matched daily. ${app.mam.checked} of ${app.mam.wanted} released missing books checked so far; ${app.mam.found} found.${app.mam.paused ? ` Paused: ${app.mam.paused}` : ""}`}>
+                On MyAnonamouse only
+              </span>
+            }
+          />
+        )}
         <span className="text-sm text-stone-500">
           {data ? `${visible.length} book${visible.length === 1 ? "" : "s"}` : ""}
         </span>
@@ -174,7 +186,9 @@ export function MissingView() {
             ? "No wanted books are in Plus or on sale right now."
             : usenetOnly
               ? "No missing book has been found on Usenet yet. The nightly sweep keeps checking."
-              : "Nothing missing. Every tracked series is complete."}
+              : mamOnly
+                ? "No missing book has been found on MyAnonamouse yet. The slow search keeps checking."
+                : "Nothing missing. Every tracked series is complete."}
         </Empty>
       )}
 
@@ -217,6 +231,7 @@ export function MissingView() {
                       <DealBadges book={b} />
                       <SlipBadge book={b} onOpen={() => app.openDateHistory(b.id)} />
                       <UsenetBadge book={b} onChange={onUsenet} />
+                      <MamBadge book={b} onChange={onUsenet} />
                     </div>
                     <div className="truncate text-xs text-stone-500">
                       {fmtDate(b.release_date)}

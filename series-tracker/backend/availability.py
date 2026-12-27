@@ -11,9 +11,8 @@ spaced out: books never checked first, then the oldest checks, and none checked 
 USENET_RECHECK_DAYS. A check stores the releases that match the book in ``availability_hits``; the
 Missing list shows an "On Usenet" badge for books with at least one.
 
-The tables carry a ``source`` column so MyAnonamouse can be added as a second source later (link
-only, no send; see BACKLOG.md). Nothing here is Usenet-specific except :func:`search_usenet` and
-:func:`send_to_sabnzbd`.
+The tables carry a ``source`` column: MyAnonamouse is the second source (backend/mam.py, link only,
+no send) and shares the matching and storage here.
 """
 
 from __future__ import annotations
@@ -478,18 +477,23 @@ class SweepResult:
     found_titles: list[str] = field(default_factory=list)
 
 
-async def sweep_candidates(conn: aiosqlite.Connection, cfg: Settings, limit: int) -> list[BookRef]:
-    """Released wanted books: never checked first, then ones whose last search failed (an outage
-    shouldn't push a book back a week), then the oldest check; none checked recently."""
+async def sweep_candidates(conn: aiosqlite.Connection, source: str, recheck_days: int, limit: int,
+                           failed_after_days: int = 0) -> list[BookRef]:
+    """Released wanted books: never searched first, then ones whose last search failed (an outage
+    shouldn't push a book back a week), then the oldest check; none checked recently.
+
+    A check without a query is a match that came from elsewhere (MyAnonamouse's new uploads), so the
+    book itself still counts as never searched."""
     cursor = await conn.execute(
-        f"""SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence
+        """SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence
             FROM v_missing_books m
             LEFT JOIN availability_checks c ON c.book_id = m.id AND c.source = ?
             WHERE m.release_status = 'released'
-              AND (c.checked_at IS NULL OR c.status = 'error' OR c.checked_at < datetime('now', ?))
-            ORDER BY c.checked_at IS NOT NULL, c.status <> 'error', c.checked_at, m.release_date DESC
+              AND (c.checked_at IS NULL OR (c.query IS NULL AND c.status = 'found') OR (c.status = 'error' AND c.checked_at <= datetime('now', ?))
+                   OR c.checked_at < datetime('now', ?))
+            ORDER BY c.checked_at IS NOT NULL AND NOT (c.query IS NULL AND c.status = 'found'), c.status <> 'error', c.checked_at, m.release_date DESC
             LIMIT ?""",
-        (USENET, f"-{int(cfg.USENET_RECHECK_DAYS)} days", limit))
+        (source, f"-{int(failed_after_days)} days", f"-{int(recheck_days)} days", limit))
     rows = await cursor.fetchall()
     await cursor.close()
     return [BookRef(r["id"], r["title"], r["author_name"], r["series_title"], r["edition_type"],
@@ -506,7 +510,7 @@ async def sweep_usenet(db_path: str | Path, cfg: Settings, transport: httpx.Asyn
         result.skipped = "USENET_SWEEP_PER_NIGHT is 0"
         return result
     async with open_db(db_path) as conn:
-        books = await sweep_candidates(conn, cfg, cfg.USENET_SWEEP_PER_NIGHT)
+        books = await sweep_candidates(conn, USENET, cfg.USENET_RECHECK_DAYS, cfg.USENET_SWEEP_PER_NIGHT)
         provider = _prowlarr(cfg, transport)
         consecutive_errors = 0
         try:

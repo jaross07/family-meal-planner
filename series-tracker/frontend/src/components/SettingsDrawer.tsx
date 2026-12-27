@@ -373,6 +373,8 @@ const JOBS: { id: string; label: string; help: string }[] = [
   { id: "backup", label: "Back up now", help: "Snapshot the database" },
   { id: "backup_verify", label: "Verify backup", help: "Restore the newest snapshot to a scratch file and check it" },
   { id: "usenet_sweep", label: "Usenet sweep", help: "Search Usenet for tonight's batch of missing books (runs at 03:05)" },
+  { id: "mam_recent", label: "MyAnonamouse new uploads", help: "Match audiobooks uploaded since the last look against the missing books (runs at 06:25)" },
+  { id: "mam_search", label: "MyAnonamouse slow search", help: "Search the next few missing books, if today's share isn't done yet (runs every half hour)" },
 ];
 
 const VM_LEVEL = {
