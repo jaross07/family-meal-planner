@@ -182,14 +182,6 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   (2026-12-26: "Sean Oswald - Unique" downloaded in SABnzbd). Confirm the organizer files it and
   the book leaves Acquiring for owned after the next ABS sync. Acquiring lasts 24 hours; if
   downloads take longer, the book comes back to Missing. (2026-12-21)
-- **Check the eight small tracker fixes once they're live** (2026-12-27, `tests/test_eight_fixes.py`).
-  The first ABS sync turns any ignored book that is in the library into owned. The next catalog sync
-  clears stored Audible placeholders, moves the Outlander international edition from #8.5 to #8, and
-  reads what a box set holds from Audible's own number: Dirty Broken Savages and Forbidden Desires
-  should cover books 1-4, Mage Errant's Publisher's Pack 1-2. It also puts books back on Missing
-  that only counted as owned through a box set that is gone or doesn't hold them, so look over any
-  sudden additions to Missing. For a set it still gets wrong, press the small books icon next to
-  "Owned" in the series page and type the range.
 - **Library items that share an ASIN** (laptop test, 2026-12-27). 14 books have more than one
   Audiobookshelf item with the same ASIN, and each sync links the book to a different one. Some look
   mis-tagged: "01 The Lies of Locke Lamora" and "02 Red Seas Under Red Skies" both carry the ASIN of
