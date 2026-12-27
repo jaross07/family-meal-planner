@@ -556,3 +556,34 @@ async def test_a_book_removed_meanwhile_is_skipped(tmp_path: Path, monkeypatch: 
     async with open_db(cfg.db_path) as conn:
         await mam.check_book(conn, cfg, ids["Soulsmith"], httpx.MockTransport(answer))
     assert not await rows(cfg.db_path, "SELECT * FROM availability_checks")
+
+
+async def test_errors_are_kept_for_admins_and_the_missed_day_is_read_later(tmp_path: Path) -> None:
+    cfg = mam_settings(tmp_path, LOGIN_REQUIRED=True)
+    await wanted_library(cfg)
+    upstream = Mam()
+    transport = httpx.MockTransport(upstream)
+    upstream.answer = httpx.Response(503, text="maintenance")
+    result = await scan_recent(cfg.db_path, cfg, transport)
+    assert result.failed == 1 and result.stopped_early
+    await scan_recent(cfg.db_path, cfg, transport)  # paused: nothing is sent, and the list says so
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("DELETE FROM mam_state WHERE key LIKE 'paused%'")
+        await conn.commit()
+    upstream.answer = None
+    upstream.results[""] = [torrent(90, "Soulsmith")]
+    assert (await scan_recent(cfg.db_path, cfg, transport)).found == 1
+    first, after = upstream.requests
+    assert after["startDate"] == first["startDate"]  # the failed look didn't count as done
+    _, client = await make_client(cfg, upstream)
+    async with client:
+        assert (await client.get("/api/mam/errors")).status_code == 401
+        await sign_in(client, "kid", "pw-kid")
+        assert (await client.get("/api/mam/errors")).status_code == 403
+    _, admin = await make_client(cfg, upstream)
+    async with admin:
+        await sign_in(admin, "Justin", "pw-justin")
+        errors = (await admin.get("/api/mam/errors")).json()  # kept after a good answer
+    assert [(e["kind"], e["http_status"]) for e in errors] == [("recent", None), ("recent", 503)]
+    assert "paused" in errors[0]["message"] and "maintenance" in errors[1]["message"]
+    assert "cookie-1" not in str(errors)

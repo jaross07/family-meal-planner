@@ -1,6 +1,6 @@
 import { Download, KeyRound, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2, UserCheck } from "lucide-react";
 import { useState } from "react";
-import { api, type BackupStatus, type NotificationRow, type Profile, type SettingMeta, type VmBackup, type VmJob, VM_JOBS } from "../api";
+import { api, type BackupStatus, type MamError, type NotificationRow, type Profile, type SettingMeta, type VmBackup, type VmJob, VM_JOBS } from "../api";
 import { useApp } from "../context";
 import { cls, fmtTimestamp, relativeAge } from "../util";
 import { Drawer, Empty, ErrorBox, Field, Loading, Section, Spinner, Tabs, errorText, useAction, useLoad, useToast } from "./ui";
@@ -466,7 +466,32 @@ function VmBackupSection() {
   );
 }
 
+const MAM_KIND: Record<string, string> = { recent: "New uploads", rolling: "Slow search", manual: "Check from a book", test: "Key test" };
+
+function MamErrorSection() {
+  const errors = useLoad(() => api.get<MamError[]>("/api/mam/errors"), []);
+  return (
+    <Section title="MyAnonamouse errors" action={<button className="btn btn-ghost btn-sm" onClick={errors.reload} aria-label="Reload"><RefreshCw className="h-4 w-4" /></button>}>
+      {errors.loading && !errors.data && <Loading />}
+      {errors.error && <ErrorBox error={errors.error} retry={errors.reload} />}
+      {errors.data?.length === 0 && <Empty>No errors in the last 90 days.</Empty>}
+      <ul className="divide-y divide-stone-800/70">
+        {errors.data?.map((e) => (
+          <li key={e.id} className="py-1.5 text-xs">
+            <div className="flex gap-2 text-stone-500">
+              <span className="text-stone-300">{MAM_KIND[e.kind] ?? e.kind}</span>
+              <span className="ml-auto">{fmtTimestamp(e.occurred_at)}</span>
+            </div>
+            <div className="break-words text-red-300">{e.message}</div>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
 function SystemPanel() {
+  const app = useApp();
   const backup = useLoad(() => api.get<BackupStatus & { recent_checks: { id: number; snapshot_file: string; checked_at: string; status: string; error_message: string | null }[] }>("/api/backups/status"), []);
   const { busy, run } = useAction();
   return (
@@ -487,6 +512,7 @@ function SystemPanel() {
           ))}
         </ul>
       </Section>
+      {app.mam && <MamErrorSection />}
       <VmBackupSection />
       <Section title="Tracker database backups" action={<button className="btn btn-ghost btn-sm" onClick={backup.reload}><RefreshCw className="h-4 w-4" /></button>}>
         {backup.loading && !backup.data && <Loading />}

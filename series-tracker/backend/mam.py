@@ -74,6 +74,7 @@ _DRAMATIZED = re.compile(r"graphic ?audio|dramati[sz]ed|full[ -]?cast", re.IGNOR
 _ABRIDGED = re.compile(r"(?<!un-)(?<!un )\babridged\b", re.IGNORECASE)
 UPLOAD = "new upload"  # availability_hits.indexer of a match from the daily look
 UPLOAD_KEPT_DAYS = 60
+ERRORS_KEPT_DAYS = 90
 
 _lock = asyncio.Lock()
 _last_request = 0.0
@@ -189,6 +190,8 @@ async def _request(conn: aiosqlite.Connection, base: Settings, kind: str,
                     and (await effective_settings(conn, base)).MAM_ID == cookie
                     and await _save_cookie(conn, base, rotated)):
                 cookie = rotated
+            if isinstance(answer, ProviderError):
+                await _log_error(conn, kind, str(answer), answer.http_status)
             if not isinstance(answer, ProviderError):
                 await _set_state(conn, last_ok_at=_fmt(_now()), **_NO_ERROR)
             elif _about_the_query(answer) and not state.get("query_errors"):
@@ -207,6 +210,22 @@ async def _record_error(conn: aiosqlite.Connection, error: ProviderError, cookie
     why = "auth" if isinstance(error, MamAuthError) else "busy" if error.http_status == 429 else "other"
     await _set_state(conn, last_error=str(error)[:500], last_error_kind=why, paused_until=_fmt(_now() + _PAUSE[why]),
                      paused_reason=str(error)[:300], paused_cookie=_fingerprint(cookie))
+
+
+async def _log_error(conn: aiosqlite.Connection, kind: str, message: str, http_status: int | None = None) -> None:
+    """Keep an error for the admins' list. Caller holds the write lock and commits."""
+    logger.warning("MyAnonamouse %s search: %s", kind, message)
+    await conn.execute("INSERT INTO mam_errors (occurred_at, kind, http_status, message) VALUES (?, ?, ?, ?)",
+                       (_fmt(_now()), kind, http_status, message[:500]))
+    await conn.execute("DELETE FROM mam_errors WHERE occurred_at < ?", (_fmt(_now() - timedelta(days=ERRORS_KEPT_DAYS)),))
+
+
+async def recent_errors(conn: aiosqlite.Connection, limit: int = 20) -> list[dict[str, Any]]:
+    cursor = await conn.execute(
+        "SELECT id, occurred_at, kind, http_status, message FROM mam_errors ORDER BY id DESC LIMIT ?", (limit,))
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return [dict(r) for r in rows]
 
 
 def _about_the_query(error: ProviderError) -> bool:
@@ -234,11 +253,12 @@ async def test_cookie(conn: aiosqlite.Connection, base: Settings, mam_id: str,
                                       lambda p: p.search("", newest_first=True, page_size=5), transport, sleep)
         if isinstance(answer, ProviderError):
             saved = (await effective_settings(conn, base)).MAM_ID
-            # A refused cookie says nothing about the saved one. A site in trouble does.
-            if saved and not isinstance(answer, MamAuthError):
-                async with get_write_lock():
+            async with get_write_lock():
+                await _log_error(conn, "test", str(answer), answer.http_status)
+                # A refused cookie says nothing about the saved one. A site in trouble does.
+                if saved and not isinstance(answer, MamAuthError):
                     await _record_error(conn, answer, saved)
-                    await conn.commit()
+                await conn.commit()
             raise answer
         async with get_write_lock():
             await _set_state(conn, last_ok_at=_fmt(_now()), **_NO_ERROR)
@@ -522,6 +542,7 @@ async def _read_uploads(conn: aiosqlite.Connection, base: Settings, start_date: 
         try:
             page = await _request(conn, base, "recent", call, transport, sleep)
         except (MamUnavailable, ProviderError) as exc:
+            result.failed += isinstance(exc, ProviderError)
             result.stopped_early = str(exc)[:300]
             return torrents, False
         result.searched += 1
@@ -576,6 +597,10 @@ async def scan_recent(db_path: str | Path, base: Settings, transport: httpx.Asyn
                 left.append((start_date, _resume_before(seen, end_date)))
         result.truncated = bool(left)
         result.uploads_seen = len({t.id for t in torrents})
+        if result.stopped_early is not None and not result.failed:  # a failed request is logged already
+            async with get_write_lock():
+                await _log_error(conn, "recent", f"new uploads not fully read: {result.stopped_early}")
+                await conn.commit()
         cursor = await conn.execute(
             "SELECT id, title, author_name, series_title, edition_type, effective_sequence FROM v_missing_books "
             "WHERE release_status = 'released'")

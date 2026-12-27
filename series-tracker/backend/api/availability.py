@@ -20,7 +20,7 @@ from backend.auth import Actor, require_actor
 from backend.availability import AlreadySent, SendError, availability_for, search_usenet, send_to_sabnzbd, usenet_status
 from backend.db import get_write_lock
 from backend.login import is_admin, require_admin
-from backend.mam import MAM, MamUnavailable, check_book, mam_status
+from backend.mam import MAM, MamUnavailable, check_book, mam_status, recent_errors
 from backend.providers.base import ProviderError
 
 router = APIRouter()
@@ -42,6 +42,12 @@ async def availability_status(request: Request, conn: aiosqlite.Connection = Dep
     usenet = await usenet_status(conn, cfg)
     return {"usenet": {**usenet, "can_send": admin and usenet["send_configured"]},
             "mam": await mam_status(conn, cfg) if admin and cfg.mam_configured else None}
+
+
+@router.get("/api/mam/errors", dependencies=[Depends(require_admin)])
+async def mam_errors(conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
+    """The newest failed MyAnonamouse requests, for admins. /api/health only shows counts."""
+    return await recent_errors(conn)
 
 
 @router.get("/api/books/{book_id}/availability")

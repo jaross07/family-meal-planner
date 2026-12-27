@@ -159,9 +159,10 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   falls back to the title in the link and asks to confirm. (2026-12-20)
 
 - **Watch the MyAnonamouse search.** On since 2026-12-26 (`backend/mam.py`, docs/DEPLOY.md
-  "MyAnonamouse search"). Check that `mam_recent` in `/api/health` stops saying `truncated` after a
-  morning or two, that "Check now" finds a book known to be on the site, and that a few "On
-  MyAnonamouse" matches are the right book. The slow search takes about four weeks to cover every
+  "MyAnonamouse search"). "Check now" works. The first 06:25 look at new uploads failed on
+  2026-12-27 for an unknown reason, because the error wasn't kept. Check that the next mornings'
+  `mam_recent` in `/api/health` doesn't say `stopped_early`; if it does, the reason is in Settings →
+  Jobs & backups → MyAnonamouse errors. The slow search takes about four weeks to cover every
   missing book. (2026-12-27)
 
 ### To do
