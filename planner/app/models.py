@@ -126,6 +126,20 @@ class MealAttendance(Base):
     )
 
 
+class AttendanceChange(Base):
+    """What each attendance change replaced, so Undo can put it back."""
+
+    __tablename__ = "attendance_changes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    batch_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    meal_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    mealie_user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    old_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # None: nothing was set
+    old_batch_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class RecurringRule(Base):
     __tablename__ = "recurring_rules"
 

@@ -26,6 +26,19 @@ from backend.settings_store import effective_settings
 logger = logging.getLogger(__name__)
 
 
+def configure_logging() -> None:
+    """Show the tracker's own INFO lines (sweep results, sign-ins, removals) in the container log.
+    uvicorn sets up only its own loggers. The root logger stays at WARNING on purpose: httpx logs
+    every request's URL at INFO, and Prowlarr's and SABnzbd's URLs carry their API keys."""
+    log = logging.getLogger("backend")
+    log.setLevel(logging.INFO)
+    if not log.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        log.addHandler(handler)
+        log.propagate = False
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -37,6 +50,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if start_scheduler:  # the real server; tests keep pytest's own log capture
+            configure_logging()
         await init_db(cfg.db_path)
         if start_scheduler:
             async with open_db(cfg.db_path) as conn:

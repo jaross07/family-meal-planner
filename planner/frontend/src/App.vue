@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { apiFetch } from './api'
-import { parseIso, toIso } from './utils'
+import { apiFetch, SIGNED_OUT_EVENT } from './api'
+import { parseIso, toIso, visibleRange } from './utils'
 import CalendarView from './components/CalendarView.vue'
 import DayMealsModal from './components/DayMealsModal.vue'
 import DayPanel from './components/DayPanel.vue'
@@ -128,9 +128,7 @@ async function handleLogout() {
 }
 
 async function loadVisibleRangeData() {
-  const anchor = parseIso(anchorDate.value)
-  const start = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - 14)
-  const end = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + 45)
+  const { start, end } = visibleRange(parseIso(anchorDate.value))
   const fromStr = toIso(start)
   const toStr = toIso(end)
 
@@ -254,7 +252,7 @@ async function handleRangeSet(payload) {
   try {
     const ranges = []
     if (Array.isArray(payload.dates) && payload.dates.length > 0) {
-      // Group consecutive dates into minimal ranges so Undo reverts the whole batch cleanly
+      // Group consecutive dates into minimal ranges
       const sorted = [...payload.dates].sort()
       let rStart = sorted[0]
       let rPrev = sorted[0]
@@ -274,6 +272,8 @@ async function handleRangeSet(payload) {
       ranges.push([payload.start_date, payload.end_date])
     }
 
+    // One group for every request below, so Undo reverts the whole change
+    const undoGroup = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')
     for (const uid of payload.user_ids) {
       for (const [sDate, eDate] of ranges) {
         await apiFetch('/api/attendance', {
@@ -284,6 +284,7 @@ async function handleRangeSet(payload) {
             meal_types: payload.meal_types,
             mealie_user_id: uid,
             status: payload.status,
+            undo_group: undoGroup,
           }),
         })
       }
@@ -305,6 +306,8 @@ async function handleUndo() {
     notify(`Reverted ${res.reverted} attendance entry(s)`)
     await loadVisibleRangeData()
     await loadDayDetails()
+  } else {
+    notify('Nothing to undo')
   }
 }
 
@@ -448,22 +451,32 @@ async function handleRemovePlanned(entry) {
 }
 
 async function handleReplacePlanned(oldEntry, newItem) {
-  planningRecipeId.value = newItem.mealie_recipe_id
+  planningRecipeId.value = newItem.mealie_recipe_id || '__custom__'
+  let added = false
   try {
-    await apiFetch(`/api/plan/${oldEntry.id}`, { method: 'DELETE' })
+    // Add the new meal first: if that fails, the old one is still there
     await apiFetch('/api/plan', {
       method: 'POST',
       body: JSON.stringify({
         date: selectedDate.value,
         meal_type: mealType.value,
-        mealie_recipe_id: newItem.mealie_recipe_id,
+        mealie_recipe_id: newItem.mealie_recipe_id || null,
+        title: newItem.name,
       }),
     })
+    added = true
+    await apiFetch(`/api/plan/${oldEntry.id}`, { method: 'DELETE' })
     notify(`Replaced "${oldEntry.name}" with "${newItem.name}"`)
-    await loadVisibleRangeData()
+  } catch (err) {
+    notify(
+      added
+        ? `Added "${newItem.name}", but "${oldEntry.name}" couldn't be removed: ${err.message}`
+        : `"${oldEntry.name}" was kept: ${err.message}`
+    )
   } finally {
     planningRecipeId.value = null
   }
+  if (added && authenticated.value) await loadVisibleRangeData()
 }
 
 async function handleRecipeImported(recipe) {
@@ -579,7 +592,13 @@ watch([selectedDate, mealType], () => {
   if (authenticated.value) loadDayDetails()
 })
 
+function handleSignedOut() {
+  if (authenticated.value) loginError.value = 'Your sign-in expired. Please sign in again.'
+  authenticated.value = false
+}
+
 onMounted(async () => {
+  window.addEventListener(SIGNED_OUT_EVENT, handleSignedOut)
   try {
     await loadInitialData()
   } catch (_) {
@@ -834,6 +853,7 @@ onMounted(async () => {
       :week-start-day="weekStartDay"
       :meal-type="mealType"
       @close="showWeekModal = false"
+      @changed="loadVisibleRangeData"
       @planned="async (n) => { notify(`Added ${n} meal(s) to Mealie's weekly plan!`); await loadVisibleRangeData() }"
     />
 

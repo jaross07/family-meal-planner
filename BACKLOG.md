@@ -18,6 +18,49 @@ Write each item so it makes sense on its own: what, why, and where the
 details are (doc, PR or file). Add a date when the item came up. Leave a list
 empty with "Nothing yet." rather than removing the heading.
 
+## Meal planner
+
+Items dated 2026-12-27 come from the full code review of that day (main at 9a3f409).
+
+### Monitor / follow up
+
+- **Check the review fixes once they're live** (2026-12-27, `planner/tests/test_review_fixes.py`).
+  After about two days signed in the planner should show its sign-in page with "Your sign-in expired"
+  instead of failing. Undo starts fresh: it can't revert attendance changes made before the deploy.
+  If signing in every two days is a nuisance, set `TOKEN_TIME` (hours, default 48) on the Mealie
+  service in docker-compose.yml; 336 matches the planner's own 14 days.
+
+### To do
+
+- **Keep a day's special marks.** Turning a meal on or off in the day dialog clears its "Eating
+  leftovers" and "Henley's choice" marks, because `handleModalToggleMealPlanned` in App.vue doesn't
+  send them. (2026-12-27)
+- **Warn before importing a meal twice.** Importing the same planned meal into the shopping list again
+  doubles its quantities. (2026-12-27)
+- **Make recipe import all or nothing.** If it fails partway, an empty recipe stays in Mealie; if only
+  the refresh afterwards fails, the page says the import failed and a retry makes a duplicate
+  (`ingest.py`, `ingest_recipe_commit`). (2026-12-27)
+- **Protect saved ratings on the Ratings page.** Scores can load as blank when meals arrive before
+  ratings, and saving then overwrites the real score and note. Rating a penciled-in meal fails.
+  (2026-12-27)
+- **Ignore late answers when switching days.** Clicking quickly between days can show one day's
+  recommendations under another (`loadDayDetails`). (2026-12-27)
+- **Show errors.** Most buttons do nothing visible when their request fails, and some validation errors
+  read "[object Object]". (2026-12-27)
+- **Small page fixes** (2026-12-27): the shopping badge stays at 0 until the list is opened
+  (`loadShoppingCount` is never called); the main calendar never shows the day-notes icon; new rules
+  default to tomorrow after 4 PM Pacific (5 PM in summer); swiping on the calendar doesn't scroll on
+  phones; the month arrows can skip a month from the 29th to the 31st.
+- **Sync leftovers.** Prep time changed in Mealie never carries over, and people removed from Mealie
+  stay active. (2026-12-27)
+
+### Enhancements / ideas
+
+- **Pin the loose Python packages** (`google-genai`, `beautifulsoup4`, `trafilatura`, `holidays`), so a
+  rebuild can't change behavior. (2026-12-27)
+- **Limit which addresses recipe import fetches.** A signed-in person can make the server fetch
+  addresses inside the VM's own network. (2026-12-27)
+
 ## Seedbox backup (Whatbox settings to R2)
 
 Docs: [docs/SEEDBOX_BACKUP.md](docs/SEEDBOX_BACKUP.md). Built in PRs 8 and 9,
@@ -67,7 +110,8 @@ Nothing yet.
 
 ### Enhancements / ideas
 
-Nothing yet.
+- **Stop, don't continue, after a big loss.** When more than 50 files vanish, each night hides another 50
+  and alerts. Old versions last 30 days, so the alert must be acted on in time. (2026-12-27, code review)
 
 ## Whatbox seedbox (MediaServer repo)
 
@@ -167,10 +211,29 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 
 ### To do
 
-Nothing yet.
+- **Ignore an empty library answer.** If Audiobookshelf wrongly answers with no items, the sync clears
+  its item list and reports success. Books stay owned and the next good sync refills the list, but
+  removals and hygiene are blank until then. Treat an empty answer as a failure when the library had
+  items (`sync_abs.py`). (2026-12-27, code review)
+- **Undo a crashed library sync.** A crash near the end still saves its half-finished changes; roll back
+  before recording the failure. The next clean sync repairs it. (2026-12-27, code review)
+- **Keep discovery going past one bad author.** One followed author with bad data stops the new-series
+  check for the authors after them (`discover_new_series`). (2026-12-27, code review)
+- **Fix the delete dialog's wording.** It says audiobooks aren't backed up; deleted ones can be brought
+  back from B2 for 30 days. (2026-12-27, code review)
+- **Reload an open series page after a Usenet check or send**, so its badge updates. (2026-12-27, code
+  review)
+- **Pass `LOGIN_SESSION_DAYS` to the container.** It is documented but missing from docker-compose.yml,
+  so setting it does nothing. (2026-12-27, code review)
 
 ### Enhancements / ideas
 
+- **Drop old alerts when a webhook is added.** Turning on webhook alerts would send everything queued
+  so far, 100 at a time, however old. (2026-12-27, code review)
+- **Small hardening** (2026-12-27, code review): `/api/health` shows raw error text without a tracker
+  sign-in (Cloudflare Access still covers it); repeated wrong passwords lock that username out for 15
+  minutes for everyone; the manual Usenet check has no cooldown; a release-day alert is missed if the
+  tracker is down that morning.
 - **Audible deal search.** Dropped from Phase 2 (Justin, 2026-12-21). Would show wanted books
   on sale or in Plus. The price capture exists but is shelved (`catalog_sync.capture_deals`,
   `--deals`; the Deals toggle hides while there's no data). (2026-12-20)
@@ -181,7 +244,10 @@ Docs: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ### Monitor / follow up
 
-Nothing yet.
+- **Install the new reboot time on the VM.** Automatic update reboots were set for 4 or 5 AM Pacific, in
+  the middle of the backups; the repo now says 1 AM (2 AM in summer), but auto-deploy doesn't copy that
+  file. On the VM: `sudo cp ~/family-meal-planner/infra/51auto-upgrades-local /etc/apt/apt.conf.d/`,
+  then check with `apt-config dump | grep Reboot-Time` (should say 09:00). (2026-12-27)
 
 ### To do
 
@@ -189,7 +255,8 @@ Nothing yet.
 
 ### Enhancements / ideas
 
-Nothing yet.
+- **Update the ready-made images.** Auto-deploy never pulls newer `cloudflared`, `nginx` and `postgres`
+  images, so the internet-facing tunnel stays at the version first downloaded. (2026-12-27, code review)
 
 ## VM backups (meal planner, Mealie, series tracker data)
 
@@ -205,7 +272,11 @@ Docs: [docs/BACKUP.md](docs/BACKUP.md); second copy in Backblaze B2:
 
 ### To do
 
-Nothing yet.
+- **Finish restore downloads before using them.** An interrupted download in `restore.sh` leaves a
+  partial folder that the next restore treats as complete; `b2-copy-restore.sh` already downloads to a
+  temporary name first. (2026-12-27, code review)
+- **Clean up after failed backups.** Failed runs leave `.partial` folders behind. (2026-12-27, code
+  review)
 
 ### Enhancements / ideas
 
