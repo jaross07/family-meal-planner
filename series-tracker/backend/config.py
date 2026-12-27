@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     USENET_SWEEP_PER_NIGHT: int = Field(default=100, ge=0, le=1000)
     USENET_RECHECK_DAYS: int = Field(default=7, ge=1, le=365)
 
+    # MyAnonamouse search (backend/mam.py), link only. MAM_ID is a session made for the tracker alone,
+    # tied to the VM's IP; saving it in Settings > Keys is enough. Empty turns the feature off.
+    MAM_ID: str = ""
+    MAM_PASS_DAYS: int = Field(default=28, ge=7, le=365)  # days to search every missing book once
+    MAM_SEARCHES_PER_DAY: int = Field(default=100, ge=1, le=200)  # hard limit, all requests together
+
     # Notifications & digest schedule
     WEBHOOK_URL: str = ""
     NOTIFY_MODE: Literal["instant", "digest", "hybrid"] = "hybrid"
@@ -93,6 +99,11 @@ class Settings(BaseSettings):
         if value is None:
             return ""
         return str(value).strip().rstrip("/")
+
+    @field_validator("MAM_ID", mode="before")
+    @classmethod
+    def _bare_cookie(cls, value: object) -> str:
+        return str(value or "").strip().removeprefix("mam_id=").rstrip(";")
 
     @field_validator("NOTIFY_MODE", mode="before")
     @classmethod
@@ -144,6 +155,10 @@ class Settings(BaseSettings):
     @property
     def usenet_send_configured(self) -> bool:
         return bool(self.SABNZBD_URL and self.SABNZBD_API_KEY and self.SABNZBD_CATEGORY)
+
+    @property
+    def mam_configured(self) -> bool:
+        return bool(self.MAM_ID)
 
     @property
     def has_abs_credentials(self) -> bool:

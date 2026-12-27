@@ -34,6 +34,7 @@ SETTING_KEYS: dict[str, SettingKey] = {
         SettingKey("ABS_COMMUNITY_AUTH", True, "Token for the hosted ABS community providers"),
         SettingKey("PROWLARR_API_KEY", True, "Prowlarr API key (Usenet search)"),
         SettingKey("SABNZBD_API_KEY", True, "SABnzbd API key (send to SABnzbd)"),
+        SettingKey("MAM_ID", True, "MyAnonamouse session cookie, made for the tracker alone and tied to the VM's IP"),
         SettingKey("WEBHOOK_URL", True, "ntfy / Discord / Pushover webhook URL"),
         SettingKey("NOTIFY_MODE", False, "instant | digest | hybrid"),
         SettingKey("QUIET_HOURS", False, "HH:MM-HH:MM local time, empty disables"),
@@ -103,6 +104,10 @@ def validate_setting(key: str, value: str) -> str:
             raise ValueError("WEBHOOK_URL must be an https:// URL")
     elif not value:
         raise ValueError(f"{key} must not be empty")
+    elif key == "MAM_ID":
+        value = value.removeprefix("mam_id=").strip().rstrip(";")
+        if not value or not re.fullmatch(r"[\x21-\x3a\x3c-\x7e]+", value):
+            raise ValueError("MAM_ID must be the session's cookie value only")
     return value
 
 

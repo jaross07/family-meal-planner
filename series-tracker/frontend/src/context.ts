@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 
-import type { UsenetStatus } from "./api";
+import type { MamStatus, UsenetStatus } from "./api";
 
 /** The book a Usenet panel is open for. */
 export interface UsenetTarget {
@@ -8,7 +8,7 @@ export interface UsenetTarget {
   title: string;
   author_name?: string | null;
   /** Called after a check or a send, so the list that opened the panel can update its row. */
-  onChange?: (change: { bookId: string; matches?: number; checkedAt?: string; sent?: boolean }) => void;
+  onChange?: (change: { bookId: string; matches?: number; checkedAt?: string; mamMatches?: number; mamCheckedAt?: string; sent?: boolean }) => void;
 }
 
 export interface AppActions {
@@ -17,6 +17,8 @@ export interface AppActions {
   openDateHistory: (bookId: string) => void;
   /** Usenet availability for a book; null when Prowlarr isn't set up (the buttons hide). */
   usenet: UsenetStatus | null;
+  /** MyAnonamouse search; null for people who aren't admins or when it isn't set up. */
+  mam: MamStatus | null;
   openUsenet: (book: UsenetTarget) => void;
   /** Something changed: refresh the header counts. */
   changed: () => void;
@@ -33,6 +35,7 @@ export const AppCtx = createContext<AppActions>({
   openAuthor: () => {},
   openDateHistory: () => {},
   usenet: null,
+  mam: null,
   openUsenet: () => {},
   changed: () => {},
   version: 0,

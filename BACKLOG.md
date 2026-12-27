@@ -150,19 +150,14 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 
 ### To do
 
-Phase 2 (Justin, 2026-12-21) is Usenet + SABnzbd (built, see Monitor above) and the MyAnonamouse
-search. Audible deals were dropped from Phase 2 (now under ideas).
-
-- **MyAnonamouse search.** Waiting on Justin to get MAM API access. Daily scan of the last
-  24-48 hours of uploads (filtered like Justin's MAM browse settings) plus a slow rolling search
-  of wanted books over about 28-30 days (~50 searches a day), through MAM's allowed Torrent
-  Search (JSON) endpoint only. Audiobooks only, read-only, light load, its own `mam_id` session
-  tied to the VM's IP (never Prowlarr's or the seedbox's). Hits are **link only** (Justin,
-  2026-12-21): no send to the seedbox client. Slots into the Usenet design: a second `source`
-  ('mam') in `availability_checks` / `availability_hits` (migration 012,
-  `backend/availability.py`), its own sweep job, and the book's availability panel shows MAM
-  hits with a link and no Send button. Account rules and sizing are in project memory (series
-  tracker follow-ups). (2026-12-19, planned 2026-12-20, design 2026-12-21)
+- **Turn on the MyAnonamouse search.** Built 2026-12-27 (`backend/mam.py`) and off until a
+  `MAM_ID` is saved. Justin can now make the
+  session (2026-12-26); steps are in docs/DEPLOY.md, "MyAnonamouse search". It has only been tested against made-up answers, so on the first real
+  day check: Test & Save works from the VM, "MyAnonamouse new uploads" (Settings → Jobs) reports a
+  sensible number of uploads and isn't `truncated` (more than 500 since the last look), a few "On
+  MyAnonamouse" matches are the right book, and the site's session list shows only the tracker
+  using that session. The slow search takes about four weeks to cover every missing book.
+  Audible deals were dropped from Phase 2 (now under ideas). (2026-12-27)
 
 ### Enhancements / ideas
 

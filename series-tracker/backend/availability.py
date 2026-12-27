@@ -11,9 +11,8 @@ spaced out: books never checked first, then the oldest checks, and none checked 
 USENET_RECHECK_DAYS. A check stores the releases that match the book in ``availability_hits``; the
 Missing list shows an "On Usenet" badge for books with at least one.
 
-The tables carry a ``source`` column so MyAnonamouse can be added as a second source later (link
-only, no send; see BACKLOG.md). Nothing here is Usenet-specific except :func:`search_usenet` and
-:func:`send_to_sabnzbd`.
+The tables carry a ``source`` column: MyAnonamouse is the second source (backend/mam.py, link only,
+no send) and shares the matching and storage here.
 """
 
 from __future__ import annotations
@@ -49,6 +48,10 @@ _EBOOK = frozenset({"epub", "mobi", "azw", "azw3", "pdf", "ebook", "kindle", "cb
 _AUDIO = frozenset({"m4b", "mp3", "audiobook", "aac", "flac", "unabridged", "audio"})
 _DRAMATIZED = frozenset({"graphicaudio", "dramatized", "dramatised", "full cast", "fullcast"})
 _ABRIDGED = re.compile(r"\babridged\b")
+# Translated editions: the library wants the English audiobook.
+_FOREIGN = frozenset({"ungekurzt", "ungekuerzt", "gekurzt", "gekuerzt", "horbuch", "hoerbuch", "german",
+                      "deutsch", "french", "francais", "spanish", "espanol", "castellano", "audiolibro",
+                      "italian", "italiano", "dutch", "nederlands", "luisterboek", "polish", "lektor"})
 _NUMBER = re.compile(r"\d+")
 # An explicit position in a release name: "book 5", "volume 05", "vol 5", "part 2".
 _POSITION = re.compile(r"\b(?:book|volume|vol|part)\s+0*(\d{1,3})\b")
@@ -126,6 +129,23 @@ def author_key(author_name: str | None) -> str:
     return toks[-1] if toks else ""
 
 
+def _author_named(author_name: str | None, surname: str, rel_tokens: list[str], book_words: set[str]) -> bool:
+    """Whether the release names this author, not just someone with the same surname.
+
+    "John.Grisham-The.Reckoning.Michael.Beck" has "Beck" from the narrator, Michael Beck, not the
+    author J. L. Beck. So when a name stands right before the surname, its first letter must be one
+    of the author's initials; nothing before it ("Beck - Title") or a title word is fine."""
+    initials = {t[0] for t in _tokens(author_name)[:-1] if t not in ("jr", "sr", "ii", "iii", "dr")}
+    for i, tok in enumerate(rel_tokens):
+        if tok != surname:
+            continue
+        prev = rel_tokens[i - 1] if i else ""
+        if (not initials or not prev or prev.isdigit() or prev in _STOPWORDS or prev in book_words
+                or prev[0] in initials):
+            return True
+    return False
+
+
 def build_query(title: str, author_name: str | None, series_title: str | None = None) -> str:
     """Surname plus main title: short queries match more release names than full ones."""
     parts = [author_key(author_name), " ".join(_tokens(main_title(title, series_title)))]
@@ -170,6 +190,8 @@ def score_release(book: BookRef, release_title: str) -> float | None:
     title_words = [w for w in title_words if len(w) > 1 or w.isdigit()] or title_words
     if not title_words or not all(w in rel for w in title_words):
         return None
+    if (rel & _FOREIGN) - set(title_words) - set(_tokens(book.series_title)):
+        return None  # "Ungekuerzt", "Hoerbuch": a translation
     title_numbers = set(_NUMBER.findall(" ".join(title_words)))
     # Whole-number words only: "m4b" and "64kbps" are not book numbers.
     rel_numbers = {t.lstrip("0") or "0" for t in rel_tokens if t.isdigit()}
@@ -203,8 +225,9 @@ def score_release(book: BookRef, release_title: str) -> float | None:
             if small and seq not in small:
                 return None
     surname = author_key(book.author_name)
-    has_author = bool(surname) and surname in rel
     series_words = _significant(book.series_title or "")
+    has_author = bool(surname) and _author_named(book.author_name, surname, rel_tokens,
+                                                 set(title_words) | set(series_words))
     has_series = bool(series_words) and all(w in rel for w in series_words)
     if not (has_author or has_series):
         return None
@@ -312,8 +335,9 @@ async def _search_one(provider: ProwlarrProvider, book: BookRef) -> tuple[str, i
     query = build_query(book.title, book.author_name, book.series_title)
     try:
         releases = await provider.search(query)
-        if not releases:
-            # One more search only when the first found nothing at all (indexers cap calls a day).
+        if not any(filed_as_audio(r) for r in releases):
+            # One more search only when the first found nothing that could be an audiobook (indexers
+            # cap calls a day). Books (7000) is searched too, so an ebook alone counts as nothing.
             second = fallback_query(book.title, book.series_title)
             if second:
                 query = f"{query} | {second}"
@@ -453,18 +477,23 @@ class SweepResult:
     found_titles: list[str] = field(default_factory=list)
 
 
-async def sweep_candidates(conn: aiosqlite.Connection, cfg: Settings, limit: int) -> list[BookRef]:
-    """Released wanted books: never checked first, then ones whose last search failed (an outage
-    shouldn't push a book back a week), then the oldest check; none checked recently."""
+async def sweep_candidates(conn: aiosqlite.Connection, source: str, recheck_days: int, limit: int,
+                           failed_after_days: int = 0) -> list[BookRef]:
+    """Released wanted books: never searched first, then ones whose last search failed (an outage
+    shouldn't push a book back a week), then the oldest check; none checked recently.
+
+    A check without a query is a match that came from elsewhere (MyAnonamouse's new uploads), so the
+    book itself still counts as never searched."""
     cursor = await conn.execute(
-        f"""SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence
+        """SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence
             FROM v_missing_books m
             LEFT JOIN availability_checks c ON c.book_id = m.id AND c.source = ?
             WHERE m.release_status = 'released'
-              AND (c.checked_at IS NULL OR c.status = 'error' OR c.checked_at < datetime('now', ?))
-            ORDER BY c.checked_at IS NOT NULL, c.status <> 'error', c.checked_at, m.release_date DESC
+              AND (c.checked_at IS NULL OR (c.query IS NULL AND c.status = 'found') OR (c.status = 'error' AND c.checked_at <= datetime('now', ?))
+                   OR c.checked_at < datetime('now', ?))
+            ORDER BY c.checked_at IS NOT NULL AND NOT (c.query IS NULL AND c.status = 'found'), c.status <> 'error', c.checked_at, m.release_date DESC
             LIMIT ?""",
-        (USENET, f"-{int(cfg.USENET_RECHECK_DAYS)} days", limit))
+        (source, f"-{int(failed_after_days)} days", f"-{int(recheck_days)} days", limit))
     rows = await cursor.fetchall()
     await cursor.close()
     return [BookRef(r["id"], r["title"], r["author_name"], r["series_title"], r["edition_type"],
@@ -481,7 +510,7 @@ async def sweep_usenet(db_path: str | Path, cfg: Settings, transport: httpx.Asyn
         result.skipped = "USENET_SWEEP_PER_NIGHT is 0"
         return result
     async with open_db(db_path) as conn:
-        books = await sweep_candidates(conn, cfg, cfg.USENET_SWEEP_PER_NIGHT)
+        books = await sweep_candidates(conn, USENET, cfg.USENET_RECHECK_DAYS, cfg.USENET_SWEEP_PER_NIGHT)
         provider = _prowlarr(cfg, transport)
         consecutive_errors = 0
         try:

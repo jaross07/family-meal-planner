@@ -12,6 +12,8 @@
 | backup            | daily 03:00     |
 | backup_verify     | Sun 04:00       |
 | usenet_sweep      | daily 03:05     |
+| mam_search        | :10 and :40     |
+| mam_recent        | daily 06:25     |
 
 Each job runs at most once at a time (``max_instances=1``), missed runs are coalesced, and a
 crashed job is logged without stopping the scheduler. The same runner backs
@@ -109,6 +111,9 @@ def build_scheduler(cfg: Settings, runner: JobRunner,
     # Early in the VM's 03:00-04:59 no-deploy window, so an auto-deploy doesn't cut the sweep short
     # (100 searches 15 s apart take 30-90 minutes).
     add("usenet_sweep", CronTrigger(hour=3, minute=5, timezone=tz))
+    # Clock times, not an interval: a restart must not start another run.
+    add("mam_search", CronTrigger(minute="10,40", timezone=tz))
+    add("mam_recent", CronTrigger(hour=6, minute=25, timezone=tz))
     return scheduler
 
 
