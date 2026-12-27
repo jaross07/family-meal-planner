@@ -191,6 +191,7 @@ Audiobookshelf admins; it never downloads anything.
 
 Requests go one at a time, at least 10 seconds apart, and never more than `MAM_SEARCHES_PER_DAY`
 (100) in 24 hours. Any error pauses all of it: 24 hours when the session is refused, 12 hours when
-the site says to slow down, 30 minutes otherwise. Saving a new `MAM_ID` ends the pause. The health
+the site says to slow down, 25 minutes otherwise (a single search the site can't answer only skips
+that book for a day). Saving a new `MAM_ID` ends the pause. The health
 bar shows the last answer; it never asks the site itself. To turn it off, clear `MAM_ID` in Settings
 (and in `.env`, if it is set there).

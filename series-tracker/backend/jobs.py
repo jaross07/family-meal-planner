@@ -26,7 +26,7 @@ from backend.db import get_write_lock, init_db, open_db
 from backend.discovery import discover_new_series, scan_followed_narrators
 from backend.events import queue_event
 from backend.health import run_health_checks
-from backend.mam import rolling_search, scan_recent
+from backend.mam import MamResult, rolling_search, scan_recent
 from backend.matcher import refresh_release_status
 from backend.settings_store import effective_settings
 from backend.sync_abs import sync_abs_library
@@ -178,16 +178,25 @@ async def job_usenet_sweep(cfg: Settings) -> dict[str, Any]:
     return _plain(await sweep_usenet(eff.db_path, eff))
 
 
+def _mam_summary(result: MamResult) -> dict[str, Any]:
+    """Counts only: /api/health shows job results without a sign-in. Titles and errors go to the log."""
+    if result.found_titles or result.stopped_early:
+        logger.info("MyAnonamouse: found %s; stopped early: %s", result.found_titles, result.stopped_early)
+    return {"searched": result.searched, "found": result.found, "uploads_seen": result.uploads_seen,
+            "failed": result.failed, "truncated": result.truncated, "stopped_early": result.stopped_early is not None,
+            "skipped": result.skipped}
+
+
 async def job_mam_search(cfg: Settings) -> dict[str, Any]:
     """Half-hourly: the next few missing books of the slow MyAnonamouse search."""
-    eff = await resolve_settings(cfg)
-    return _plain(await rolling_search(eff.db_path, eff))
+    await init_db(cfg.db_path)
+    return _mam_summary(await rolling_search(cfg.db_path, cfg))
 
 
 async def job_mam_recent(cfg: Settings) -> dict[str, Any]:
     """Daily: match MyAnonamouse's new audiobook uploads against the missing books."""
-    eff = await resolve_settings(cfg)
-    return _plain(await scan_recent(eff.db_path, eff))
+    await init_db(cfg.db_path)
+    return _mam_summary(await scan_recent(cfg.db_path, cfg))
 
 
 def _snapshot_name(day: date) -> str:

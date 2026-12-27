@@ -452,18 +452,23 @@ class SweepResult:
     found_titles: list[str] = field(default_factory=list)
 
 
-async def sweep_candidates(conn: aiosqlite.Connection, source: str, recheck_days: int, limit: int) -> list[BookRef]:
-    """Released wanted books: never checked first, then ones whose last search failed (an outage
-    shouldn't push a book back a week), then the oldest check; none checked recently."""
+async def sweep_candidates(conn: aiosqlite.Connection, source: str, recheck_days: int, limit: int,
+                           failed_after_days: int = 0) -> list[BookRef]:
+    """Released wanted books: never searched first, then ones whose last search failed (an outage
+    shouldn't push a book back a week), then the oldest check; none checked recently.
+
+    A check without a query is a match that came from elsewhere (MyAnonamouse's new uploads), so the
+    book itself still counts as never searched."""
     cursor = await conn.execute(
-        f"""SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence
+        """SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence
             FROM v_missing_books m
             LEFT JOIN availability_checks c ON c.book_id = m.id AND c.source = ?
             WHERE m.release_status = 'released'
-              AND (c.checked_at IS NULL OR c.status = 'error' OR c.checked_at < datetime('now', ?))
-            ORDER BY c.checked_at IS NOT NULL, c.status <> 'error', c.checked_at, m.release_date DESC
+              AND (c.checked_at IS NULL OR (c.query IS NULL AND c.status = 'found') OR (c.status = 'error' AND c.checked_at <= datetime('now', ?))
+                   OR c.checked_at < datetime('now', ?))
+            ORDER BY c.checked_at IS NOT NULL AND NOT (c.query IS NULL AND c.status = 'found'), c.status <> 'error', c.checked_at, m.release_date DESC
             LIMIT ?""",
-        (source, f"-{int(recheck_days)} days", limit))
+        (source, f"-{int(failed_after_days)} days", f"-{int(recheck_days)} days", limit))
     rows = await cursor.fetchall()
     await cursor.close()
     return [BookRef(r["id"], r["title"], r["author_name"], r["series_title"], r["edition_type"],

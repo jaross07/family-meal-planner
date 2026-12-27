@@ -23,6 +23,7 @@ from backend.auth import Actor, require_actor
 from backend.db import get_write_lock
 from backend.catalog_sync import sync_catalog
 from backend.discovery import add_watch_author, add_watch_series
+from backend.login import is_admin
 from backend.edition_coverage import refresh_edition_coverage
 from backend.jobs import local_today
 from backend.normalize import normalize_text
@@ -49,7 +50,10 @@ BOOK_COLUMNS = """
     (SELECT group_concat(n.name, ', ') FROM book_narrators bn JOIN narrators n ON n.id = bn.narrator_id
       WHERE bn.book_id = b.id) AS narrators,
     (SELECT c.match_count FROM availability_checks c WHERE c.book_id = b.id AND c.source = 'usenet') AS usenet_matches,
-    (SELECT c.checked_at FROM availability_checks c WHERE c.book_id = b.id AND c.source = 'usenet') AS usenet_checked_at,
+    (SELECT c.checked_at FROM availability_checks c WHERE c.book_id = b.id AND c.source = 'usenet') AS usenet_checked_at
+"""
+# Added for Audiobookshelf admins only: the MyAnonamouse search runs on Justin's account.
+MAM_COLUMNS = """,
     (SELECT c.match_count FROM availability_checks c WHERE c.book_id = b.id AND c.source = 'mam') AS mam_matches,
     (SELECT c.checked_at FROM availability_checks c WHERE c.book_id = b.id AND c.source = 'mam') AS mam_checked_at
 """
@@ -184,7 +188,7 @@ async def list_series(
 
 
 @router.get("/api/series/{series_id}")
-async def get_series(series_id: str, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+async def get_series(series_id: str, request: Request, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     series = await fetch_one(
         conn, "SELECT s.*, a.name AS author_name, a.watch_new_series AS author_watch_new_series "
         "FROM series s JOIN authors a ON a.id = s.author_id WHERE s.id = ?",
@@ -195,7 +199,7 @@ async def get_series(series_id: str, conn: aiosqlite.Connection = Depends(get_co
     books = await fetch_all(
         conn,
         f"""
-        SELECT {BOOK_COLUMNS}, bs.sequence AS series_sequence, bs.sequence_num AS series_position, bs.is_primary,
+        SELECT {BOOK_COLUMNS}{MAM_COLUMNS if is_admin(request) else ''}, bs.sequence AS series_sequence, bs.sequence_num AS series_position, bs.is_primary,
                b.id IN (SELECT id FROM v_missing_books) AS wanted
         FROM book_series bs JOIN books b ON b.id = bs.book_id
         WHERE bs.series_id = ?
@@ -339,6 +343,7 @@ async def author_aliases(author_id: str, body: AliasesIn, actor: Actor = Depends
 
 @router.get("/api/books/missing")
 async def books_missing(
+    request: Request,
     series_id: str | None = None,
     author_id: str | None = None,
     deals_only: bool = False,
@@ -348,7 +353,8 @@ async def books_missing(
     offset: int = 0,
     conn: aiosqlite.Connection = Depends(get_conn),
 ) -> list[dict[str, Any]]:
-    return await _wanted(conn, ("released",), series_id, author_id, deals_only, limit, offset, usenet_only, mam_only)
+    return await _wanted(conn, ("released",), series_id, author_id, deals_only, limit, offset, usenet_only,
+                         mam_only and is_admin(request), MAM_COLUMNS if is_admin(request) else "")
 
 
 @router.get("/api/books/upcoming")
@@ -373,7 +379,7 @@ async def books_deals(limit: int = 100, offset: int = 0,
 
 async def _wanted(conn: aiosqlite.Connection, buckets: tuple[str, ...], series_id: str | None,
                   author_id: str | None, deals_only: bool, limit: int, offset: int,
-                  usenet_only: bool = False, mam_only: bool = False) -> list[dict[str, Any]]:
+                  usenet_only: bool = False, mam_only: bool = False, extra_columns: str = "") -> list[dict[str, Any]]:
     limit, offset = page(limit, offset)
     clauses = [f"m.release_status IN ({','.join('?' for _ in buckets)})"]
     params: list[Any] = list(buckets)
@@ -394,7 +400,7 @@ async def _wanted(conn: aiosqlite.Connection, buckets: tuple[str, ...], series_i
     return await fetch_all(
         conn,
         f"""
-        SELECT {WANTED_COLUMNS}, m.series_title, m.author_name, m.all_series
+        SELECT {WANTED_COLUMNS}{extra_columns}, m.series_title, m.author_name, m.all_series
         FROM v_missing_books m JOIN books b ON b.id = m.id
         WHERE {' AND '.join(clauses)}
         ORDER BY {order} LIMIT ? OFFSET ?

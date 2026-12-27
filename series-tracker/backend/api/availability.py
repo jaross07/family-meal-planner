@@ -14,12 +14,12 @@ import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from backend.api.deps import current_settings, get_conn, require_row
+from backend.api.deps import base_settings, current_settings, get_conn, require_row
 from backend.audit import audit
 from backend.auth import Actor, require_actor
 from backend.availability import AlreadySent, SendError, availability_for, search_usenet, send_to_sabnzbd, usenet_status
 from backend.db import get_write_lock
-from backend.login import require_admin
+from backend.login import is_admin, require_admin
 from backend.mam import MAM, MamUnavailable, check_book, mam_status
 from backend.providers.base import ProviderError
 
@@ -27,14 +27,9 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-def _is_admin(request: Request) -> bool:
-    user = getattr(request.state, "user", None)
-    return user is None or user.is_admin  # as require_admin: no session = script or sign-in off
-
-
 def _visible(request: Request, found: dict[str, Any]) -> dict[str, Any]:
     """``found`` without the MyAnonamouse part for people who aren't admins."""
-    if _is_admin(request):
+    if is_admin(request):
         return found
     return {**found, "checks": {k: v for k, v in found["checks"].items() if k != MAM},
             "hits": [h for h in found["hits"] if h["source"] != MAM]}
@@ -43,7 +38,7 @@ def _visible(request: Request, found: dict[str, Any]) -> dict[str, Any]:
 @router.get("/api/availability/status")
 async def availability_status(request: Request, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     cfg = await current_settings(request, conn)
-    admin = _is_admin(request)
+    admin = is_admin(request)
     usenet = await usenet_status(conn, cfg)
     return {"usenet": {**usenet, "can_send": admin and usenet["send_configured"]},
             "mam": await mam_status(conn, cfg) if admin and cfg.mam_configured else None}
@@ -75,7 +70,7 @@ async def book_mam_search(book_id: str, request: Request, actor: Actor = Depends
     if not cfg.mam_configured:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "MyAnonamouse search is not set up (MAM_ID).")
     try:
-        await check_book(conn, cfg, book_id, transport=request.app.state.transport)
+        await check_book(conn, base_settings(request), book_id, transport=request.app.state.transport)
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except MamUnavailable as exc:

@@ -169,9 +169,13 @@ class MamProvider(BaseProvider):
                 raise MamAuthError(self.name, "the site refused the session (expired, or made for another IP)",
                                    exc.http_status) from exc
             raise
-        fresh = resp.cookies.get("mam_id")
+        except Exception as exc:  # a corrupt body, a cookie that can't be sent...: never the value itself
+            raise ProviderError(self.name, f"the request failed ({type(exc).__name__})") from None
+        # Read by hand: the site may set mam_id twice for different paths, which cookies.get refuses.
+        fresh = next((c.value for c in reversed(list(resp.cookies.jar)) if c.name == "mam_id"
+                      and c.value and c.value != "deleted"), None)
         self.client.cookies.clear()  # the cookie is always sent by hand, once
-        if fresh and fresh != "deleted" and fresh != self.mam_id:
+        if fresh and fresh != self.mam_id:
             self.rotated = self.mam_id = fresh
         if resp.status_code >= 300 or "text/html" in resp.headers.get("Content-Type", "") and not resp.text.lstrip().startswith("{"):
             raise MamAuthError(self.name, "the site answered with a page instead of results; the session is not signed in",

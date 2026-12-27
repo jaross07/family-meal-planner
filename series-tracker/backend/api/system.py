@@ -23,7 +23,7 @@ from backend.config import Settings
 from backend.db import get_write_lock
 from backend.jobs import JOBS, backup_status
 from backend.login import require_admin
-from backend.mam import test_cookie
+from backend.mam import MamUnavailable, test_cookie
 from backend.providers.base import ProviderError
 from backend.vm_backup_status import vm_backup_status
 from backend.settings_store import (
@@ -146,13 +146,13 @@ async def _test_setting(request: Request, conn: aiosqlite.Connection, cfg: Setti
             if not result.is_healthy:
                 raise ValueError(f"{name} probe: {result.status}: {result.error_message or ''}".rstrip(": "))
         elif key == "MAM_ID":
-            value = await test_cookie(conn, trial, value, transport)
+            value = await test_cookie(conn, base_settings(request), value, transport)
         elif key == "WEBHOOK_URL":
             if value:
                 await dispatcher.make_sender(value, transport)("test", "Series tracker", "Test notification")
     except HTTPException:
         raise
-    except (ValueError, ProviderError, httpx.HTTPError) as exc:
+    except (ValueError, ProviderError, MamUnavailable, httpx.HTTPError) as exc:
         detail = type(exc).__name__ if isinstance(exc, httpx.HTTPError) else str(exc)
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{key} test failed: {detail}") from exc
     return value

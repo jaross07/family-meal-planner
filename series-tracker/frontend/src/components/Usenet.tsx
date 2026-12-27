@@ -133,11 +133,15 @@ function MamSection({ book, data, onData }: { book: UsenetTarget; data: Availabi
       <h3 className="text-sm font-medium text-stone-200">MyAnonamouse</h3>
       <div className="flex flex-wrap items-center gap-2 text-sm text-stone-400">
         <span className="min-w-0 flex-1">
-          {check ? `Checked ${relativeAge(check.checked_at)}: ${hits.length} matching` : "Not checked yet. The slow search will get to it."}
+          {!check
+            ? "Not checked yet. The slow search will get to it."
+            : check.query
+              ? `Checked ${relativeAge(check.checked_at)}: ${hits.length} matching`
+              : `${hits.length} matching among new uploads. The book itself hasn't been searched yet.`}
         </span>
         <button className="btn btn-sm" onClick={checkNow} disabled={checking}>
           {checking ? <Spinner className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5" />}
-          {check ? "Check again" : "Check now"}
+          {check?.query ? "Check again" : "Check now"}
         </button>
       </div>
       {(error || app.mam?.paused) && (
@@ -145,7 +149,8 @@ function MamSection({ book, data, onData }: { book: UsenetTarget; data: Availabi
           {error ?? `Searches are paused: ${app.mam?.paused}`}
         </div>
       )}
-      {check && hits.length === 0 && <Empty>No matching audiobook on MyAnonamouse.</Empty>}
+      {check?.status === "error" && !error && <div className="text-xs text-red-300">The last search failed: {check.error}</div>}
+      {check && check.status !== "error" && hits.length === 0 && <Empty>No matching audiobook on MyAnonamouse.</Empty>}
       {hits.length > 0 && (
         <ul className="divide-y divide-stone-800 rounded-md border border-stone-800">
           {hits.map((h) => <MamHit key={h.guid} hit={h} />)}
