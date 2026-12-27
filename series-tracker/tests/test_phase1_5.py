@@ -222,6 +222,34 @@ async def test_abs_entry_split_in_two_keeps_both_books_apart(tmp_path: Path) -> 
     assert {tuple(dict(b).values()) for b in await rows(cfg.db_path, query)} == expected
 
 
+async def test_abs_book_moved_onto_its_missing_copy_joins_it(tmp_path: Path) -> None:
+    """Dragonsblood: no number or ASIN in ABS, then filed as #17 where the missing copy (listed under
+    the co-author) already was. Neither the library nor the catalog sync joined the two."""
+    cfg = abs_settings(tmp_path)
+    fake = FakeABS()
+    todd, anne = ("aut_t", "Todd McCaffrey"), ("aut_a", "Anne McCaffrey")
+    fake.add("li0", "Dragon Harper", anne, [("ser_p", "Pern Novels", "19")])
+    fake.add("li1", "Dragonsblood", todd, [("ser_d", "Dragonriders of Pern Series", "")])
+    await sync(cfg, fake)
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute(
+            "INSERT INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num, asin, "
+            "source_provider, ownership_status) SELECT 'up', series_id, author_id, 'Dragonsblood', 'dragonsblood', "
+            "'17', 17.0, 'B002V1LOR4', 'audible', 'missing' FROM books WHERE abs_item_id = 'li0'")
+        # The state the tracker was in: linked to the new series, but without a number there.
+        await conn.execute(
+            "INSERT INTO book_series (book_id, series_id, sequence, sequence_num, is_primary, source) SELECT b.id, "
+            "s.id, NULL, NULL, 0, 'provider' FROM books b, series s WHERE b.abs_item_id = 'li1' AND s.title = 'Pern Novels'")
+        await conn.commit()
+
+    fake.add("li1", "Dragonsblood", todd, [("ser_p", "Pern Novels", "17")], asin="B002V1LOR4")
+    await sync(cfg, fake)
+    books = await rows(cfg.db_path, "SELECT b.asin, b.abs_item_id, b.ownership_status, b.sequence, s.title AS series "
+                                    "FROM books b JOIN series s ON s.id = b.series_id WHERE b.title = 'Dragonsblood'")
+    assert [tuple(dict(b).values()) for b in books] == [("B002V1LOR4", "li1", "owned", "17", "Pern Novels")]
+    assert not await rows(cfg.db_path, "SELECT 1 FROM v_missing_books")
+
+
 async def test_series_with_several_authors_is_not_moved_back_and_forth(tmp_path: Path) -> None:
     cfg = abs_settings(tmp_path)
     fake = FakeABS()
