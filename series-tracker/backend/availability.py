@@ -376,7 +376,7 @@ async def send_to_sabnzbd(conn: aiosqlite.Connection, cfg: Settings, book_id: st
     Records the send (sent or failed). On success a missing book is marked Acquiring, so it leaves
     the Missing list while the download reaches Audiobookshelf."""
     cursor = await conn.execute(
-        """SELECT h.*, b.title AS book_title, b.ownership_status AS book_status, a.name AS author_name
+        """SELECT h.*, b.title AS book_title, b.ownership_status AS book_status, b.asin AS book_asin, a.name AS author_name
            FROM availability_hits h JOIN books b ON b.id = h.book_id JOIN authors a ON a.id = b.author_id
            WHERE h.book_id = ? AND h.source = ? AND h.guid = ?""", (book_id, USENET, guid))
     hit = await cursor.fetchone()
@@ -412,7 +412,7 @@ async def _send(conn: aiosqlite.Connection, cfg: Settings, hit: Any, book_id: st
     error: str | None = None
     try:
         nzb = await prowlarr.fetch_nzb(hit["download_url"])
-        job_id = await sab.add_nzb(nzb, f"{hit['author_name']} - {hit['book_title']}")
+        job_id = await sab.add_nzb(nzb, f"{hit['author_name']} - {hit['book_title']}", hit["book_asin"])
     except ProviderError as exc:
         error = str(exc)
     finally:

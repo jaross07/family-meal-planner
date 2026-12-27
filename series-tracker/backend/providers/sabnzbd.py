@@ -19,10 +19,18 @@ from backend.providers.base import BaseProvider, HealthResult, ProviderError, Sc
 _SAFE_NAME = re.compile(r"[^\w .,'()&!-]+")
 
 
-def job_name(text: str) -> str:
-    """A tidy SABnzbd job name ("Author - Title"), safe as a folder name."""
-    cleaned = _SAFE_NAME.sub(" ", text).strip(" .")
-    return re.sub(r"\s+", " ", cleaned)[:150] or "audiobook"
+_ASIN = re.compile(r"^[A-Z0-9]{10}$")
+
+
+def job_name(text: str, asin: str | None = None) -> str:
+    """A tidy SABnzbd job name ("Author - Title [ASIN]"), safe as a folder name.
+
+    SABnzbd names the download folder after the job, and the seedbox's audiobook organizer reads an
+    ASIN in square brackets from the folder name ("Dune [B002V1O776]") to look the book up. Without
+    it a Usenet download has no Libation JSON or ID.txt and is left in staging."""
+    cleaned = re.sub(r"\s+", " ", _SAFE_NAME.sub(" ", text).strip(" .")) or "audiobook"
+    tag = f" [{asin.strip().upper()}]" if asin and _ASIN.match(asin.strip().upper()) else ""
+    return cleaned[:150 - len(tag)].rstrip(" .") + tag
 
 
 class SABnzbdClient(BaseProvider):
@@ -66,19 +74,19 @@ class SABnzbdClient(BaseProvider):
             raise SchemaError(self.name, "get_cats has no categories list")
         return [str(c) for c in cats]
 
-    async def add_nzb(self, nzb: bytes, name: str) -> str | None:
+    async def add_nzb(self, nzb: bytes, name: str, asin: str | None = None) -> str | None:
         """Queue ``nzb`` in the audiobooks category. Returns SABnzbd's job id (nzo_id)."""
         if not self.configured:
             raise ProviderError(self.name, "SABNZBD_URL, SABNZBD_API_KEY and SABNZBD_CATEGORY must be set")
         if not self.ALLOWED_HOSTS:
             raise ProviderError(self.name, "SABNZBD_URL has no host")
-        filename = f"{job_name(name)}.nzb"
+        filename = f"{job_name(name, asin)}.nzb"
         # Not BaseProvider.request(): that sends JSON, and this is a multipart upload. No retries.
         try:
             resp = await self.client.post(
                 self.api_url,
                 params={"mode": "addfile", "output": "json", "apikey": self.api_key,
-                        "cat": self.category, "nzbname": job_name(name)},
+                        "cat": self.category, "nzbname": job_name(name, asin)},
                 files={"name": (filename, nzb, "application/x-nzb")},
             )
         except httpx.HTTPError as exc:
