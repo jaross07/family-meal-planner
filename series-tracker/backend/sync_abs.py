@@ -798,7 +798,7 @@ async def sync_abs_library(
                     # Index existing books for fast matching & ownership realignment.
                     cursor = await conn.execute(
                         """
-                        SELECT id, series_id, author_id, normalized_title, sequence_num, manual_sequence,
+                        SELECT id, series_id, author_id, title, normalized_title, sequence_num, manual_sequence,
                                asin, isbn, abs_item_id, ownership_status, source_provider
                         FROM books
                         """
@@ -830,6 +830,7 @@ async def sync_abs_library(
                         else:
                             book_by_standalone_key[(row["author_id"], norm_t)] = row
 
+                    retitled = 0
                     for it in extracted_items:
                         abs_item_id = it["abs_item_id"]
                         author_id = await resolve_or_upsert_author(
@@ -880,6 +881,19 @@ async def sync_abs_library(
                             ):
                                 await conn.execute("UPDATE books SET author_id = ? WHERE id = ?", (author_id, row_id))
                                 moved_authors[matched_row["author_id"]] = author_id
+                            # Title corrected in ABS: a book that came from ABS follows it. If the
+                            # missing copy of the same book already sits at that position, the next
+                            # catalog sync folds the two and the title follows on the run after.
+                            if from_abs and matched_row["title"] != it["title"]:
+                                try:
+                                    await conn.execute(
+                                        "UPDATE books SET title = ?, normalized_title = ? WHERE id = ?",
+                                        (it["title"], norm_title, row_id),
+                                    )
+                                    retitled += 1
+                                except sqlite3.IntegrityError:
+                                    logger.info("book %s keeps its old title for now: %r is already at that position",
+                                                row_id, it["title"])
                             # Main series changed in ABS: a series-less book takes its series; an ABS
                             # book moves when ABS gives it a series and no longer lists it in its old
                             # main series. A book ABS has no series for keeps the series the matcher
@@ -1066,7 +1080,7 @@ async def sync_abs_library(
                                 (new_author_id,),
                             )
                         await conn.execute("DELETE FROM authors WHERE id = ?", (old_author_id,))
-                    if moved_authors:
+                    if moved_authors or retitled:
                         await rebuild_search_index(conn)
 
                     # 3c. Books whose library item was deleted from ABS: removed on purpose (on the

@@ -183,6 +183,36 @@ async def test_abs_sync_moves_books_and_series_to_a_corrected_author(tmp_path: P
     assert [s["entity_id"] for s in search] == [new_id]
 
 
+async def test_abs_sync_follows_a_corrected_title(tmp_path: Path) -> None:
+    """One ABS entry held two books under the wrong title (Runner of Pern / The Skies of Pern)."""
+    cfg = abs_settings(tmp_path)
+    fake = FakeABS()
+    pern = ("ser_p", "Pern Novels", "15")
+    fake.add("li1", "Runner of Pern", ("aut_a", "Anne McCaffrey"), [pern])
+    await sync(cfg, fake)
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute(
+            "INSERT INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num, "
+            "source_provider, ownership_status) SELECT 'up', series_id, author_id, 'The Skies of Pern', "
+            "'the skies of pern', '15', 15.0, 'audible', 'missing' FROM books")
+        await conn.commit()
+
+    # The entry is corrected and the other book gets its own. The missing copy still holds the spot.
+    fake.add("li1", "The Skies of Pern", ("aut_a", "Anne McCaffrey"), [pern])
+    fake.add("li2", "Runner of Pern", ("aut_a", "Anne McCaffrey"), [])
+    await sync(cfg, fake)
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("DELETE FROM books WHERE id = 'up'")  # what the catalog sync's fold does
+        await conn.commit()
+    await sync(cfg, fake)
+
+    books = await rows(cfg.db_path, "SELECT title, abs_item_id, ownership_status FROM books")
+    assert {(b["title"], b["abs_item_id"], b["ownership_status"]) for b in books} == {
+        ("The Skies of Pern", "li1", "owned"), ("Runner of Pern", "li2", "owned")}
+    found = await rows(cfg.db_path, "SELECT book_title FROM search_fts WHERE entity_type = 'book'")
+    assert {f["book_title"] for f in found} == {"The Skies of Pern", "Runner of Pern"}
+
+
 async def test_series_with_several_authors_is_not_moved_back_and_forth(tmp_path: Path) -> None:
     cfg = abs_settings(tmp_path)
     fake = FakeABS()
