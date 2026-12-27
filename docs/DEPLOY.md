@@ -191,8 +191,16 @@ Audiobookshelf admins; it never downloads anything.
 
 Requests go one at a time, at least 10 seconds apart, and never more than `MAM_SEARCHES_PER_DAY`
 (100) in 24 hours. Any error pauses all of it: 24 hours when the session is refused, 12 hours when
-the site says to slow down, 25 minutes otherwise (a single search the site can't answer only skips
-that book for a day). Saving a new `MAM_ID` ends the pause. The health
+the site says to slow down, otherwise 25 minutes, then 1, 3, 6 and 12 hours for each further failure
+in a row (a single search the site can't answer only skips that book for a day). Saving a new
+`MAM_ID` ends the pause after a refusal, but not the others, and Test & Save waits for those too.
+
+The search turns itself off after 6 failed requests in 48 hours, or 2 when the site refused the
+session or said to slow down. Key tests don't count. It stays off, also after a restart, until an
+admin looks at the errors and presses Turn back on in Settings → Jobs & backups. Saving a new key
+doesn't turn it back on.
+
+The health
 bar shows admins the last answer; it never asks the site itself. Settings → Jobs & backups lists the
 errors of the last 90 days, and they are in the container's log too. A look at new uploads that
 fails is made up by the next one, up to a week back. After a long outage, uploads

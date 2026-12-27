@@ -12,7 +12,12 @@ Results are links to the site. Nothing is downloaded or sent to a client.
 Every request goes through :func:`_send`, which keeps the load light: one at a time,
 SPACING_SECONDS apart, at most MAM_SEARCHES_PER_DAY in any 24 hours (counted in ``mam_requests``, so
 a restart doesn't reset it). After an error everything pauses, so a dead session or a struggling site
-isn't asked again every half hour. A new MAM_ID ends the pause.
+isn't asked again every half hour. The wait grows with each failure in a row. A new MAM_ID ends a
+pause only when the site had refused the old one.
+
+Too many errors in 48 hours (:func:`_turn_off_after`) turn every search off until an admin has looked
+at them and turned it back on (:func:`resume`). That is kept in ``mam_state``, so a restart doesn't
+end it.
 """
 
 from __future__ import annotations
@@ -67,8 +72,15 @@ RECENT_MAX_DAYS = 7
 MANUAL_RECHECK_HOURS = 6
 MAX_HITS_KEPT = 15
 
-_PAUSE = {"auth": timedelta(hours=24), "busy": timedelta(hours=12), "other": timedelta(minutes=25)}
-_NO_ERROR = dict.fromkeys(("last_error", "last_error_kind", "query_errors", "paused_until", "paused_reason", "paused_cookie"))
+_PAUSE = {"auth": timedelta(hours=24), "busy": timedelta(hours=12)}
+# Any other error: the first failure in a row, the second...
+_PAUSE_OTHER = (timedelta(minutes=25), timedelta(hours=1), timedelta(hours=3), timedelta(hours=6), timedelta(hours=12))
+ERROR_WINDOW_HOURS = 48
+MAX_ERRORS = 6  # this many failed requests in the window turn the search off
+MAX_SERIOUS_ERRORS = 2  # or this many refused sessions or "slow down" answers, which risk the account
+OFF = "MyAnonamouse search is off after repeated errors. An admin can turn it back on in Settings, Jobs & backups"
+_NO_ERROR = dict.fromkeys(("last_error", "last_error_kind", "query_errors", "fails_in_row", "paused_until", "paused_reason",
+                           "paused_cookie"))
 _LANGUAGE_CODES = {"en": "ENG", "de": "GER", "fr": "FRE", "es": "SPA", "it": "ITA"}
 _DRAMATIZED = re.compile(r"graphic ?audio|dramati[sz]ed|full[ -]?cast", re.IGNORECASE)
 _ABRIDGED = re.compile(r"(?<!un-)(?<!un )\babridged\b", re.IGNORECASE)
@@ -83,7 +95,7 @@ SleepFn = Callable[[float], Awaitable[None]]
 
 
 class MamUnavailable(RuntimeError):
-    """No request was sent: paused after an error, or the daily limit is reached."""
+    """No request was sent: turned off, paused after an error, or the daily limit is reached."""
 
 
 # -- state --------------------------------------------------------------------------------------
@@ -130,10 +142,13 @@ async def _count_since(conn: aiosqlite.Connection, since: datetime, kind: str | 
     return count
 
 
-def _pause(state: dict[str, str], cfg: Settings) -> str | None:
-    """Why requests are paused right now, or None. A changed cookie ends the pause."""
+def _pause(state: dict[str, str], mam_id: str) -> str | None:
+    """Why requests are paused right now, or None. A changed cookie ends the pause after a refusal, but
+    not one after the site asked for fewer requests or was in trouble."""
     until = state.get("paused_until")
-    if not until or _parse(until) <= _now() or state.get("paused_cookie") != _fingerprint(cfg.MAM_ID):
+    if not until or _parse(until) <= _now():
+        return None
+    if state.get("last_error_kind") == "auth" and state.get("paused_cookie") != _fingerprint(mam_id):
         return None
     return state.get("paused_reason") or "paused after an error"
 
@@ -178,7 +193,9 @@ async def _request(conn: aiosqlite.Connection, base: Settings, kind: str,
         if not cfg.mam_configured:
             raise MamUnavailable("MAM_ID is not set")
         state = await _state(conn)
-        reason = _pause(state, cfg)
+        if state.get("off_at"):
+            raise MamUnavailable(OFF)
+        reason = _pause(state, cfg.MAM_ID)
         if reason:
             raise MamUnavailable(f"MyAnonamouse is paused: {reason}")
         answer, rotated = await _send(conn, cfg.MAM_SEARCHES_PER_DAY, kind, cfg.MAM_ID, call, transport, sleep)
@@ -191,7 +208,8 @@ async def _request(conn: aiosqlite.Connection, base: Settings, kind: str,
                     and await _save_cookie(conn, base, rotated)):
                 cookie = rotated
             if isinstance(answer, ProviderError):
-                await _log_error(conn, kind, str(answer), answer.http_status)
+                await _log_error(conn, kind, str(answer), answer.http_status, _severity(answer))
+                await _turn_off_after(conn, state)
             if not isinstance(answer, ProviderError):
                 await _set_state(conn, last_ok_at=_fmt(_now()), **_NO_ERROR)
             elif _about_the_query(answer) and not state.get("query_errors"):
@@ -208,15 +226,56 @@ async def _request(conn: aiosqlite.Connection, base: Settings, kind: str,
 async def _record_error(conn: aiosqlite.Connection, error: ProviderError, cookie: str) -> None:
     """Remember the error and pause. Caller holds the write lock and commits."""
     why = "auth" if isinstance(error, MamAuthError) else "busy" if error.http_status == 429 else "other"
-    await _set_state(conn, last_error=str(error)[:500], last_error_kind=why, paused_until=_fmt(_now() + _PAUSE[why]),
-                     paused_reason=str(error)[:300], paused_cookie=_fingerprint(cookie))
+    fails = int((await _state(conn)).get("fails_in_row", "0"))
+    pause = _PAUSE.get(why) or _PAUSE_OTHER[min(fails, len(_PAUSE_OTHER) - 1)]
+    await _set_state(conn, last_error=str(error)[:500], last_error_kind=why, fails_in_row=str(fails + 1),
+                     paused_until=_fmt(_now() + pause), paused_reason=str(error)[:300], paused_cookie=_fingerprint(cookie))
 
 
-async def _log_error(conn: aiosqlite.Connection, kind: str, message: str, http_status: int | None = None) -> None:
+def _severity(error: ProviderError) -> str:
+    return "serious" if isinstance(error, MamAuthError) or error.http_status == 429 else "failed"
+
+
+async def _turn_off_after(conn: aiosqlite.Connection, state: dict[str, str]) -> None:
+    """Turn every search off when the errors since the last review reach a limit. Caller holds the write
+    lock and commits."""
+    cursor = await conn.execute(
+        "SELECT count(*), coalesce(sum(severity = 'serious'), 0) FROM mam_errors "
+        "WHERE severity IS NOT NULL AND id > ? AND occurred_at >= ?",
+        (int(state.get("reviewed_error_id", "0")), _fmt(_now() - timedelta(hours=ERROR_WINDOW_HOURS))))
+    errors, serious = await cursor.fetchone()
+    await cursor.close()
+    if serious >= MAX_SERIOUS_ERRORS:
+        reason = f"the site refused the session or asked for fewer requests {serious} times in {ERROR_WINDOW_HOURS} hours"
+    elif errors >= MAX_ERRORS:
+        reason = f"{errors} searches failed in {ERROR_WINDOW_HOURS} hours"
+    else:
+        return
+    logger.warning("MyAnonamouse search turned off: %s", reason)
+    await _set_state(conn, off_at=_fmt(_now()), off_reason=reason)
+
+
+async def resume(conn: aiosqlite.Connection) -> bool:
+    """An admin has looked at the errors: search again, and count from zero. Caller holds the write lock
+    and commits. Returns False when it wasn't off. A wait the site itself asked for (429) still runs out."""
+    state = await _state(conn)
+    if not state.get("off_at"):
+        return False
+    cursor = await conn.execute("SELECT coalesce(max(id), 0) FROM mam_errors")
+    newest = (await cursor.fetchone())[0]
+    await cursor.close()
+    await _set_state(conn, off_at=None, off_reason=None, reviewed_error_id=str(newest))
+    if state.get("last_error_kind") != "busy":
+        await _set_state(conn, **_NO_ERROR)
+    return True
+
+
+async def _log_error(conn: aiosqlite.Connection, kind: str, message: str, http_status: int | None = None,
+                     severity: str | None = None) -> None:
     """Keep an error for the admins' list. Caller holds the write lock and commits."""
     logger.warning("MyAnonamouse %s search: %s", kind, message)
-    await conn.execute("INSERT INTO mam_errors (occurred_at, kind, http_status, message) VALUES (?, ?, ?, ?)",
-                       (_fmt(_now()), kind, http_status, message[:500]))
+    await conn.execute("INSERT INTO mam_errors (occurred_at, kind, http_status, message, severity) VALUES (?, ?, ?, ?, ?)",
+                       (_fmt(_now()), kind, http_status, message[:500], severity))
     await conn.execute("DELETE FROM mam_errors WHERE occurred_at < ?", (_fmt(_now() - timedelta(days=ERRORS_KEPT_DAYS)),))
 
 
@@ -246,9 +305,17 @@ async def _save_cookie(conn: aiosqlite.Connection, cfg: Settings, value: str) ->
 
 async def test_cookie(conn: aiosqlite.Connection, base: Settings, mam_id: str,
                       transport: httpx.AsyncBaseTransport | None = None, sleep: SleepFn = asyncio.sleep) -> str:
-    """Prove a new cookie works with one small search, even during a pause. Returns the cookie to
-    save (the site may have replaced it). Raises MamUnavailable or ProviderError."""
+    """Prove a new cookie works with one small search. Returns the cookie to save (the site may have
+    replaced it). Raises MamUnavailable or ProviderError.
+
+    Works while the search is off or the old cookie is refused, since a new one may be the fix, but not
+    during a pause the site needs. It never turns the search back on, and its errors don't count."""
     async with _lock:
+        state = await _state(conn)
+        if (reason := _pause(state, mam_id)) and state.get("last_error_kind") != "auth":
+            minutes = math.ceil((_parse(state["paused_until"]) - _now()).total_seconds() / 60)
+            wait = f"{minutes} minutes" if minutes < 90 else f"{round(minutes / 60)} hours"
+            raise MamUnavailable(f"MyAnonamouse is paused ({reason}). Try again in about {wait}")
         answer, rotated = await _send(conn, base.MAM_SEARCHES_PER_DAY, "test", mam_id,
                                       lambda p: p.search("", newest_first=True, page_size=5), transport, sleep)
         if isinstance(answer, ProviderError):
@@ -256,7 +323,7 @@ async def test_cookie(conn: aiosqlite.Connection, base: Settings, mam_id: str,
             async with get_write_lock():
                 await _log_error(conn, "test", str(answer), answer.http_status)
                 # A refused cookie says nothing about the saved one. A site in trouble does.
-                if saved and not isinstance(answer, MamAuthError):
+                if not isinstance(answer, MamAuthError):
                     await _record_error(conn, answer, saved)
                 await conn.commit()
             raise answer
@@ -490,6 +557,9 @@ async def rolling_search(db_path: str | Path, base: Settings, transport: httpx.A
         if not cfg.mam_configured:
             result.skipped = "MAM_ID is not set"
             return result
+        if (await _state(conn)).get("off_at"):
+            result.skipped = "off after repeated errors"
+            return result
         target = daily_target(await _wanted_count(conn), cfg)
         runs_so_far = local.hour * 2 + local.minute // 30 + 1
         due = math.ceil(target * runs_so_far / RUNS_PER_DAY) - await _count_since(conn, midnight, "rolling")
@@ -579,6 +649,9 @@ async def scan_recent(db_path: str | Path, base: Settings, transport: httpx.Asyn
             return result
         started = _now()
         state = await _state(conn)
+        if state.get("off_at"):
+            result.skipped = "off after repeated errors"
+            return result
         last = state.get("last_recent_scan")
         # An hour of overlap for uploads still being indexed; startDate is a whole day anyway.
         since = _parse(last) - timedelta(hours=1) if last else started - timedelta(days=RECENT_FIRST_DAYS)
@@ -657,7 +730,8 @@ async def mam_status(conn: aiosqlite.Connection, cfg: Settings) -> dict[str, Any
             "found": row["found"] or 0, "pass_days": cfg.MAM_PASS_DAYS,
             "searches_today": await _count_since(conn, _now() - timedelta(days=1)),
             "daily_limit": cfg.MAM_SEARCHES_PER_DAY, "last_recent_scan": state.get("last_recent_scan"),
-            "paused": _pause(state, cfg)}
+            "paused": _pause(state, cfg.MAM_ID),
+            "off": {"since": state["off_at"], "reason": state.get("off_reason", "")} if state.get("off_at") else None}
 
 
 async def mam_health(conn: aiosqlite.Connection, cfg: Settings) -> HealthResult | None:
@@ -665,6 +739,8 @@ async def mam_health(conn: aiosqlite.Connection, cfg: Settings) -> HealthResult 
     if not cfg.mam_configured:
         return None
     state = await _state(conn)
+    if state.get("off_at"):
+        return HealthResult(MamProvider.name, "broken", None, True, f"turned off: {state.get('off_reason')}")
     error = state.get("last_error")
     if error:
         status = "broken" if state.get("last_error_kind") == "auth" else "degraded"

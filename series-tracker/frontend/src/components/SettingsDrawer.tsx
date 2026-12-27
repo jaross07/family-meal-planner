@@ -469,9 +469,24 @@ function VmBackupSection() {
 const MAM_KIND: Record<string, string> = { recent: "New uploads", rolling: "Slow search", manual: "Check from a book", test: "Key test" };
 
 function MamErrorSection() {
+  const app = useApp();
+  const { busy, run } = useAction();
+  const off = app.mam?.off;
   const errors = useLoad(() => api.get<MamError[]>("/api/mam/errors"), []);
   return (
     <Section title="MyAnonamouse errors" action={<button className="btn btn-ghost btn-sm" onClick={errors.reload} aria-label="Reload"><RefreshCw className="h-4 w-4" /></button>}>
+      {off && (
+        <div className="mb-3 space-y-2 rounded-md border border-red-900/60 bg-red-950/40 px-3 py-2 text-sm text-red-200">
+          <div>
+            Turned off {fmtTimestamp(off.since)}: {off.reason}. Nothing is sent to the site until you turn it back on. The error
+            count then starts from zero.
+          </div>
+          <button className="btn btn-sm" disabled={busy !== null}
+            onClick={async () => { if (await run("resume", () => api.post("/api/mam/resume"), "MyAnonamouse search is back on")) app.changed(); }}>
+            {busy ? <Spinner className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />} Turn back on
+          </button>
+        </div>
+      )}
       {errors.loading && !errors.data && <Loading />}
       {errors.error && <ErrorBox error={errors.error} retry={errors.reload} />}
       {errors.data?.length === 0 && <Empty>No errors in the last 90 days.</Empty>}

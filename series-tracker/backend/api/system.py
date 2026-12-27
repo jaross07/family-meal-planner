@@ -23,7 +23,7 @@ from backend.config import Settings
 from backend.db import get_write_lock
 from backend.jobs import JOBS, backup_status
 from backend.login import is_admin, require_admin
-from backend.mam import MamUnavailable, test_cookie
+from backend.mam import MamUnavailable, mam_health, test_cookie
 from backend.providers.base import ProviderError
 from backend.providers.mam import MamProvider
 from backend.vm_backup_status import vm_backup_status
@@ -85,8 +85,16 @@ async def providers_health(request: Request, conn: aiosqlite.Connection = Depend
     providers = await fetch_all(conn, "SELECT * FROM provider_health ORDER BY provider_name")
     cfg = base_settings(request)
     # MyAnonamouse is for admins, and its last status means nothing once it is turned off.
-    if not is_admin(request) or not (await current_settings(request, conn)).mam_configured:
+    current = await current_settings(request, conn)
+    if not is_admin(request) or not current.mam_configured:
         providers = [p for p in providers if p["provider_name"] != MamProvider.name]
+    elif (mam := await mam_health(conn, current)) is not None:
+        # From the last answer rather than the last health run, so a shutoff shows at once.
+        row = next((p for p in providers if p["provider_name"] == mam.provider_name), None)
+        if row is None:
+            providers.append(row := {"provider_name": mam.provider_name, "schema_valid": 1, "last_checked_at": None,
+                                     "last_healthy_at": None})
+        row.update(status=mam.status, http_status=mam.http_status, error_message=mam.error_message)
     return {"providers": providers, "backup": await backup_status(conn, cfg),
             "vm_backup": vm_backup_status(cfg.VM_BACKUP_STATUS_DIR)}
 

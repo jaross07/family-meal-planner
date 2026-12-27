@@ -162,7 +162,8 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   "MyAnonamouse search"). "Check now" works. The first 06:25 look at new uploads failed on
   2026-12-27 for an unknown reason, because the error wasn't kept. Check that the next mornings'
   `mam_recent` in `/api/health` doesn't say `stopped_early`; if it does, the reason is in Settings →
-  Jobs & backups → MyAnonamouse errors. The slow search takes about four weeks to cover every
+  Jobs & backups → MyAnonamouse errors. Too many errors turn the search off until an admin turns it
+  back on there. The slow search takes about four weeks to cover every
   missing book. (2026-12-27)
 
 ### To do

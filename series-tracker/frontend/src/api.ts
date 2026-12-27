@@ -211,6 +211,8 @@ export interface MamStatus {
   last_recent_scan: string | null;
   /** Why searches are paused, or null. */
   paused: string | null;
+  /** Set when too many errors turned the search off, until an admin turns it back on. */
+  off: { since: string; reason: string } | null;
 }
 
 /** GET /api/mam/errors, newest first. */

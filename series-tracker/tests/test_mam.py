@@ -275,7 +275,8 @@ async def test_an_error_pauses_everything(tmp_path: Path, answer: httpx.Response
 
     upstream.answer = None
     fixed = cfg.model_copy(update={"MAM_ID": "cookie-2"})
-    assert (await scan_recent(cfg.db_path, fixed, transport)).searched == 1  # a new cookie ends the pause
+    # A new cookie ends the pause after a refusal, not one for a site in trouble.
+    assert (await scan_recent(cfg.db_path, fixed, transport)).searched == (1 if health == "broken" else 0)
 
 
 async def test_cookie_is_tested_saved_and_replaced(tmp_path: Path) -> None:
@@ -587,3 +588,111 @@ async def test_errors_are_kept_for_admins_and_the_missed_day_is_read_later(tmp_p
     assert [(e["kind"], e["http_status"]) for e in errors] == [("recent", None), ("recent", 503)]
     assert "paused" in errors[0]["message"] and "maintenance" in errors[1]["message"]
     assert "cookie-1" not in str(errors)
+
+
+async def later(cfg: Any, hours: float) -> None:
+    """Time passes: everything stored about the site gets older."""
+    async with open_db(cfg.db_path) as conn:
+        shift = f"-{int(hours * 3600)} seconds"
+        await conn.execute("UPDATE mam_errors SET occurred_at = datetime(occurred_at, ?)", (shift,))
+        await conn.execute("UPDATE mam_state SET value = datetime(value, ?) WHERE key IN ('paused_until', 'off_at')", (shift,))
+        await conn.commit()
+
+
+async def mam_state(cfg: Any) -> dict[str, str]:
+    return {r["key"]: r["value"] for r in await rows(cfg.db_path, "SELECT * FROM mam_state")}
+
+
+async def test_waits_grow_and_six_failures_turn_it_off(tmp_path: Path) -> None:
+    cfg = mam_settings(tmp_path, LOGIN_REQUIRED=True)
+    ids = await wanted_library(cfg)
+    upstream = Mam()
+    upstream.answer = httpx.Response(503, text="maintenance")
+    transport = httpx.MockTransport(upstream)
+    for sent, wait in enumerate((25 / 60, 1, 3, 6, 12), start=1):
+        await scan_recent(cfg.db_path, cfg, transport)
+        await later(cfg, wait - 0.05)
+        await scan_recent(cfg.db_path, cfg, transport)
+        assert len(upstream.requests) == sent and "off_at" not in await mam_state(cfg)  # still waiting
+        await later(cfg, 0.1)
+    await scan_recent(cfg.db_path, cfg, transport)
+    assert len(upstream.requests) == 6 and "6 searches failed" in (await mam_state(cfg))["off_reason"]
+
+    await later(cfg, 100)  # it doesn't run out, and the site being back changes nothing
+    upstream.answer = None
+    for result in (await scan_recent(cfg.db_path, cfg, transport), await rolling_search(cfg.db_path, cfg, transport)):
+        assert result.skipped == "off after repeated errors"
+    async with open_db(cfg.db_path) as conn:
+        with pytest.raises(mam.MamUnavailable, match="off after repeated errors"):
+            await mam.check_book(conn, cfg, ids["Soulsmith"], transport)
+    assert len(upstream.requests) == 6
+
+    _, client = await make_client(cfg, upstream)
+    async with client:
+        await sign_in(client, "kid", "pw-kid")
+        assert (await client.post("/api/mam/resume")).status_code == 403
+    _, admin = await make_client(cfg, upstream)
+    async with admin:
+        await sign_in(admin, "Justin", "pw-justin")
+        assert (await admin.get("/api/availability/status")).json()["mam"]["off"]["reason"]
+        health = {p["provider_name"]: p for p in (await admin.get("/api/providers/health")).json()["providers"]}
+        assert health["myanonamouse"]["status"] == "broken" and "turned off" in health["myanonamouse"]["error_message"]
+        assert (await admin.post("/api/mam/resume")).json() == {"resumed": True}
+        assert (await admin.post("/api/mam/resume")).json() == {"resumed": False}
+        status = (await admin.get("/api/availability/status")).json()["mam"]
+        assert status["off"] is None and status["paused"] is None
+        assert len((await admin.get("/api/mam/errors")).json()) >= 6  # still listed
+    upstream.answer = httpx.Response(503)
+    await scan_recent(cfg.db_path, cfg, transport)
+    assert len(upstream.requests) == 7 and "off_at" not in await mam_state(cfg)  # counted from zero
+
+
+@pytest.mark.parametrize("status", [403, 429])
+async def test_two_serious_errors_turn_it_off(tmp_path: Path, status: int) -> None:
+    cfg = mam_settings(tmp_path)
+    await wanted_library(cfg)
+    upstream = Mam()
+    upstream.answer = httpx.Response(status)
+    transport = httpx.MockTransport(upstream)
+    await scan_recent(cfg.db_path, cfg, transport)
+    await later(cfg, 49)  # too long ago to count with the next one
+    await scan_recent(cfg.db_path, cfg, transport)
+    assert "off_at" not in await mam_state(cfg)
+    await later(cfg, 25)
+    await scan_recent(cfg.db_path, cfg, transport)
+    assert len(upstream.requests) == 3 and "off_at" in await mam_state(cfg)
+    # A tested new key is saved but doesn't turn it on; only a wait the site needs stops the test.
+    upstream.answer = None
+    async with open_db(cfg.db_path) as conn:
+        if status == 429:
+            with pytest.raises(mam.MamUnavailable, match="about 12 hours"):
+                await mam.test_cookie(conn, cfg, "cookie-2", transport)
+            await mam.resume(conn)
+            await conn.commit()
+            assert (await mam.mam_status(conn, cfg))["paused"]  # the wait still runs out
+        else:
+            await mam.test_cookie(conn, cfg, "cookie-2", transport)
+            assert (await mam.mam_status(conn, cfg))["off"]
+
+
+async def test_key_tests_and_new_keys_respect_the_site(tmp_path: Path) -> None:
+    cfg = mam_settings(tmp_path)
+    await wanted_library(cfg)
+    upstream = Mam()
+    transport = httpx.MockTransport(upstream)
+    async with open_db(cfg.db_path) as conn:
+        upstream.answer = httpx.Response(403)
+        for _ in range(7):
+            with pytest.raises(ProviderError):
+                await mam.test_cookie(conn, cfg, "typo", transport)
+        assert "off_at" not in await mam_state(cfg)  # tests don't count
+        upstream.answer = httpx.Response(429)
+        with pytest.raises(ProviderError):
+            await mam.test_cookie(conn, cfg, "good", transport)
+        sent = len(upstream.requests)
+        upstream.answer = None
+        with pytest.raises(mam.MamUnavailable, match="Try again in about 12 hours"):
+            await mam.test_cookie(conn, cfg, "good", transport)
+    other = cfg.model_copy(update={"MAM_ID": "cookie-2"})
+    assert "paused" in ((await scan_recent(cfg.db_path, other, transport)).stopped_early or "")
+    assert len(upstream.requests) == sent
