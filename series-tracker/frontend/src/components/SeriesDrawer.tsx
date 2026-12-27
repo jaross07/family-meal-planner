@@ -288,7 +288,7 @@ function BoxSetButton({ book, onSaved }: { book: Book; onSaved: () => void }) {
   const valid = from.trim() !== "" && to.trim() !== "" && start >= 0 && end >= start && end <= 10000;
 
   async function save(body: { start: number | null; end: number | null }) {
-    const msg = body.start === null ? "Back to working it out" : `Holds books ${body.start} to ${body.end}`;
+    const msg = body.start === null ? "Cleared. Checking Audible for the range now; reload in a minute." : `Holds books ${body.start} to ${body.end}`;
     if (await run("box", () => api.put(`/api/books/${book.id}/box-range`, body), msg)) {
       setOpen(false);
       onSaved();

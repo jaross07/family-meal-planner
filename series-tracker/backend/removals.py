@@ -215,6 +215,9 @@ async def mark_items_gone(conn: aiosqlite.Connection, item_ids: list[str], remov
         f"WHERE b.is_omnibus = 1 AND b.abs_item_id IN ({marks})", item_ids)
     box_series = [r["series_id"] for r in await cursor.fetchall()]
     await cursor.close()
+    for series_id in box_series:
+        # Books no set held any more before this one went are missing, not part of this decision.
+        await release_uncovered_volumes(conn, series_id)
     cursor = await conn.execute(
         f"UPDATE books SET ownership_status = ?, abs_item_id = NULL, pending_ingest_at = NULL "
         f"WHERE abs_item_id IN ({marks}) AND ownership_status IN ('owned', 'owned_via_omnibus')",

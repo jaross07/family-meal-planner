@@ -20,7 +20,7 @@ from backend.crypto import SettingsCryptoError, decrypt_secret
 from backend.db import get_write_lock, init_db, open_db
 from backend.edition_coverage import refresh_edition_coverage
 from backend.matcher import apply_omnibus_ownership, fold_same_position, rebuild_search_index
-from backend.normalize import normalize_text, parse_sequence
+from backend.normalize import author_key, normalize_text, parse_sequence
 from backend.removals import apply_vanished_items, fetch_user_progress, store_user_progress
 
 logger = logging.getLogger(__name__)
@@ -593,6 +593,21 @@ async def sync_abs_library(
                                     )
                                     author_by_abs[abs_author_id] = alias_id
                                 return alias_id
+
+                        # "JRR Tolkien" here, "J. R. R. Tolkien" followed under Audible's spelling.
+                        # Two authors that Audiobookshelf keeps apart stay apart.
+                        for other_norm, (other_id, other_abs) in list(author_by_norm.items()):
+                            if author_key(other_norm) == author_key(norm) and (abs_author_id is None or other_abs is None):
+                                if abs_author_id:
+                                    await conn.execute(
+                                        "UPDATE authors SET abs_author_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                        (abs_author_id, other_id),
+                                    )
+                                    author_by_abs[abs_author_id] = other_id
+                                    author_by_norm[other_norm] = (other_id, abs_author_id)
+                                author_by_norm[norm] = author_by_norm[other_norm]
+                                author_norm_by_id.setdefault(other_id, set()).add(norm)
+                                return other_id
 
                         new_id = str(uuid.uuid4())
                         await conn.execute(

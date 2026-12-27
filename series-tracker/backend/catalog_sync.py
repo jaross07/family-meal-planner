@@ -69,7 +69,7 @@ from backend.matcher import (
     title_ratio,
     upsert_upstream_book,
 )
-from backend.normalize import normalize_text, parse_sequence
+from backend.normalize import author_key, normalize_text, parse_sequence
 from backend.providers import build_providers
 from backend.providers.abs_community import ABSCommunityProvider
 from backend.providers.apple_books import AppleBooksProvider
@@ -171,21 +171,21 @@ async def discover_audible_series_asin(
         candidates = list((await audible.get_products(asins)).values())
     elif books:
         hits = await audible.search(title=books[0]["title"], author=author_name, page_size=10)
-        wanted_author = normalize_text(author_name)
+        wanted_author = author_key(author_name)
         candidates = [
             h for h in hits
             if title_ratio(h.title, books[0]["title"]) >= 0.88
-            and any(normalize_text(a) == wanted_author for a in h.authors)
+            and any(author_key(a) == wanted_author for a in h.authors)
         ]
     picked = _pick_series_ref([ref for book in candidates for ref in book.series], title)
     if picked:
         return picked
     # Last resort (e.g. only an omnibus is owned): search by series name + author and accept a
     # series relationship whose name matches.
-    wanted_author = normalize_text(author_name)
+    wanted_author = author_key(author_name)
     refs = []
     for hit in await audible.search(keywords=title, author=author_name, page_size=20):
-        if any(normalize_text(a) == wanted_author for a in hit.authors):
+        if any(author_key(a) == wanted_author for a in hit.authors):
             refs.extend(hit.series)
     return _pick_series_ref(refs, title)
 

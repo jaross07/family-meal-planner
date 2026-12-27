@@ -22,6 +22,12 @@ def normalize_text(value: str | None) -> str:
     return _WHITESPACE_RE.sub(" ", text).strip()
 
 
+def author_key(name: str | None) -> str:
+    """An author's name for comparison, spaces and dots aside: "J.R.R. Tolkien", "J. R. R. Tolkien"
+    and "JRR Tolkien" are one name."""
+    return normalize_text(name).replace(" ", "")
+
+
 def parse_sequence(sequence: str | None) -> tuple[float | None, bool, float | None, float | None]:
     """Parse ABS/catalog sequence strings into (sequence_num, is_omnibus, start, end)."""
     if not sequence:

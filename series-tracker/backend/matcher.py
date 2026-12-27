@@ -919,7 +919,7 @@ async def release_uncovered_volumes(conn: aiosqlite.Connection, series_id: str, 
     volumes = await _fetch_all(
         conn,
         """
-        SELECT b.id, b.edition_type FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
+        SELECT b.id, b.edition_type, b.release_date FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
         WHERE b.ownership_status = 'owned_via_omnibus' AND b.abs_item_id IS NULL
         """,
         (series_id,),
@@ -939,8 +939,10 @@ async def release_uncovered_volumes(conn: aiosqlite.Connection, series_id: str, 
                 edition == volume["edition_type"] and start <= place["sequence_num"] <= end
                 for edition, start, end in ranges[sid])
         if not covered:
-            await conn.execute("UPDATE books SET ownership_status = ?, match_confidence = 'exact' WHERE id = ?",
-                               (status, volume["id"]))
+            # Owned books count as released, whatever their date; this one goes by its date again.
+            await conn.execute(
+                "UPDATE books SET ownership_status = ?, match_confidence = 'exact', release_status = ? WHERE id = ?",
+                (status, classify_release(volume["release_date"], date.today()), volume["id"]))
             released += 1
     return released
 
@@ -1372,6 +1374,10 @@ async def _fold_into(conn: aiosqlite.Connection, up: aiosqlite.Row, owned: aiosq
         (new_asin, json.dumps(alts) if alts else None, up["isbn"], up["hardcover_book_id"],
          None if is_tba(up["release_date"]) else up["release_date"], owned["id"]),
     )
+    if up["omnibus_locked"] and not owned["omnibus_locked"]:  # a box range someone typed in
+        await conn.execute(
+            "UPDATE books SET is_omnibus = 1, omnibus_start = ?, omnibus_end = ?, omnibus_locked = 1 WHERE id = ?",
+            (up["omnibus_start"], up["omnibus_end"], owned["id"]))
     for m in memberships:
         if owned["series_id"] is None:
             await conn.execute(

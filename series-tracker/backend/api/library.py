@@ -22,6 +22,7 @@ from backend.audit import audit, audit_changes
 from backend.auth import Actor, require_actor
 from backend.db import get_write_lock
 from backend.catalog_sync import sync_catalog
+from backend.config import Settings
 from backend.discovery import add_watch_author, add_watch_series, look_up_author, resolve_author
 from backend.edition_coverage import refresh_edition_coverage
 from backend.jobs import local_today
@@ -558,7 +559,7 @@ class BoxRangeIn(BaseModel):
 
 
 @router.put("/api/books/{book_id}/box-range")
-async def book_box_range(book_id: str, body: BoxRangeIn, actor: Actor = Depends(require_actor),
+async def book_box_range(book_id: str, body: BoxRangeIn, request: Request, actor: Actor = Depends(require_actor),
                          conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     """Say which books of its series a box set holds, when its title and number don't. The books in
     it then count as owned while the set is; the syncs leave a range set here alone."""
@@ -585,7 +586,19 @@ async def book_box_range(book_id: str, body: BoxRangeIn, actor: Actor = Depends(
                 await apply_omnibus_ownership(conn, place["series_id"])
             await refresh_edition_coverage(conn)
         await conn.commit()
+    if not changes["omnibus_locked"]:
+        _sync_series_now(request, await current_settings(request, conn), book["series_id"])  # the range Audible lists
     return {"id": book_id, **changes}
+
+
+def _sync_series_now(request: Request, cfg: Settings, series_id: str) -> None:
+    """One-series catalog sync in the background, instead of waiting for the nightly run."""
+    task = asyncio.create_task(sync_catalog(db_path=cfg.db_path, settings=cfg, transport=request.app.state.transport,
+                                            series_ids=[series_id], today=local_today(cfg)))
+    background: set[asyncio.Task[Any]] = request.app.state.background
+    background.add(task)
+    task.add_done_callback(background.discard)
+    task.add_done_callback(_log_task_failure)
 
 
 _UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
@@ -868,12 +881,7 @@ async def watch_link(body: WatchLinkIn, request: Request, actor: Actor = Depends
         await conn.commit()
     if found.kind == "series" and found.series_id:
         # Fill the series in now (one-series catalog sync) instead of at the nightly run.
-        task = asyncio.create_task(sync_catalog(db_path=cfg.db_path, settings=cfg, transport=request.app.state.transport,
-                                                series_ids=[found.series_id], today=local_today(cfg)))
-        background: set[asyncio.Task[Any]] = request.app.state.background
-        background.add(task)
-        task.add_done_callback(background.discard)
-        task.add_done_callback(_log_task_failure)
+        _sync_series_now(request, cfg, found.series_id)
     return {"asin": asin, **asdict(found)}
 
 

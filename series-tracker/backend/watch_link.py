@@ -37,7 +37,7 @@ from backend.matcher import (
     strict_title_ratio,
     upsert_upstream_book,
 )
-from backend.normalize import normalize_text, parse_sequence
+from backend.normalize import author_key, normalize_text, parse_sequence
 from backend.providers.audible import AudibleProvider
 from backend.providers.base import ProviderError
 from backend.providers.editions import is_placeholder
@@ -108,11 +108,11 @@ def parse_link(text: str) -> ParsedLink:
 
 def _best_audible_hit(hits: list[ProviderBook], title: str, authors: list[str]) -> ProviderBook | None:
     """The standard, complete edition whose title matches (word order counts) by one of the authors."""
-    wanted = {normalize_text(a) for a in authors if a}
+    wanted = {author_key(a) for a in authors if a}
     best: ProviderBook | None = None
     best_score = 0.0
     for hit in hits:
-        if wanted and not wanted & {normalize_text(a) for a in hit.authors}:
+        if wanted and not wanted & {author_key(a) for a in hit.authors}:
             continue
         if is_placeholder(hit) or hit.edition_type != "standard" or part_info(hit.title) != (None, None):
             continue
@@ -361,6 +361,9 @@ async def refresh_standalones(
                     if row is None:
                         continue
                     result.checked += 1
+                    if is_placeholder(book):  # stored before these were skipped
+                        await conn.execute("DELETE FROM books WHERE id = ?", (row["id"],))
+                        continue
                     if book.primary_series is not None and book.primary_series.name and book.authors \
                             and not await _series_ignored(conn, book):
                         series_id, _, _ = await _place_in_series(conn, book, ctx)

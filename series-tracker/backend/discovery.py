@@ -46,7 +46,7 @@ from backend.matcher import (
     strict_title_ratio,
     upsert_upstream_book,
 )
-from backend.normalize import normalize_text, parse_sequence
+from backend.normalize import author_key, normalize_text, parse_sequence
 from backend.providers.audible import AudibleProvider
 from backend.providers.editions import passes_guardrails
 from backend.providers.models import ProviderBook
@@ -71,11 +71,6 @@ async def _all(conn: aiosqlite.Connection, sql: str, params: tuple[Any, ...] = (
     rows = await cursor.fetchall()
     await cursor.close()
     return list(rows)
-
-
-def _squash(name: str) -> str:
-    """"J.R.R. Tolkien", "J. R. R. Tolkien" and "JRR Tolkien" are one name."""
-    return normalize_text(name).replace(" ", "")
 
 
 def plain_series_name(title: str | None) -> str:
@@ -111,7 +106,7 @@ async def resolve_author(conn: aiosqlite.Connection, name: str, create: bool = T
             return alias_row["id"]
     for other in await _all(conn, "SELECT id, name FROM authors a ORDER BY EXISTS "
                                   "(SELECT 1 FROM books b WHERE b.author_id = a.id) DESC, created_at"):
-        if _squash(other["name"]) == _squash(name):
+        if author_key(other["name"]) == author_key(name):
             return other["id"]
     if not create:
         return None
@@ -147,21 +142,21 @@ async def look_up_author(name: str, known: list[str], audible: AudibleProvider) 
     """Check a typed author name against Audible. ``known``: author names already in the tracker,
     which are suggested as well. Two searches at most: Audible's author search finds nothing for a
     misspelled name, its keyword search usually does (checked live December 27, 2026)."""
-    wanted = _squash(name)
+    wanted = author_key(name)
     counts: Counter[str] = Counter()
     for query in ({"author": name}, {"keywords": name}):
         for book in await audible.search(**query):
             # "Christopher Tolkien - editor", "Ulrike Raimer-Nolte - translator"
             counts.update(a for a in book.authors if not _ROLE_RE.search(a))
-        same = [n for n in counts if _squash(n) == wanted]
+        same = [n for n in counts if author_key(n) == wanted]
         if same:
             return AuthorLookup(max(same, key=lambda n: (normalize_text(n) == normalize_text(name), counts[n])))
     best: dict[str, tuple[float, int, str]] = {}
     for candidate in [*known, *counts]:
-        score = fuzz.ratio(wanted, _squash(candidate))
+        score = fuzz.ratio(wanted, author_key(candidate))
         if score >= NAME_SUGGEST:
             rank = (score, counts[candidate], candidate)
-            best[_squash(candidate)] = max(best.get(_squash(candidate), rank), rank)
+            best[author_key(candidate)] = max(best.get(author_key(candidate), rank), rank)
     return AuthorLookup(None, [r[2] for r in sorted(best.values(), reverse=True)[:3]])
 
 
@@ -448,10 +443,10 @@ async def discover_new_series(
                 )
                 known_asins = {r["audible_series_asin"] for r in known if r["audible_series_asin"]}
                 known_titles = {r["normalized_title"] for r in known}
-                wanted_author = _squash(author["name"])
+                wanted_author = author_key(author["name"])
                 async with get_write_lock():
                     for book in hits:
-                        if not any(_squash(a) == wanted_author for a in book.authors):
+                        if not any(author_key(a) == wanted_author for a in book.authors):
                             continue
                         if not passes_guardrails(book, cfg.allowed_languages_list):
                             continue
