@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -177,6 +178,22 @@ def test_auto_deploy_skips_backup_window(deploy_env) -> None:
                             "AUTO_DEPLOY_STATE_DIR": str(d["state"])},
                        capture_output=True, text=True)
     assert r.returncode == 0 and "backup window" in r.stdout and d["builds"]() == 0
+
+
+@needs_git
+def test_auto_deploy_waits_for_a_running_tracker_job(deploy_env) -> None:
+    d = deploy_env
+    assert d["run"]().returncode == 0 and d["builds"]() == 1
+    data = d["vm"] / "series-tracker" / "data"
+    data.mkdir(parents=True)
+    marker = data / "catalog-sync.running"
+    marker.write_text("x\n")
+    d["push"]("v2\n")
+    r = d["run"]()
+    assert r.returncode == 0 and "(catalog-sync)" in r.stdout and d["builds"]() == 1
+    old = time.time() - 40 * 60  # a leftover from a crash: ignored
+    os.utime(marker, (old, old))
+    assert d["run"]().returncode == 0 and d["builds"]() == 2
 
 
 @needs_git
