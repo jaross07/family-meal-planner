@@ -124,6 +124,17 @@ def test_release_matching_rules() -> None:
     assert score_release(book, "Will.Wight.Soulsmith.Unabridged.MP3") is not None
     assert score_release(book, "Cradle 2 - Soulsmith") is not None  # series name stands in for the author
     assert score_release(book, "Soulsmith") is None  # neither author nor series
+
+    # The surname alone isn't the author: here it is the narrator, Michael Beck (live, 2026-12-26).
+    beck = BookRef("r", "The Reckoning", "J. L. Beck", None)
+    assert score_release(beck, "John.Grisham-The.Reckoning.Michael.Beck-PoF") is None
+    assert score_release(beck, "J.L.Beck-The.Reckoning") is not None
+    assert score_release(BookRef("q", "Loyalists", "Brian J. Nordon", "Quest Academy", sequence=6),
+                         "Brian.J.Nordon-Quest.Academy.6-Loyalists") is not None
+    # Translations are left out.
+    envy = BookRef("e", "King of Envy", "Ana Huang", "Kings of Sin", sequence=5)
+    assert score_release(envy, "Ana Huang - King of Envy (Kings of Sin 5) Ungekuerzt") is None
+    assert score_release(envy, "Ana Huang - King of Envy (Kings of Sin 5) Unabridged") is not None
     assert score_release(book, "Will Wight - Unsouled") is None  # another book
     assert score_release(book, "Will Wight - Soulsmith (epub)") is None  # ebook
     assert score_release(book, "Will Wight - Soulsmith (Abridged)") is None
@@ -367,8 +378,10 @@ async def test_sweep_order_limit_and_recheck(tmp_path: Path) -> None:
         await conn.execute("UPDATE availability_checks SET checked_at = datetime(checked_at, '-8 days')")
         await conn.commit()
     upstream.searches.clear()
+    ebook = {**release("Will Wight - Soulsmith", "g-ebook"), "categories": [{"id": 7020, "name": "Books/EBook"}]}
+    upstream.results["wight soulsmith"] = [ebook]
     again = await sweep_usenet(cfg2.db_path, cfg2, transport=transport, sleep=no_sleep)
-    # Soulsmith finds nothing by author, so it is tried once more by series.
+    # Soulsmith finds only an ebook by author (from Books), so it is tried once more by series.
     assert [s["query"][0] for s in upstream.searches] == ["wight soulsmith", "cradle soulsmith", "wight blackflame"]
     assert again.searched == 2 and len(sleeps) == 1
 
