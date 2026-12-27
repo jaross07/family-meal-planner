@@ -56,7 +56,7 @@ if snaps:
     echo "Restored to $out (files/, databases/, extra/). See docs/SEEDBOX_BACKUP.md, \"Restore\", for putting an app back."
     ;;
   *)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
