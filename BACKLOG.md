@@ -151,6 +151,9 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   mis-tagged: "01 The Lies of Locke Lamora" and "02 Red Seas Under Red Skies" both carry the ASIN of
   The Republic of Thieves; eight are plain and "(Dramatized)" folders tagged as the same edition. Fix
   the ASINs in Audiobookshelf, and check which item "Delete from server" would delete for such a book.
+- **Elantris is listed twice** (laptop test, 2026-12-27): owned, and again as missing under its UK
+  listing (B008CQW70U). Two US editions share #1 in The Cosmere, and the UK listing is paired with
+  whichever Audible names first. `link_regional_titles` could prefer the owned one.
 - **Watch Goodreads links.** Track a book by link reads Goodreads pages without an API
   (PR 15); Goodreads can start blocking it at any time. If links stop matching, the tracker
   falls back to the title in the link and asks to confirm. (2026-12-20)
