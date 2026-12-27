@@ -1,5 +1,6 @@
 import { Loader2, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ApiError } from "../api";
 import { cls } from "../util";
 
@@ -195,7 +196,9 @@ export function Drawer({
 
 export function Modal({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
   useEscape(onClose);
-  return (
+  // In <body>, so it covers the page wherever it was opened from (a z-index around the button would
+  // otherwise trap it under its neighbours).
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
       <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-lg border border-stone-700 bg-stone-900 shadow-2xl">
@@ -207,7 +210,8 @@ export function Modal({ title, onClose, children }: { title: ReactNode; onClose:
         </header>
         <div className="p-4">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

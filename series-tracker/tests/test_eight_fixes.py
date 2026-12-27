@@ -133,6 +133,17 @@ async def test_foreign_edition_joined_to_the_wrong_book_before_is_moved(tmp_path
     assert alts == {"US8": '["INTL"]', "US85": None}
 
 
+async def test_owned_foreign_edition_gives_the_wrong_book_back(tmp_path: Path) -> None:
+    """The international edition is the owned copy, and the novella was folded into it before."""
+    cfg = settings(tmp_path, AUDIBLE_REGIONS="us,uk")
+    await seed(cfg.db_path, "Diana Gabaldon", "Outlander", [{"title": BLOOD, "sequence": "8", "asin": "INTL"}],
+               audible_series_asin="OUT")
+    await execute(cfg, """UPDATE books SET alt_asins_json = '["US85"]' WHERE asin = 'INTL'""")
+    for _ in range(2):
+        await catalog(cfg, outlander())
+        assert await states(cfg) == {BLOOD: "owned", LEAF: "missing"}
+
+
 # -- 3. box sets ------------------------------------------------------------------------------------
 
 

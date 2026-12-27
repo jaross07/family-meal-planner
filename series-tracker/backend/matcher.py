@@ -1214,9 +1214,19 @@ async def reconcile_owned_duplicates(
 
 async def detach_moved_asins(conn: aiosqlite.Connection, listing: dict[str, float | None], book: ProviderBook) -> int:
     """A foreign edition once joined to the wrong listing (by a wrong number upstream) and now
-    paired with ``book``: take its ASIN off the other listing's row, or the two would be folded."""
+    paired with ``book``: take its ASIN off the other listing's row, or the two would be folded. When
+    the foreign edition is the owned one, the wrong listing's ASIN is on its row instead: that comes
+    off, so the other book gets a row of its own again."""
     moved = 0
     for asin in book.regional_asins:
+        own = await _fetch_one(conn, "SELECT * FROM books WHERE asin = ?", (asin,))
+        if own is not None and book.asin in listing:
+            alts = _alt_asins(own)
+            kept = [a for a in alts if a not in listing or listing[a] == listing[book.asin]]
+            if kept != alts:
+                await conn.execute("UPDATE books SET alt_asins_json = ? WHERE id = ?",
+                                   (json.dumps(kept) if kept else None, own["id"]))
+                moved += 1
         for row in await _fetch_all(
             conn,
             "SELECT * FROM books WHERE asin IS NOT NULL AND asin <> ? AND alt_asins_json IS NOT NULL "
