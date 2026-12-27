@@ -202,9 +202,7 @@ Nothing yet.
 
 ### To do
 
-- **Update cloudflared** when convenient (2026.11.1 → 2026.12.2 was available 2026-12-20).
-  `latest` isn't re-pulled by auto-deploy: `docker compose pull cloudflared && docker compose
-  up -d cloudflared`. All sites drop for a few seconds. (2026-12-20)
+Nothing yet.
 
 ### Enhancements / ideas
 
