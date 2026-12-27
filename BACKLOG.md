@@ -142,16 +142,15 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   (PR 15); Goodreads can start blocking it at any time. If links stop matching, the tracker
   falls back to the title in the link and asks to confirm. (2026-12-20)
 
+- **Watch the MyAnonamouse search.** On since 2026-12-26 (`backend/mam.py`, docs/DEPLOY.md
+  "MyAnonamouse search"). Check that `mam_recent` in `/api/health` stops saying `truncated` after a
+  morning or two, that "Check now" finds a book known to be on the site, and that a few "On
+  MyAnonamouse" matches are the right book. The slow search takes about four weeks to cover every
+  missing book. (2026-12-27)
+
 ### To do
 
-- **Turn on the MyAnonamouse search.** Built 2026-12-27 (`backend/mam.py`) and off until a
-  `MAM_ID` is saved. Justin can now make the
-  session (2026-12-26); steps are in docs/DEPLOY.md, "MyAnonamouse search". It has only been tested against made-up answers, so on the first real
-  day check: Test & Save works from the VM, "MyAnonamouse new uploads" (Settings → Jobs) reports a
-  sensible number of uploads and isn't `truncated` (more than 500 since the last look), a few "On
-  MyAnonamouse" matches are the right book, and the site's session list shows only the tracker
-  using that session. The slow search takes about four weeks to cover every missing book.
-  Audible deals were dropped from Phase 2 (now under ideas). (2026-12-27)
+Nothing yet.
 
 ### Enhancements / ideas
 
