@@ -42,11 +42,17 @@ USENET = "usenet"
 # Bump when the matching rules change: Usenet books checked as "none" by older rules are searched
 # again on the next sweep. 1: author initials, translations, cut-short releases, real subtitles,
 # numbers with zeros, "Book N" (December 27, 2026).
-RULES_VERSION = 1
+RULES_VERSION = 2  # 2: raw file posts and tiny releases left out (December 27, 2026)
 # Even a low-bitrate audiobook is about 0.2 MB a minute (~28 kbps); well below that, a release is a
 # sample, one part, or an ebook, not the whole book ("An Echo in the Bone" at 74 MB for ~45 hours).
 MIN_MB_PER_MINUTE = 0.12
 INCOMPLETE_PENALTY = 0.3
+# Smaller than any whole audiobook (a 1-hour novella at 32 kbps is ~14 MB): a single track or a
+# par2/nzb file post ("Voyager": thirteen 10 MB MP3 tracks, 2026-12-27).
+MIN_RELEASE_BYTES = 20_000_000
+# A raw Usenet subject for one file of a post, not a release: yEnc, or a quoted file name
+# ('Diana Gabaldon (Outlander 07)"An Echo in the Bone.par2"').
+_FILE_POST = re.compile(r'\byenc\b|"[^"]*\.(?:par2|nzb|mp3|m4a|m4b|aac|flac|rar|zip|7z|r\d\d|\d{3})"', re.IGNORECASE)
 # Running-sweep marker in the data folder; scripts/auto-deploy.sh waits while it is fresh.
 SWEEP_MARKER = "usenet-sweep.running"
 SWEEP_SPACING_SECONDS = 15.0  # between two sweep searches: light on Prowlarr and the indexers
@@ -301,6 +307,13 @@ def filed_as_audio(release: Release) -> bool:
     return bool(set(_tokens(release.title)) & _AUDIO)
 
 
+def whole_release(release: Release) -> bool:
+    """False for one file of a post (a track, a par2) rather than the whole book."""
+    if release.size_bytes is not None and 0 < release.size_bytes < MIN_RELEASE_BYTES:
+        return False
+    return not _FILE_POST.search(release.title or "")
+
+
 def looks_incomplete(size_bytes: int | None, runtime_minutes: int | None) -> bool:
     """A release far too small for the book's length (both known)."""
     if not size_bytes or not runtime_minutes:
@@ -316,7 +329,7 @@ def match_releases(book: BookRef, releases: list[Release]) -> list[tuple[Release
         if rel.guid in seen:
             continue
         seen.add(rel.guid)
-        if not filed_as_audio(rel):
+        if not filed_as_audio(rel) or not whole_release(rel):
             continue
         score = score_release(book, rel.title)
         if score is not None:
@@ -564,9 +577,12 @@ async def sweep_candidates(conn: aiosqlite.Connection, source: str, recheck_days
     shouldn't push a book back a week), then the oldest check; none checked recently.
 
     A check without a query is a match that came from elsewhere (MyAnonamouse's new uploads), so the
-    book itself still counts as never searched. With ``rules_version``, a "none" made by older matching
+    book itself still counts as never searched. With ``rules_version``, a search made by older matching
     rules is due too, right after the failed ones (Usenet only: MyAnonamouse has a daily request cap)."""
-    stale = "(c.status = 'none' AND c.rules_version < ?)" if rules_version is not None else "0"
+    # A "found" from older rules may be a wrong match (The Reckoning), so it is due too; a found with no
+    # query came from MyAnonamouse's upload scan, not from a search, and is handled above.
+    stale = ("((c.status = 'none' OR (c.status = 'found' AND c.query IS NOT NULL)) AND c.rules_version < ?)"
+             if rules_version is not None else "0")
     cursor = await conn.execute(
         f"""SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence,
                    b.runtime_minutes
