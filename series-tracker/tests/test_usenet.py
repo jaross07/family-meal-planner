@@ -140,11 +140,12 @@ def test_release_matching_rules() -> None:
     assert score_release(envy, "Ana Huang - King of Envy (Kings of Sin 5) Ungekuerzt") is None
     assert score_release(envy, "Ana Huang - King of Envy (Kings of Sin 5) Unabridged") is not None
     assert score_release(envy, "Ana Huang - King of Envy [German]") is None
-    assert score_release(envy, "Ana Huang - King of Envy - German") is None
+    assert score_release(envy, "Ana Huang - King of Envy - German Edition") is None
     # A language name that is a name: the author's, or a narrator's in the middle of the name.
     searcher = BookRef("t", "The Searcher", "Tana French", None)
     assert score_release(searcher, "Tana French - The Searcher [m4b]") is not None
     assert score_release(envy, "Ana Huang - King of Envy - read by Dawn French - m4b") is not None
+    assert score_release(envy, "Ana.Huang-King.of.Envy.Dawn.French") is not None  # narrator last
 
     # Far too small for the book's length: still listed, but last and flagged.
     assert looks_incomplete(74_000_000, 2700) and not looks_incomplete(900_000_000, 2700)

@@ -62,9 +62,11 @@ _FOREIGN = frozenset({"ungekurzt", "ungekuerzt", "gekurzt", "gekuerzt", "horbuch
                       "francais", "espanol", "castellano", "audiolibro", "italiano", "nederlands",
                       "luisterboek", "lektor"})
 # Language names that are also surnames ("read by Dawn French", "Tana French"): a translation only in
-# brackets ("[German]") or as the last word of the name.
+# brackets ("[German]") or right before "edition", "version" or "audiobook" ("German Edition"). Not
+# as the last word: release names often end with the narrator.
 _LANGUAGE_NAMES = frozenset({"german", "french", "dutch", "polish", "spanish", "italian"})
 _BRACKETED = re.compile(r"[\(\[\{]([^\)\]\}]*)[\)\]\}]")
+_LANGUAGE_EDITION = re.compile(r"\b(german|french|dutch|polish|spanish|italian)\s+(?:edition|version|audiobook|audio)\b")
 _NUMBER = re.compile(r"\d+")
 # An explicit position in a release name: "book 5", "volume 05", "vol 5", "part 2".
 _POSITION = re.compile(r"\b(?:book|volume|vol|part)\s+0*(\d{1,3})\b")
@@ -143,13 +145,13 @@ def author_key(author_name: str | None) -> str:
 
 
 def _is_translation(release_title: str, rel_tokens: list[str], book_words: set[str]) -> bool:
-    """A release of another language: "Ungekuerzt", "Hoerbuch", or a language name in brackets or at
-    the end ("King of Envy [German]"). Words of the book's own title, series or author don't count."""
+    """A release of another language: "Ungekuerzt", "Hoerbuch", or a language name in brackets or as
+    "German Edition" ("King of Envy [German]"). Words of the book's own title, series or author don't
+    count."""
     if (set(rel_tokens) & _FOREIGN) - book_words:
         return True
     marked = {t for inner in _BRACKETED.findall(release_title) for t in _tokens(inner)}
-    if rel_tokens:
-        marked.add(rel_tokens[-1])
+    marked |= set(_LANGUAGE_EDITION.findall(" ".join(rel_tokens)))
     return bool((marked & _LANGUAGE_NAMES) - book_words)
 
 
