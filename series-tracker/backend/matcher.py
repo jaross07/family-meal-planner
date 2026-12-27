@@ -1260,7 +1260,7 @@ async def drop_placeholder_rows(
 ) -> int:
     """Remove books stored earlier from Audible's placeholder listings (never sold). A row that also
     stands for a real listing (joined to it before, or the same title at the same number) becomes
-    that one (keeping its title), so it is not announced as new and stays ignored if it was. Books in the library, being
+    that one, so it is not announced as new and stays ignored if it was. Books in the library, being
     acquired, marked owned by hand or ignored stay."""
     real = {b.asin: b for b, _ in listed if b.asin}
     dropped = 0
@@ -1277,15 +1277,19 @@ async def drop_placeholder_rows(
              and strict_title_ratio(b.title, row["title"]) >= FUZZY_CROSS_SERIES), None)
         if book is not None:
             rest = [a for a in alts if a != book.asin]
+            # The real title, unless the placeholder's says more: "Gauntlet Wars: Mind Raider" is sold as
+            # just "Gauntlet Wars", and without the rest it passes for an owned sibling (laptop test,
+            # December 27, 2026).
+            title = book.title
+            if _has_subtitle(row["title"]) and not _has_subtitle(title) and clean_title(row["title"]) == clean_title(title):
+                title = row["title"]
             try:
                 await conn.execute(
-                    # The title stays: the placeholder's can say more ("Gauntlet Wars: Mind Raider", sold
-                    # as just "Gauntlet Wars"), and without it the book passes for an owned sibling
-                    # (laptop test, December 27, 2026). Its made-up date (2200) becoming the real one
-                    # is no news to send out.
-                    "UPDATE books SET asin = ?, alt_asins_json = ?, publisher = ?, release_date = ? WHERE id = ?",
-                    (book.asin, json.dumps(rest) if rest else None, book.publisher, iso_date(book.release_date),
-                     row["id"]))
+                    # Its made-up date (2200) becoming the real one is no news to send out.
+                    "UPDATE books SET asin = ?, alt_asins_json = ?, title = ?, normalized_title = ?, publisher = ?, "
+                    "release_date = ? WHERE id = ?",
+                    (book.asin, json.dumps(rest) if rest else None, title, normalize_text(title) or "untitled",
+                     book.publisher, iso_date(book.release_date), row["id"]))
                 continue
             except sqlite3.IntegrityError:
                 pass  # the real listing already has a row of its own

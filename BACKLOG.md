@@ -144,6 +144,11 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   that only counted as owned through a box set that is gone or doesn't hold them, so look over any
   sudden additions to Missing. For a set it still gets wrong, press the small books icon next to
   "Owned" in the series page and type the range.
+- **Library items that share an ASIN** (laptop test, 2026-12-27). 14 books have more than one
+  Audiobookshelf item with the same ASIN, and each sync links the book to a different one. Some look
+  mis-tagged: "01 The Lies of Locke Lamora" and "02 Red Seas Under Red Skies" both carry the ASIN of
+  The Republic of Thieves; eight are plain and "(Dramatized)" folders tagged as the same edition. Fix
+  the ASINs in Audiobookshelf, and check which item "Delete from server" would delete for such a book.
 - **Watch Goodreads links.** Track a book by link reads Goodreads pages without an API
   (PR 15); Goodreads can start blocking it at any time. If links stop matching, the tracker
   falls back to the title in the link and asks to confirm. (2026-12-20)

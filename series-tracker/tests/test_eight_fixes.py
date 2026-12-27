@@ -76,7 +76,8 @@ async def test_placeholder_listings_are_skipped_and_old_ones_cleared(tmp_path: P
                          [{"title": "Dragonflight", "sequence": "1", "asin": "P1"}], audible_series_asin="PERN")
         if stored_before:
             # Seen first as a placeholder, with the real listing joined to it: the real one stays.
-            await add_book(cfg, "two", "Dragonquest", "2", ids["series"], asin="X2", alt_asins_json='["P2"]',
+            # An old working title goes.
+            await add_book(cfg, "two", "Working Title", "2", ids["series"], asin="X2", alt_asins_json='["P2"]',
                            publisher=PLACEHOLDER, release_date="2200-01-01")
             await add_book(cfg, "three", "Never Recorded", "3", ids["series"], asin="X3", publisher=PLACEHOLDER)
         await catalog(cfg, pern())
