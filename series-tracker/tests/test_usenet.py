@@ -168,6 +168,14 @@ def test_release_matching_rules() -> None:
                          "Will Wight - Cradle 2 - Soulsmith (Graphic Audio)") is None  # a dramatization
     assert score_release(BookRef("t", "The Book Thief", "Markus Zusak", None), "Markus Zusak - Thief") is None
 
+    # One file of a post, or a single track, is not the book (live, 2026-12-27).
+    voyager = BookRef("v", "Voyager", "Diana Gabaldon", "Outlander", sequence=3)
+    posts = [Release("t", 'Series - yEnc "Diana Gabaldon - (Outlander 3) Voyager - D26.09-20.mp3"', "x", 1, 10_623_340, None, 1, None, None, "usenet", []),
+             Release("p", 'Diana Gabaldon (Outlander 03)"Voyager.par2"', "x", 1, 67_402_400, None, 1, None, None, "usenet", []),
+             Release("w", "Diana Gabaldon - Outlander 03 - Voyager [m4b]", "x", 1, 1_500_000_000, None, 1, None, None, "usenet", []),
+             Release("s", "Diana Gabaldon - Outlander 03 - Voyager sample", "x", 1, 9_000_000, None, 1, None, None, "usenet", [])]
+    assert [r.guid for r, _ in match_releases(voyager, posts)] == ["w"]
+
     # Far too small for the book's length: still listed, but last and flagged.
     assert looks_incomplete(74_000_000, 2700) and not looks_incomplete(900_000_000, 2700)
     assert not looks_incomplete(74_000_000, None) and not looks_incomplete(None, 2700)
@@ -247,17 +255,17 @@ def test_release_matching_rules() -> None:
     assert build_query("Unsouled: Cradle, Book 1", "Will Wight") == "wight unsouled"
     assert build_query("Book", "J.R.R. Tolkien Jr.") == "tolkien book"
 
-    rels = [Release("a", "Will Wight - Soulsmith", "x", 1, 1, "2025-01-01", 1, None, None, "usenet", []),
-            Release("b", "Will Wight - Cradle 2 - Soulsmith [m4b]", "x", 1, 1, "2025-01-01", 9, None, None, "usenet", []),
-            Release("a", "Will Wight - Soulsmith", "y", 1, 1, "2025-01-01", 1, None, None, "usenet", []),
-            Release("c", "Something else", "x", 1, 1, None, 1, None, None, "usenet", [])]
+    rels = [Release("a", "Will Wight - Soulsmith", "x", 1, 400_000_000, "2025-01-01", 1, None, None, "usenet", []),
+            Release("b", "Will Wight - Cradle 2 - Soulsmith [m4b]", "x", 1, 400_000_000, "2025-01-01", 9, None, None, "usenet", []),
+            Release("a", "Will Wight - Soulsmith", "y", 1, 400_000_000, "2025-01-01", 1, None, None, "usenet", []),
+            Release("c", "Something else", "x", 1, 400_000_000, None, 1, None, None, "usenet", [])]
     assert [r.guid for r, _ in match_releases(book, rels)] == ["b", "a"]
 
     # Books (7000) is searched too, but only a release whose name says it's audio is kept from it.
-    books = [Release("e", "Will Wight - Soulsmith", "x", 1, 1, None, 1, None, None, "usenet", [7000, 7020]),
-             Release("f", "Will Wight - Soulsmith (Unabridged)", "x", 1, 1, None, 1, None, None, "usenet", [7000]),
-             Release("g", "Will Wight - Soulsmith", "x", 1, 1, None, 1, None, None, "usenet", [7000, 3030]),
-             Release("h", "Will Wight - Soulsmith", "x", 1, 1, None, 1, None, None, "usenet", [100042])]
+    books = [Release("e", "Will Wight - Soulsmith", "x", 1, 400_000_000, None, 1, None, None, "usenet", [7000, 7020]),
+             Release("f", "Will Wight - Soulsmith (Unabridged)", "x", 1, 400_000_000, None, 1, None, None, "usenet", [7000]),
+             Release("g", "Will Wight - Soulsmith", "x", 1, 400_000_000, None, 1, None, None, "usenet", [7000, 3030]),
+             Release("h", "Will Wight - Soulsmith", "x", 1, 400_000_000, None, 1, None, None, "usenet", [100042])]
     assert sorted(r.guid for r, _ in match_releases(book, books)) == ["f", "g", "h"]
 
     assert strip_api_key(f"{PROWLARR}/7/download?apikey=k&link=abc") == f"{PROWLARR}/7/download?link=abc"
@@ -455,12 +463,16 @@ async def test_sweep_order_limit_and_recheck(tmp_path: Path) -> None:
     cfg2 = cfg.model_copy(update={"USENET_SWEEP_PER_NIGHT": 10})
     assert (await sweep_usenet(cfg2.db_path, cfg2, transport=transport, sleep=no_sleep)).searched == 0
 
-    # A "none" from older matching rules is due again at once; a "found" is not.
+    # A search from older matching rules is due again at once, found or not (a wrong match may stand).
     async with open_db(cfg.db_path) as conn:
         await conn.execute("UPDATE availability_checks SET rules_version = 0")
         await conn.commit()
         due = await sweep_candidates(conn, "usenet", 7, 10, rules_version=RULES_VERSION)
-        assert [b.title for b in due] == ["Soulsmith"]
+        assert [b.title for b in due] == ["Soulsmith", "Blackflame"]
+        # A stricter rule (no widening since version 1) rechecks only the find.
+        await conn.execute("UPDATE availability_checks SET rules_version = 1")
+        due = await sweep_candidates(conn, "usenet", 7, 10, rules_version=RULES_VERSION)
+        assert [b.title for b in due] == ["Blackflame"]
         assert await sweep_candidates(conn, "usenet", 7, 10) == []  # MyAnonamouse: no rules recheck
         await conn.execute("UPDATE availability_checks SET rules_version = ?", (RULES_VERSION,))
         await conn.commit()
