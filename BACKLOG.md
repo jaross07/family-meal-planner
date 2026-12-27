@@ -131,7 +131,9 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   missing books take about two weeks. Check Settings → Jobs for its result, and the indexers'
   API usage in Prowlarr; lower the limit if an indexer runs out of daily calls (a book with no results costs a second search, by series name). Also check a few
   "On Usenet" matches are the right book (the match needs every title word plus the author's
-  surname or the series name). (2026-12-21)
+  surname or the series name). Since 2026-12-27 a release far too small for the book's length is
+  marked "Looks incomplete" (lengths fill in from Audible at each series' next catalog sync), and
+  books checked "none" by older matching rules are searched again first (`RULES_VERSION`). (2026-12-21)
 - **Check the first Usenet send gets filed.** Usenet is set up on the VM and a real send worked
   (2026-12-26: "Sean Oswald - Unique" downloaded in SABnzbd). Confirm the organizer files it and
   the book leaves Acquiring for owned after the next ABS sync. Acquiring lasts 24 hours; if
@@ -153,16 +155,15 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   (PR 15); Goodreads can start blocking it at any time. If links stop matching, the tracker
   falls back to the title in the link and asks to confirm. (2026-12-20)
 
+- **Watch the MyAnonamouse search.** On since 2026-12-26 (`backend/mam.py`, docs/DEPLOY.md
+  "MyAnonamouse search"). Check that `mam_recent` in `/api/health` stops saying `truncated` after a
+  morning or two, that "Check now" finds a book known to be on the site, and that a few "On
+  MyAnonamouse" matches are the right book. The slow search takes about four weeks to cover every
+  missing book. (2026-12-27)
+
 ### To do
 
-- **Turn on the MyAnonamouse search.** Built 2026-12-27 (`backend/mam.py`) and off until a
-  `MAM_ID` is saved. Justin can now make the
-  session (2026-12-26); steps are in docs/DEPLOY.md, "MyAnonamouse search". It has only been tested against made-up answers, so on the first real
-  day check: Test & Save works from the VM, "MyAnonamouse new uploads" (Settings → Jobs) reports a
-  sensible number of uploads and isn't `truncated` (more than 500 since the last look), a few "On
-  MyAnonamouse" matches are the right book, and the site's session list shows only the tracker
-  using that session. The slow search takes about four weeks to cover every missing book.
-  Audible deals were dropped from Phase 2 (now under ideas). (2026-12-27)
+Nothing yet.
 
 ### Enhancements / ideas
 

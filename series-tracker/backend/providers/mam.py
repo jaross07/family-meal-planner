@@ -4,6 +4,8 @@ The site lists the few endpoints that automation may use; using any other can co
 account, so :data:`SEARCH_URL` is the only address this client can call. It never downloads a
 torrent. Requests are never retried here: backend/mam.py paces them and pauses after an error.
 
+Written from the site's own page for the endpoint (Justin's copy, December 27, 2026).
+
 Sign-in is a ``mam_id`` session cookie made for this service alone (Preferences > Security on the
 site) and tied to the VM's IP. The site can hand back a replacement cookie with any answer; it is
 kept in :attr:`rotated` for the caller to save.
@@ -118,7 +120,7 @@ def parse_torrent(row: Any) -> MamTorrent | None:
         authors=[_text(a) for a in _embedded(row.get("author_info")) if a],
         narrators=[_text(n) for n in _embedded(row.get("narrator_info")) if n],
         series=series,
-        filetype=_text(row.get("filetype")), tags=_text(row.get("tags")),
+        filetype=_text(row.get("filetype") or row.get("filetypes")), tags=_text(row.get("tags")),
         language=_text(row.get("lang_code")).upper(),
         size_bytes=parse_size(row.get("size")),
         added=_text(row.get("added")) or None,
@@ -159,7 +161,7 @@ class MamProvider(BaseProvider):
         body = {
             "tor": {
                 "text": text,
-                "srchIn": {k: "true" for k in ("title", "author", "narrator", "series")},
+                "srchIn": ["title", "author", "narrator", "series"],
                 "searchType": "active",
                 "searchIn": "torrents",
                 "main_cat": [str(AUDIOBOOKS)],
@@ -169,8 +171,8 @@ class MamProvider(BaseProvider):
                 "hash": "",
                 "sortType": "dateDesc" if newest_first else "default",
                 "startNumber": str(offset),
-                "perpage": str(page_size),
-            }
+            },
+            "perpage": page_size,  # beside "tor", not in it: there it is ignored and a page is 20
         }
         try:
             resp = await self.request("POST", SEARCH_URL, json=body, headers={"Cookie": f"mam_id={self.rotated or self.mam_id}"})
@@ -200,6 +202,7 @@ class MamProvider(BaseProvider):
         torrents = [t for t in map(parse_torrent, rows) if t is not None]
         if rows and not torrents and not any(isinstance(r, dict) and r.get("id") and r.get("title") is not None for r in rows):
             raise SchemaError(self.name, "no usable torrent in the answer", http_status=resp.status_code)
-        total = _int(payload.get("found"))
-        return MamPage(torrents, len(rows), total if total is not None else _int(payload.get("total")),
+        # Not "total": that is only what the server has loaded so far, and grows with later pages.
+        total = _int(payload.get("total_found"))
+        return MamPage(torrents, len(rows), total if total is not None else _int(payload.get("found")),
                        [str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")])

@@ -418,6 +418,14 @@ def _release_date(product: dict[str, Any]) -> str | None:
     return release or issue
 
 
+def _minutes(value: Any) -> int | None:
+    try:
+        minutes = int(value)
+    except (TypeError, ValueError):
+        return None
+    return minutes if minutes > 0 else None
+
+
 def parse_product(product: dict[str, Any], region: str | None = None) -> ProviderBook:
     title = (product.get("title") or "").strip()
     subtitle = (product.get("subtitle") or "").strip() or None
@@ -451,6 +459,7 @@ def parse_product(product: dict[str, Any], region: str | None = None) -> Provide
         price_list=price_list,
         price_sale=price_sale,
         price_currency=currency,
+        runtime_minutes=_minutes(product.get("runtime_length_min")),
     )
     return apply_edition_type(book)
 

@@ -14,7 +14,11 @@ from backend.availability import (
     build_query,
     fallback_query,
     main_title,
+    RULES_VERSION,
+    SWEEP_MARKER,
+    looks_incomplete,
     match_releases,
+    sweep_candidates,
     score_release,
     sweep_usenet,
 )
@@ -61,6 +65,7 @@ class Usenet(ABSLogin):
         self.sab_answer: dict[str, Any] = {"status": True, "nzo_ids": ["SABnzbd_nzo_1"]}
         self.sab_cats = ["*", "audiobooks", "tv"]
         self.redirect_to_indexer = False
+        self.sab_times_out = False
         self.indexer_requests: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -94,6 +99,8 @@ class Usenet(ABSLogin):
                 return httpx.Response(200, json={"categories": self.sab_cats})
             if params["mode"] == "addfile":
                 self.sab_added.append(request)
+                if self.sab_times_out:
+                    raise httpx.ReadTimeout("no answer", request=request)
                 return httpx.Response(200, json=self.sab_answer)
         return super().__call__(request)
 
@@ -135,6 +142,40 @@ def test_release_matching_rules() -> None:
     envy = BookRef("e", "King of Envy", "Ana Huang", "Kings of Sin", sequence=5)
     assert score_release(envy, "Ana Huang - King of Envy (Kings of Sin 5) Ungekuerzt") is None
     assert score_release(envy, "Ana Huang - King of Envy (Kings of Sin 5) Unabridged") is not None
+    assert score_release(envy, "Ana Huang - King of Envy [German]") is None
+    assert score_release(envy, "Ana Huang - King of Envy - German Edition") is None
+    # A language name that is a name: the author's, or a narrator's in the middle of the name.
+    searcher = BookRef("t", "The Searcher", "Tana French", None)
+    assert score_release(searcher, "Tana French - The Searcher [m4b]") is not None
+    assert score_release(envy, "Ana Huang - King of Envy - read by Dawn French - m4b") is not None
+    assert score_release(envy, "Ana.Huang-King.of.Envy.Dawn.French") is not None  # narrator last
+
+    # From the review of 2026-12-27.
+    zahn = BookRef("z", "Star Wars: Heir to the Empire", "Timothy Zahn", "Star Wars: Legends", sequence=1)
+    assert score_release(zahn, "Timothy Zahn - Star Wars - Dark Force Rising [m4b]") is None
+    assert score_release(zahn, "Timothy Zahn - Star Wars - Heir to the Empire [m4b]") is not None
+    thrawn = BookRef("z", "Star Wars: Heir to the Empire", "Timothy Zahn", "The Thrawn Trilogy", sequence=1)
+    assert score_release(thrawn, "Timothy Zahn - Star Wars - Dark Force Rising [m4b]") is None
+    hunter = BookRef("p", "The Primal Hunter 9: A LitRPG Adventure", "Zogarth", "The Primal Hunter", sequence=9)
+    assert score_release(hunter, "Zogarth - The Primal Hunter 09 [m4b]") is not None
+    hwfwm = BookRef("h", "He Who Fights with Monsters, Book 2", "Shirtaloon", "He Who Fights with Monsters", sequence=2)
+    assert score_release(hwfwm, "Shirtaloon - He Who Fights with Monsters 2 [m4b]") is not None
+    assert score_release(hwfwm, "Shirtaloon - He Who Fights with Monsters 3 [m4b]") is None
+    assert score_release(BookRef("u", "Unsouled: Cradle, Book 1", "Will Wight", "Cradle", sequence=1),
+                         "Will Wight - Unsouled (Unabridged) 64 kbps") is not None
+    assert score_release(BookRef("l", "Elantris", "Brandon Sanderson", None), "[Audiobook] Sanderson - Elantris") is not None
+    assert score_release(BookRef("s", "Soulsmith", "Will Wight", "Cradle", sequence=2),
+                         "Will Wight - Cradle 2 - Soulsmith (Graphic Audio)") is None  # a dramatization
+    assert score_release(BookRef("t", "The Book Thief", "Markus Zusak", None), "Markus Zusak - Thief") is None
+
+    # Far too small for the book's length: still listed, but last and flagged.
+    assert looks_incomplete(74_000_000, 2700) and not looks_incomplete(900_000_000, 2700)
+    assert not looks_incomplete(74_000_000, None) and not looks_incomplete(None, 2700)
+    echo = BookRef("o", "An Echo in the Bone", "Diana Gabaldon", "Outlander", sequence=7, runtime_minutes=2700)
+    pair = [Release("small", "Diana Gabaldon - Outlander 07 - An Echo in the Bone", "x", 1, 74_000_000, None, 50, None, None, "usenet", []),
+            Release("full", "Diana Gabaldon - Outlander 07 - An Echo in the Bone", "x", 1, 1_400_000_000, None, 1, None, None, "usenet", [])]
+    ranked = match_releases(echo, pair)
+    assert [r.guid for r, _ in ranked] == ["full", "small"] and ranked[0][1] - ranked[1][1] >= 0.29
     assert score_release(book, "Will Wight - Unsouled") is None  # another book
     assert score_release(book, "Will Wight - Soulsmith (epub)") is None  # ebook
     assert score_release(book, "Will Wight - Soulsmith (Abridged)") is None
@@ -335,6 +376,41 @@ async def test_failed_sends_are_recorded_and_the_key_never_leaks(tmp_path: Path)
     assert len(upstream.sab_added) == 2  # the refused one and the one that worked; the bad NZB never got there
 
 
+async def test_send_without_an_answer_counts_as_sent(tmp_path: Path) -> None:
+    """SABnzbd took the upload but didn't answer: the job may be queued, so a second press must not
+    download it twice (review, 2026-12-27)."""
+    cfg = usenet_settings(tmp_path)
+    ids = await wanted_library(cfg)
+    upstream = Usenet()
+    upstream.results["wight soulsmith"] = [release("Will Wight - Soulsmith", "g1")]
+    upstream.sab_times_out = True
+    _, client = await make_client(cfg, upstream)
+    async with client:
+        assert (await client.post(f"/api/books/{ids['Soulsmith']}/usenet/search", headers=M2M)).status_code == 200
+        resp = await client.post(f"/api/books/{ids['Soulsmith']}/usenet/send", json={"guid": "g1"}, headers=M2M)
+        assert resp.status_code == 200 and "look in SABnzbd" in resp.json()["warning"]
+        again = await client.post(f"/api/books/{ids['Soulsmith']}/usenet/send", json={"guid": "g1"}, headers=M2M)
+        assert again.status_code == 409
+    assert len(upstream.sab_added) == 1
+
+
+async def test_whole_book_for_one_part_is_sent_without_the_parts_asin(tmp_path: Path) -> None:
+    cfg = usenet_settings(tmp_path)
+    ids = await wanted_library(cfg)
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE books SET title = 'Soulsmith (Part 2 of 2)', normalized_title = 'soulsmith part 2 of 2' "
+                           "WHERE id = ?", (ids["Soulsmith"],))
+        await conn.commit()
+    upstream = Usenet()
+    upstream.results["wight soulsmith"] = [release("Will Wight - Soulsmith [m4b]", "whole")]
+    _, client = await make_client(cfg, upstream)
+    async with client:
+        assert (await client.post(f"/api/books/{ids['Soulsmith']}/usenet/search", headers=M2M)).status_code == 200
+        resp = await client.post(f"/api/books/{ids['Soulsmith']}/usenet/send", json={"guid": "whole"}, headers=M2M)
+        assert resp.status_code == 200, resp.text
+    assert "B01SOULSM1" not in upstream.sab_added[0].url.params["nzbname"]
+
+
 async def test_not_configured(tmp_path: Path) -> None:
     cfg = make_settings(tmp_path)
     ids = await wanted_library(cfg)
@@ -350,6 +426,11 @@ async def test_not_configured(tmp_path: Path) -> None:
 # -- nightly sweep ------------------------------------------------------------------------------
 
 
+async def _due(cfg: Any) -> list[BookRef]:
+    async with open_db(cfg.db_path) as conn:
+        return await sweep_candidates(conn, "usenet", cfg.USENET_RECHECK_DAYS, 10, rules_version=RULES_VERSION)
+
+
 async def test_sweep_order_limit_and_recheck(tmp_path: Path) -> None:
     cfg = usenet_settings(tmp_path, USENET_SWEEP_PER_NIGHT=1)
     ids = await wanted_library(cfg)
@@ -362,16 +443,27 @@ async def test_sweep_order_limit_and_recheck(tmp_path: Path) -> None:
         sleeps.append(seconds)
 
     async with open_db(cfg.db_path) as conn:  # Soulsmith was checked yesterday
-        await conn.execute("INSERT INTO availability_checks (book_id, source, checked_at, status) "
-                           "VALUES (?, 'usenet', datetime('now', '-1 day'), 'none')", (ids["Soulsmith"],))
+        await conn.execute("INSERT INTO availability_checks (book_id, source, checked_at, status, rules_version) "
+                           "VALUES (?, 'usenet', datetime('now', '-1 day'), 'none', ?)", (ids["Soulsmith"], RULES_VERSION))
         await conn.commit()
     first = await sweep_usenet(cfg.db_path, cfg, transport=transport, sleep=no_sleep)
+    assert not (Path(cfg.db_path).parent / SWEEP_MARKER).exists()  # removed when the sweep ends
     assert first.searched == 1 and first.found == 1 and first.found_titles == ["Blackflame"]
     assert [s["query"] for s in upstream.searches] == [["wight blackflame"]]
 
     # Both checked within USENET_RECHECK_DAYS: nothing to do.
     cfg2 = cfg.model_copy(update={"USENET_SWEEP_PER_NIGHT": 10})
     assert (await sweep_usenet(cfg2.db_path, cfg2, transport=transport, sleep=no_sleep)).searched == 0
+
+    # A "none" from older matching rules is due again at once; a "found" is not.
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE availability_checks SET rules_version = 0")
+        await conn.commit()
+        due = await sweep_candidates(conn, "usenet", 7, 10, rules_version=RULES_VERSION)
+        assert [b.title for b in due] == ["Soulsmith"]
+        assert await sweep_candidates(conn, "usenet", 7, 10) == []  # MyAnonamouse: no rules recheck
+        await conn.execute("UPDATE availability_checks SET rules_version = ?", (RULES_VERSION,))
+        await conn.commit()
 
     # A week later both are due again; oldest first, spaced out.
     async with open_db(cfg.db_path) as conn:
@@ -384,6 +476,24 @@ async def test_sweep_order_limit_and_recheck(tmp_path: Path) -> None:
     # Soulsmith finds only an ebook by author (from Books), so it is tried once more by series.
     assert [s["query"][0] for s in upstream.searches] == ["wight soulsmith", "cradle soulsmith", "wight blackflame"]
     assert again.searched == 2 and len(sleeps) == 1
+
+    # A library sync removes a book while the sweep is on its way: the sweep goes on.
+    async with open_db(cfg.db_path) as conn:
+        await conn.execute("UPDATE availability_checks SET checked_at = datetime(checked_at, '-8 days')")
+        await conn.commit()
+    order = await _due(cfg2)
+    assert len(order) == 2
+    gone = order[1].id  # removed after the first search, before its own
+
+    async def delete_next(seconds: float) -> None:
+        async with open_db(cfg.db_path) as other:
+            await other.execute("DELETE FROM availability_checks WHERE book_id = ?", (gone,))
+            await other.execute("DELETE FROM availability_hits WHERE book_id = ?", (gone,))
+            await other.execute("DELETE FROM books WHERE id = ?", (gone,))
+            await other.commit()
+
+    last = await sweep_usenet(cfg2.db_path, cfg2, transport=transport, sleep=delete_next)
+    assert last.errors == 0 and last.searched == 1
 
 
 async def test_sweep_stops_on_repeated_errors_and_keeps_old_hits(tmp_path: Path) -> None:

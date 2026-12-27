@@ -40,6 +40,7 @@ class ProviderBook:
     sale_countries: list[str] | None = None  # country codes; None when the provider doesn't say
     # ASINs of the same book's listings in other regions (its UK title), set by the catalog sync.
     regional_asins: list[str] = field(default_factory=list)
+    runtime_minutes: int | None = None  # the audiobook's length (Audible runtime_length_min)
     # Deal awareness (Audible only; NULL/None when unknown)
     audible_plus: bool | None = None
     price_list: float | None = None
