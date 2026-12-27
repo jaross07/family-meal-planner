@@ -139,14 +139,19 @@ function MamSection({ book, data, onData }: { book: UsenetTarget; data: Availabi
               ? `Checked ${relativeAge(check.checked_at)}: ${hits.length} matching`
               : `${hits.length} matching among new uploads. The book itself hasn't been searched yet.`}
         </span>
-        <button className="btn btn-sm" onClick={checkNow} disabled={checking}>
+        <button className="btn btn-sm" onClick={checkNow} disabled={checking || !!app.mam?.off}>
           {checking ? <Spinner className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5" />}
           {check?.query ? "Check again" : "Check now"}
         </button>
       </div>
-      {(error || app.mam?.paused) && (
+      {(error || app.mam?.off || app.mam?.paused) && (
         <div className="rounded-md border border-red-900/60 bg-red-950/40 px-3 py-2 text-sm text-red-200">
-          {error ?? `Searches are paused: ${app.mam?.paused}`}
+          {error ?? (app.mam?.off ? `Searches are off: ${app.mam.off.reason}. ` : `Searches are paused: ${app.mam?.paused}`)}
+          {!error && app.mam?.off && (
+            <button className="underline" onClick={app.openJobs}>
+              Review the errors
+            </button>
+          )}
         </div>
       )}
       {check?.status === "error" && !error && <div className="text-xs text-red-300">The last search failed: {check.error}</div>}

@@ -20,6 +20,8 @@ export interface AppActions {
   /** MyAnonamouse search; null for people who aren't admins or when it isn't set up. */
   mam: MamStatus | null;
   openUsenet: (book: UsenetTarget) => void;
+  /** Open Settings on the jobs tab, where the MyAnonamouse errors are. */
+  openJobs: () => void;
   /** Something changed: refresh the header counts. */
   changed: () => void;
   /** Bumped by changed(): open drawers reload when something else edited the data. */
@@ -37,6 +39,7 @@ export const AppCtx = createContext<AppActions>({
   usenet: null,
   mam: null,
   openUsenet: () => {},
+  openJobs: () => {},
   changed: () => {},
   version: 0,
   profileId: null,

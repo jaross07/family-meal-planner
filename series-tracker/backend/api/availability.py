@@ -20,7 +20,7 @@ from backend.auth import Actor, require_actor
 from backend.availability import AlreadySent, SendError, availability_for, search_usenet, send_to_sabnzbd, usenet_status
 from backend.db import get_write_lock
 from backend.login import is_admin, require_admin
-from backend.mam import MAM, MamUnavailable, check_book, mam_status, recent_errors
+from backend.mam import MAM, MamUnavailable, check_book, mam_status, recent_errors, resume
 from backend.providers.base import ProviderError
 
 router = APIRouter()
@@ -48,6 +48,17 @@ async def availability_status(request: Request, conn: aiosqlite.Connection = Dep
 async def mam_errors(conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
     """The newest failed MyAnonamouse requests, for admins. /api/health only shows counts."""
     return await recent_errors(conn)
+
+
+@router.post("/api/mam/resume", dependencies=[Depends(require_admin)])
+async def mam_resume(actor: Actor = Depends(require_actor), conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, bool]:
+    """Turn the search back on after too many errors turned it off."""
+    async with get_write_lock():
+        resumed = await resume(conn)
+        if resumed:
+            await audit(conn, actor, "setting", "MAM_ID", "resumed")
+        await conn.commit()
+    return {"resumed": resumed}
 
 
 @router.get("/api/books/{book_id}/availability")

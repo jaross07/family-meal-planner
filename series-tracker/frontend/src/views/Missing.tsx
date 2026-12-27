@@ -5,7 +5,7 @@ import { Cover, CopyButton, DealBadges, EditionBadge, SlipBadge } from "../compo
 import { MamBadge, UsenetBadge, type UsenetChange } from "../components/Usenet";
 import { Empty, ErrorBox, Loading, Spinner, Toggle, errorText, useLoad, useToast } from "../components/ui";
 import { useApp } from "../context";
-import { cls, fmtDate, seqLabel } from "../util";
+import { cls, fmtDate, relativeAge, seqLabel } from "../util";
 
 const PAGE = 150;
 
@@ -157,6 +157,17 @@ export function MissingView() {
           <RefreshCw className="h-4 w-4" />
         </button>
       </div>
+
+      {app.mam?.off && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-red-900/60 bg-red-950/90 px-4 py-2 text-sm text-red-100">
+          <span className="min-w-0 flex-1">
+            MyAnonamouse search turned itself off {relativeAge(app.mam.off.since)}: {app.mam.off.reason}.
+          </span>
+          <button className="btn btn-sm" onClick={app.openJobs}>
+            Review the errors
+          </button>
+        </div>
+      )}
 
       {selected.size > 0 && (
         <div className="flex items-center gap-2 border-b border-amber-900/60 bg-amber-950/90 px-4 py-2 text-sm">

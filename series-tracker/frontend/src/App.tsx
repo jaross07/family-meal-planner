@@ -129,6 +129,8 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
     loadProfiles();
   }, [loadStats, loadHealth, loadProfiles]);
 
+  // The health check runs every minute, so a shutoff also reaches a page that stays open.
+  const mamHealth = providers.find((p) => p.provider_name === "myanonamouse")?.status;
   useEffect(() => {
     api.get<{ usenet: UsenetStatus; mam: MamStatus | null }>("/api/availability/status").then(
       (r) => {
@@ -140,7 +142,7 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
         setMam(null);
       },
     );
-  }, [version]);
+  }, [version, mamHealth]);
 
   const needsReview = stats?.needs_review ?? 0;
 
@@ -165,16 +167,21 @@ export default function App({ me, onSignOut }: { me: Me; onSignOut: () => void }
       usenet,
       mam,
       openUsenet: (book: UsenetTarget) => setUsenetBook(book),
+      openJobs: () => {
+        setUsenetBook(null);
+        setSettingsTab("system");
+      },
       changed: () => {
         setVersion((v) => v + 1);
         void loadStats();
+        void loadHealth();
       },
       version,
       profileId,
       username: me.username,
       admin,
     }),
-    [loadStats, profileId, version, me.username, admin, usenet, mam],
+    [loadStats, loadHealth, profileId, version, me.username, admin, usenet, mam],
   );
 
   async function onSearchPick(hit: SearchHit) {
