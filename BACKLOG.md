@@ -138,6 +138,22 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   (2026-12-26: "Sean Oswald - Unique" downloaded in SABnzbd). Confirm the organizer files it and
   the book leaves Acquiring for owned after the next ABS sync. Acquiring lasts 24 hours; if
   downloads take longer, the book comes back to Missing. (2026-12-21)
+- **Check the eight small tracker fixes once they're live** (2026-12-27, `tests/test_eight_fixes.py`).
+  The first ABS sync turns any ignored book that is in the library into owned. The next catalog sync
+  clears stored Audible placeholders, moves the Outlander international edition from #8.5 to #8, and
+  reads what a box set holds from Audible's own number: Dirty Broken Savages and Forbidden Desires
+  should cover books 1-4, Mage Errant's Publisher's Pack 1-2. It also puts books back on Missing
+  that only counted as owned through a box set that is gone or doesn't hold them, so look over any
+  sudden additions to Missing. For a set it still gets wrong, press the small books icon next to
+  "Owned" in the series page and type the range.
+- **Library items that share an ASIN** (laptop test, 2026-12-27). 14 books have more than one
+  Audiobookshelf item with the same ASIN, and each sync links the book to a different one. Some look
+  mis-tagged: "01 The Lies of Locke Lamora" and "02 Red Seas Under Red Skies" both carry the ASIN of
+  The Republic of Thieves; eight are plain and "(Dramatized)" folders tagged as the same edition. Fix
+  the ASINs in Audiobookshelf, and check which item "Delete from server" would delete for such a book.
+- **Elantris is listed twice** (laptop test, 2026-12-27): owned, and again as missing under its UK
+  listing (B008CQW70U). Two US editions share #1 in The Cosmere, and the UK listing is paired with
+  whichever Audible names first. `link_regional_titles` could prefer the owned one.
 - **Watch Goodreads links.** Track a book by link reads Goodreads pages without an API
   (PR 15); Goodreads can start blocking it at any time. If links stop matching, the tracker
   falls back to the title in the link and asks to confirm. (2026-12-20)
@@ -154,36 +170,6 @@ Nothing yet.
 
 ### Enhancements / ideas
 
-- **Skip Audible's placeholder listings.** Audible fills some series with entries that were never
-  sold (publisher "Series Advisor Placeholder", dated 2200). They show as TBA books that can't be
-  bought, often next to a real copy that is owned (9 in the Pern series). Workaround: set the
-  overlapping series to Ignored. (2026-12-24)
-- **A foreign edition Audible numbers wrongly can join the wrong book.** "Written in My Own
-  Heart's Blood (International Edition)" is numbered 8.5 in Outlander, so the regional pairing
-  (PR 25) attaches it to the 8.5 novella. Harmless unless that edition is owned; the pairing
-  could also compare titles. (2026-12-24)
-- **Box sets that don't say how many books they hold.** "Complete Series" and "Publisher's Pack"
-  only count for book 1, so later books in them can still show as missing (Dirty Broken Savages,
-  Forbidden Desires, Mage Errant). Workaround: number the set as a range in Audiobookshelf
-  ("1-3"), which the tracker follows. Could add a "this holds books 1 to N" setting. Also, when a box
-  set leaves the library, the books it covered stay marked as owned. (2026-12-24)
-- **"No longer wanted" outside the series page.** The button is on each owned book and on the
-  series in the series drawer. Books in no series (author page) and Up Next don't have it yet.
-  (2026-12-20)
-- **A removed book that comes back stays ignored.** If a book deleted through the removal list
-  is added to ABS again, the tracker keeps it ignored instead of owned; unignore it from its
-  series page. (2026-12-20)
-- **Following a misspelled author adds an empty author.** The Authors tab's "Follow an
-  author by name" creates the author if the name is unknown; a typo leaves an author with no
-  books that discovery searches every night. Could look the name up on Audible first.
-  (2026-12-20)
-- **A pasted link for an owned book can add a second series name.** If Audible names the
-  series differently from Audiobookshelf, tracking the link adds Audible's series next to
-  the ABS one. (2026-12-20)
-- **Matcher leftovers from Session 3:** a book loses its old series link when its main
-  series changes; the ABS sync doesn't move an existing book to a corrected author; a book
-  whose main series is ignored stays hidden even if another of its series is tracked.
-  (2026-12-19)
 - **Audible deal search.** Dropped from Phase 2 (Justin, 2026-12-21). Would show wanted books
   on sale or in Plus. The price capture exists but is shelved (`catalog_sync.capture_deals`,
   `--deals`; the Deals toggle hides while there's no data). (2026-12-20)

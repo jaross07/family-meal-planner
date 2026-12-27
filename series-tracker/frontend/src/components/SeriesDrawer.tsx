@@ -1,4 +1,4 @@
-import { BellRing, Check, EyeOff, Hourglass, Lock, Pencil, RotateCcw, Unlock, X } from "lucide-react";
+import { BellRing, Check, EyeOff, Hourglass, Library, Lock, Pencil, RotateCcw, Unlock, X } from "lucide-react";
 import { useState } from "react";
 import { api, type AuditRow, type Book, type EditionPref, type RemovalTargets, type SeriesDetail, type TrackingMode } from "../api";
 import { useApp } from "../context";
@@ -6,8 +6,8 @@ import { MODE_LABEL } from "../views/SeriesList";
 import { OWNED, bookState, cls, editionMatches, fmtDate, fmtTimestamp, seqLabel, splitEditionProgress } from "../util";
 import { Cover, CopyButton, DealBadges, EditionBadge, SlipBadge, StateBadge } from "./book";
 import { NoLongerWantedButton } from "./Removal";
+import { Drawer, Empty, ErrorBox, Field, Loading, Modal, Spinner, Tabs, Toggle, useAction, useLoad } from "./ui";
 import { MamBadge, UsenetBadge } from "./Usenet";
-import { Drawer, Empty, ErrorBox, Field, Loading, Spinner, Tabs, Toggle, useAction, useLoad } from "./ui";
 
 type Tab = "books" | "settings" | "audit";
 
@@ -198,7 +198,11 @@ function BooksTab({
                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <StateBadge book={b} />
                   <EditionBadge book={b} />
-                  {b.is_omnibus ? <span className="badge bg-stone-800 text-stone-300">Omnibus</span> : null}
+                  {b.is_primary && (b.is_omnibus || (b.on_server && OWNED.has(b.ownership_status))) ? (
+                    <BoxSetButton book={b} onSaved={() => { reload(); app.changed(); }} />
+                  ) : b.is_omnibus ? (
+                    <span className="badge bg-stone-800 text-stone-300">Box set</span>
+                  ) : null}
                   {b.narrator_mismatch ? <span className="badge bg-orange-950 text-orange-300">Narrator changed</span> : null}
                   {b.match_confidence === "fuzzy" && <span className="badge bg-stone-800 text-stone-400">fuzzy match</span>}
                   <DealBadges book={b} />
@@ -269,6 +273,72 @@ function BooksTab({
         })}
       </ul>
     </div>
+  );
+}
+
+/** Which books a box set holds. Shows the range on a box set; on another owned book, a small button
+ * to say it is one. The books in it count as owned while the set is. */
+function BoxSetButton({ book, onSaved }: { book: Book; onSaved: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const { busy, run } = useAction();
+  const known = !!book.is_omnibus && book.omnibus_start != null && book.omnibus_end != null;
+  const start = Number(from);
+  const end = Number(to);
+  const valid = from.trim() !== "" && to.trim() !== "" && start >= 0 && end >= start && end <= 10000;
+
+  async function save(body: { start: number | null; end: number | null }) {
+    const msg = body.start === null ? "Cleared. Checking Audible for the range now; reload in a minute." : `Holds books ${body.start} to ${body.end}`;
+    if (await run("box", () => api.put(`/api/books/${book.id}/box-range`, body), msg)) {
+      setOpen(false);
+      onSaved();
+    }
+  }
+
+  return (
+    <>
+      <button
+        className={cls("badge hover:bg-stone-700", book.is_omnibus ? "bg-stone-800 text-stone-300" : "text-stone-500")}
+        title={book.is_omnibus ? "Box set: change which books it holds" : "This is a box set: say which books it holds"}
+        aria-label={book.is_omnibus ? undefined : `Say which books ${book.title} holds`}
+        onClick={() => {
+          setFrom(known ? String(book.omnibus_start) : (book.series_position?.toString() ?? ""));
+          setTo(known ? String(book.omnibus_end) : "");
+          setOpen(true);
+        }}
+      >
+        <Library className="h-3 w-3" />
+        {book.is_omnibus ? (known && book.omnibus_start !== book.omnibus_end ? `Box set: ${book.omnibus_start}–${book.omnibus_end}` : "Box set") : null}
+      </button>
+      {open && (
+        <Modal title="Which books does it hold?" onClose={() => setOpen(false)}>
+          <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); if (valid) save({ start, end }); }}>
+            <p>
+              <span className="font-medium text-stone-100">{book.title}</span> counts as owning every book in this range.
+            </p>
+            <div className="flex items-center gap-2">
+              Books
+              <input className="input w-20" inputMode="decimal" autoFocus value={from} onChange={(e) => setFrom(e.target.value)} aria-label="First book" />
+              to
+              <input className="input w-20" inputMode="decimal" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Last book" />
+            </div>
+            <div className="flex justify-end gap-2">
+              {book.omnibus_locked ? (
+                <button type="button" className="btn" disabled={busy !== null} onClick={() => save({ start: null, end: null })}
+                  title="Forget this and use what the title and Audible say">
+                  Clear
+                </button>
+              ) : null}
+              <button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button>
+              <button className="btn btn-primary" disabled={busy !== null || !valid}>
+                {busy && <Spinner className="h-3.5 w-3.5" />} Save
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </>
   );
 }
 

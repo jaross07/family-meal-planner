@@ -22,13 +22,22 @@ from backend.audit import audit, audit_changes
 from backend.auth import Actor, require_actor
 from backend.db import get_write_lock
 from backend.catalog_sync import sync_catalog
-from backend.discovery import add_watch_author, add_watch_series
+from backend.config import Settings
+from backend.discovery import add_watch_author, add_watch_series, look_up_author, resolve_author
 from backend.login import is_admin
 from backend.edition_coverage import refresh_edition_coverage
 from backend.jobs import local_today
-from backend.normalize import normalize_text
+from backend.matcher import (
+    apply_omnibus_ownership,
+    boxes_are_volumes,
+    mark_title_box_sets,
+    release_uncovered_volumes,
+    series_entries,
+)
+from backend.normalize import normalize_text, parse_sequence
 from backend.providers.audible import AudibleProvider
 from backend.providers.base import ProviderError
+from backend.providers.editions import is_placeholder
 from backend.watch_link import NOT_FOUND_ELSEWHERE, NOT_ON_AUDIBLE, LinkError, parse_link, resolve_link, watch_book
 
 router = APIRouter()
@@ -43,7 +52,8 @@ BOOK_COLUMNS = """
     b.id, b.title, b.sequence, b.series_id, b.author_id, b.asin, b.isbn, b.edition_type, b.is_omnibus,
     b.release_date, b.release_status, b.ownership_status, b.match_confidence, b.narrator_mismatch,
     b.audible_plus, b.price_list, b.price_sale, b.price_currency, b.cover_path IS NOT NULL AS has_cover,
-    b.covered_by_edition, b.watched, b.abs_item_id IS NOT NULL AS on_server,
+    b.omnibus_start, b.omnibus_end, b.omnibus_locked, b.covered_by_edition, b.watched,
+    b.abs_item_id IS NOT NULL AS on_server,
     CASE WHEN b.release_status <> 'released' OR b.release_date >= date('now', '-3 months')
          THEN (SELECT count(*) FROM release_date_history h WHERE h.book_id = b.id AND h.old_date IS NOT NULL)
          ELSE 0 END AS slip_count,
@@ -553,6 +563,55 @@ async def book_sequence(book_id: str, body: SequenceIn, actor: Actor = Depends(r
     return {"id": book_id, "manual_sequence": body.manual_sequence}
 
 
+class BoxRangeIn(BaseModel):
+    """The first and last book a box set holds; both empty goes back to working it out."""
+    start: float | None = Field(None, ge=0, le=10000)
+    end: float | None = Field(None, ge=0, le=10000)
+
+
+@router.put("/api/books/{book_id}/box-range")
+async def book_box_range(book_id: str, body: BoxRangeIn, request: Request, actor: Actor = Depends(require_actor),
+                         conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+    """Say which books of its series a box set holds, when its title and number don't. The books in
+    it then count as owned while the set is; the syncs leave a range set here alone."""
+    if (body.start is None) != (body.end is None) or (body.start is not None and body.end < body.start):
+        raise HTTPException(422, "give the first and the last book number, lowest first")
+    book = await require_row(conn, "books", book_id)
+    if book["series_id"] is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "this book is in no series")
+    if body.start is None:
+        _, is_range, start, end = parse_sequence(book["sequence"])
+        changes = {"is_omnibus": int(is_range), "omnibus_start": start, "omnibus_end": end, "omnibus_locked": 0}
+    else:
+        changes = {"is_omnibus": 1, "omnibus_start": body.start, "omnibus_end": body.end, "omnibus_locked": 1}
+    async with get_write_lock():
+        current = await require_row(conn, "books", book_id)
+        if await audit_changes(conn, actor, "book", book_id, current, changes):
+            cols = ", ".join(f"{k} = ?" for k in changes)
+            await conn.execute(f"UPDATE books SET {cols} WHERE id = ?", (*changes.values(), book_id))
+            if not changes["omnibus_locked"] and not boxes_are_volumes(await series_entries(conn, book["series_id"])):
+                await mark_title_box_sets(conn, book["series_id"])  # what the title says counts again
+            places = await fetch_all(conn, "SELECT series_id FROM book_series WHERE book_id = ?", (book_id,))
+            for place in places:
+                await release_uncovered_volumes(conn, place["series_id"])
+                await apply_omnibus_ownership(conn, place["series_id"])
+            await refresh_edition_coverage(conn)
+        await conn.commit()
+    if not changes["omnibus_locked"]:
+        _sync_series_now(request, await current_settings(request, conn), book["series_id"])  # the range Audible lists
+    return {"id": book_id, **changes}
+
+
+def _sync_series_now(request: Request, cfg: Settings, series_id: str) -> None:
+    """One-series catalog sync in the background, instead of waiting for the nightly run."""
+    task = asyncio.create_task(sync_catalog(db_path=cfg.db_path, settings=cfg, transport=request.app.state.transport,
+                                            series_ids=[series_id], today=local_today(cfg)))
+    background: set[asyncio.Task[Any]] = request.app.state.background
+    background.add(task)
+    task.add_done_callback(background.discard)
+    task.add_done_callback(_log_task_failure)
+
+
 _UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
 
 
@@ -645,7 +704,9 @@ async def followed_authors(conn: aiosqlite.Connection = Depends(get_conn)) -> li
         SELECT a.id, a.name,
                (SELECT count(*) FROM series s WHERE s.author_id = a.id AND s.tracking_mode <> 'ignored') AS series_count,
                (SELECT count(*) FROM books b WHERE b.author_id = a.id
-                  AND b.ownership_status IN ('owned', 'owned_via_omnibus')) AS owned_count
+                  AND b.ownership_status IN ('owned', 'owned_via_omnibus')) AS owned_count,
+               NOT EXISTS (SELECT 1 FROM books b WHERE b.author_id = a.id)
+                 AND NOT EXISTS (SELECT 1 FROM series s WHERE s.author_id = a.id) AS empty
         FROM authors a WHERE a.watch_new_series = 1 AND a.ignored = 0
         ORDER BY a.name COLLATE NOCASE
         """,
@@ -655,14 +716,20 @@ async def followed_authors(conn: aiosqlite.Connection = Depends(get_conn)) -> li
 @router.get("/api/authors/releases")
 async def author_releases(limit: int = 50, conn: aiosqlite.Connection = Depends(get_conn)) -> list[dict[str, Any]]:
     """From Followed Authors: unowned recent and upcoming books by followed authors, in a series
-    or not (a book with no series yet, like an announced standalone, is only listed here)."""
+    or not (a book with no series yet, like an announced standalone, is only listed here). A book
+    whose main series is ignored is listed under another series of it that is tracked."""
+    columns = BOOK_COLUMNS.replace("b.sequence, b.series_id,",
+                                   "COALESCE(bs.sequence, b.sequence) AS sequence, s.id AS series_id,", 1)
     return await fetch_all(
         conn,
         f"""
-        SELECT {BOOK_COLUMNS}, a.name AS author_name, s.title AS series_title
+        SELECT {columns}, a.name AS author_name, s.title AS series_title
         FROM books b
         JOIN authors a ON a.id = b.author_id AND a.watch_new_series = 1 AND a.ignored = 0
-        LEFT JOIN series s ON s.id = b.series_id
+        LEFT JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = (
+            SELECT m.series_id FROM book_series m JOIN series ms ON ms.id = m.series_id WHERE m.book_id = b.id
+            ORDER BY ms.tracking_mode = 'ignored', m.is_primary DESC, m.created_at, m.series_id LIMIT 1)
+        LEFT JOIN series s ON s.id = bs.series_id
         WHERE b.ownership_status = 'missing' AND b.match_confidence <> 'needs_review' AND b.is_omnibus = 0
           AND b.covered_by_edition = 0 AND b.edition_type = 'standard'
           AND (s.id IS NULL OR s.tracking_mode <> 'ignored')
@@ -720,6 +787,7 @@ async def get_author(author_id: str, conn: aiosqlite.Connection = Depends(get_co
 class WatchAuthorIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     watch_new_series: bool = True
+    as_typed: bool = False  # skip the spelling check: the name was picked from Audible or confirmed
 
 
 class WatchSeriesIn(BaseModel):
@@ -729,13 +797,40 @@ class WatchSeriesIn(BaseModel):
 
 
 @router.post("/api/watchlist/author", status_code=status.HTTP_201_CREATED)
-async def watch_author(body: WatchAuthorIn, actor: Actor = Depends(require_actor),
-                       conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+async def watch_author(body: WatchAuthorIn, request: Request, actor: Actor = Depends(require_actor),
+                       conn: aiosqlite.Connection = Depends(get_conn)) -> Any:
+    """Follow an author by name. A name the tracker has no books for is looked up on Audible first;
+    when nobody there is called that, the answer is ``kind: confirm`` with the closest names."""
+    name = body.name.strip()
+    if not normalize_text(name):
+        raise HTTPException(422, "type the author's name")
+    if not body.as_typed and not await _author_in_use(conn, name):
+        cfg = await current_settings(request, conn)
+        known = await fetch_all(conn, "SELECT name FROM authors a WHERE ignored = 0 "
+                                      "AND EXISTS (SELECT 1 FROM books b WHERE b.author_id = a.id)")
+        audible = AudibleProvider(regions=cfg.audible_regions_list or ["us"], transport=request.app.state.transport)
+        try:
+            found = await look_up_author(name, [k["name"] for k in known], audible)
+        except (ProviderError, httpx.HTTPError):
+            return JSONResponse({"kind": "confirm", "name": name, "suggestions": [], "checked": False})
+        finally:
+            await audible.aclose()
+        if found.name is None:
+            return JSONResponse({"kind": "confirm", "name": name, "suggestions": found.suggestions, "checked": True})
+        name = found.name
     async with get_write_lock():
-        author_id = await add_watch_author(conn, body.name.strip(), body.watch_new_series)
+        author_id = await add_watch_author(conn, name, body.watch_new_series)
         await audit(conn, actor, "author", author_id, "watch_new_series", None, body.watch_new_series)
         await conn.commit()
-    return {"author_id": author_id}
+    author = await require_row(conn, "authors", author_id)
+    return {"kind": "author", "author_id": author_id, "name": author["name"]}
+
+
+async def _author_in_use(conn: aiosqlite.Connection, name: str) -> bool:
+    author_id = await resolve_author(conn, name, create=False)
+    return author_id is not None and await fetch_one(
+        conn, "SELECT 1 FROM books WHERE author_id = ? UNION SELECT 1 FROM series WHERE author_id = ?",
+        (author_id, author_id)) is not None
 
 
 @router.post("/api/watchlist/series", status_code=status.HTTP_201_CREATED)
@@ -797,12 +892,7 @@ async def watch_link(body: WatchLinkIn, request: Request, actor: Actor = Depends
         await conn.commit()
     if found.kind == "series" and found.series_id:
         # Fill the series in now (one-series catalog sync) instead of at the nightly run.
-        task = asyncio.create_task(sync_catalog(db_path=cfg.db_path, settings=cfg, transport=request.app.state.transport,
-                                                series_ids=[found.series_id], today=local_today(cfg)))
-        background: set[asyncio.Task[Any]] = request.app.state.background
-        background.add(task)
-        task.add_done_callback(background.discard)
-        task.add_done_callback(_log_task_failure)
+        _sync_series_now(request, cfg, found.series_id)
     return {"asin": asin, **asdict(found)}
 
 
@@ -836,6 +926,7 @@ async def upstream_search(request: Request, q: str = Query(min_length=2, max_len
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Audible search failed; try again later") from exc
     finally:
         await audible.aclose()
+    hits = [h for h in hits if not is_placeholder(h)]
     asins = [h.asin for h in hits if h.asin]
     owned: set[str] = set()
     if asins:

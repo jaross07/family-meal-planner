@@ -150,6 +150,10 @@ export interface Book {
   isbn: string | null;
   edition_type: "standard" | "dramatized";
   is_omnibus: number;
+  omnibus_start?: number | null;
+  omnibus_end?: number | null;
+  /** The range was set by hand in the series drawer. */
+  omnibus_locked?: number;
   release_date: string | null;
   release_status: ReleaseStatus;
   ownership_status: Ownership;
@@ -400,7 +404,7 @@ export interface UpNextSeries {
   author_name: string;
   last_listened_at: number;
   reached: number | null;
-  listening: { id: string; title: string; sequence: string | null; progress: number } | null;
+  listening: { id: string; title: string; sequence: string | null; progress: number; on_server: number } | null;
   next:
     | {
         id: string;
@@ -410,6 +414,7 @@ export interface UpNextSeries {
         release_date: string | null;
         ownership_status: Ownership;
         action: "listen" | "get" | "wait";
+        on_server: number;
       }
     | null;
 }
@@ -432,6 +437,8 @@ export interface WatchLinkResult {
   series_id: string | null;
   series_title: string | null;
   owned: boolean;
+  /** Audible's name for the series when the tracker calls it something else. */
+  audible_series?: string | null;
 }
 
 export interface FollowedAuthor {
@@ -439,7 +446,19 @@ export interface FollowedAuthor {
   name: string;
   series_count: number;
   owned_count: number;
+  /** Nothing by this author yet, neither books nor series: often a misspelled name. */
+  empty: number;
 }
+
+/** Following a name Audible doesn't know comes back for confirmation instead of being added. */
+export interface FollowConfirm {
+  kind: "confirm";
+  name: string;
+  suggestions: string[];
+  /** False when Audible couldn't be reached. */
+  checked: boolean;
+}
+export type FollowResult = FollowConfirm | { kind: "author"; author_id: string; name: string };
 
 export interface AuthorSeries {
   id: string;

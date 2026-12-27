@@ -19,8 +19,8 @@ from backend.config import Settings, get_settings
 from backend.crypto import SettingsCryptoError, decrypt_secret
 from backend.db import get_write_lock, init_db, open_db
 from backend.edition_coverage import refresh_edition_coverage
-from backend.matcher import fold_same_position, rebuild_search_index
-from backend.normalize import normalize_text, parse_sequence
+from backend.matcher import apply_omnibus_ownership, fold_same_position, rebuild_search_index
+from backend.normalize import author_key, normalize_text, parse_sequence
 from backend.removals import apply_vanished_items, fetch_user_progress, store_user_progress
 
 logger = logging.getLogger(__name__)
@@ -458,6 +458,8 @@ async def sync_abs_library(
                 extracted_items = [_extract_item_fields(item) for item in raw_items]
                 owned_item_ids = {item["abs_item_id"] for item in extracted_items}
                 items_by_id = {item["abs_item_id"]: item for item in extracted_items}
+                # ABS can list an item twice when the library changes between two pages.
+                extracted_items = list(items_by_id.values())
 
                 async with get_write_lock():
                     # The author and main series each item had in ABS at the last sync, to tell a
@@ -593,6 +595,21 @@ async def sync_abs_library(
                                     )
                                     author_by_abs[abs_author_id] = alias_id
                                 return alias_id
+
+                        # "JRR Tolkien" here, "J. R. R. Tolkien" followed under Audible's spelling.
+                        # Two authors that Audiobookshelf keeps apart stay apart.
+                        for other_norm, (other_id, other_abs) in list(author_by_norm.items()):
+                            if author_key(other_norm) == author_key(norm) and (abs_author_id is None or other_abs is None):
+                                if abs_author_id:
+                                    await conn.execute(
+                                        "UPDATE authors SET abs_author_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                        (abs_author_id, other_id),
+                                    )
+                                    author_by_abs[abs_author_id] = other_id
+                                    author_by_norm[other_norm] = (other_id, abs_author_id)
+                                author_by_norm[norm] = author_by_norm[other_norm]
+                                author_norm_by_id.setdefault(other_id, set()).add(norm)
+                                return other_id
 
                         new_id = str(uuid.uuid4())
                         await conn.execute(
@@ -841,6 +858,7 @@ async def sync_abs_library(
                             del book_by_asin[asin]
 
                     retitled = 0
+                    returned_books: list[str] = []  # were ignored, are in the library again
                     # Items the tracker already knows go first: when one entry is split in two and
                     # relabelled, its book must have its new title before the new entry is matched.
                     for it in sorted(extracted_items, key=lambda i: i["abs_item_id"] not in book_by_abs):
@@ -884,6 +902,7 @@ async def sync_abs_library(
                         if matched_row is not None and matched_row["abs_item_id"] == abs_item_id:
                             row_id = matched_row["id"]
                             from_abs = matched_row["source_provider"] == "abs"
+                            stale: set[str] = set()  # rows whose title or series key changed below
                             # Author corrected in ABS: books that came from ABS always follow it;
                             # a provider's book only when the item's ABS author changed since the
                             # last sync (a co-author listed first is not a correction).
@@ -898,6 +917,7 @@ async def sync_abs_library(
                             # book, so it is folded in first.
                             if from_abs and matched_row["title"] != it["title"]:
                                 folded = await fold_same_position(conn, row_id, series_id, seq_num, norm_title)
+                                stale |= {row_id, *folded}
                                 for asin, row in list(book_by_asin.items()):
                                     if row["id"] in folded:
                                         book_by_asin[asin] = matched_row
@@ -907,9 +927,6 @@ async def sync_abs_library(
                                         (it["title"], norm_title, row_id),
                                     )
                                     retitled += 1
-                                    for index in (book_by_series_key, book_by_standalone_key):
-                                        for key in [k for k, row in index.items() if row["id"] == row_id]:
-                                            del index[key]
                                 except sqlite3.IntegrityError:
                                     logger.warning("book %s keeps its old title: another book holds %r at that position",
                                                    row_id, it["title"])
@@ -925,6 +942,7 @@ async def sync_abs_library(
                             if series_id is not None and series_id != old_series and (
                                 old_series is None or (from_abs and old_series not in current_ids)
                             ):
+                                stale.add(row_id)
                                 # The old link stays as a secondary one (migration 009 trigger). If ABS
                                 # had the book there it is ABS's to drop (the 3b rebuild below does);
                                 # if the matcher put it there, it is kept as a provider link.
@@ -935,7 +953,8 @@ async def sync_abs_library(
                                     await conn.execute(
                                         """
                                         UPDATE books SET series_id = ?, sequence = ?, sequence_num = ?,
-                                            manual_sequence = NULL, is_omnibus = ?, omnibus_start = ?, omnibus_end = ?
+                                            manual_sequence = NULL, is_omnibus = ?, omnibus_start = ?, omnibus_end = ?,
+                                            omnibus_locked = 0
                                         WHERE id = ?
                                         """,
                                         (series_id, seq_raw, seq_num, 1 if is_omnibus else 0, omni_start, omni_end,
@@ -950,15 +969,34 @@ async def sync_abs_library(
                                 except sqlite3.IntegrityError:
                                     logger.warning("book %s not moved to series %s: that position is taken",
                                                    row_id, series_id)
+                            if stale:
+                                # Found under its new title and series from here on, so that a second
+                                # copy joins this book instead of colliding with it.
+                                for index in (book_by_series_key, book_by_standalone_key):
+                                    for key in [k for k, row in index.items() if row["id"] in stale]:
+                                        del index[key]
+                                cursor = await conn.execute(
+                                    "SELECT *, round(COALESCE(manual_sequence, sequence_num, -1.0), 2) AS seq_key "
+                                    "FROM books WHERE id = ?", (row_id,))
+                                now = await cursor.fetchone()
+                                await cursor.close()
+                                if now["series_id"]:
+                                    book_by_series_key[(now["series_id"], now["seq_key"], now["normalized_title"])] = now
+                                else:
+                                    book_by_standalone_key.setdefault((now["author_id"], now["normalized_title"]), now)
                         if matched_row is not None:
                             prev_status = matched_row["ownership_status"]
+                            # Ignored too: a book taken off the server (or ignored while missing)
+                            # that is in the library now is owned, whatever was decided before.
                             new_status = (
                                 "owned"
-                                if prev_status in ("missing", "pending_ingest")
+                                if prev_status in ("missing", "pending_ingest", "ignored")
                                 else prev_status
                             )
-                            if prev_status in ("missing", "pending_ingest") and new_status == "owned":
+                            if new_status != prev_status:
                                 books_transitioned += 1
+                                if prev_status == "ignored":
+                                    returned_books.append(matched_row["id"])
 
                             can_set_asin = it["asin"] and it["asin"] not in book_by_asin
                             await conn.execute(
@@ -971,11 +1009,17 @@ async def sync_abs_library(
                                     isbn = COALESCE(isbn, ?),
                                     publisher = COALESCE(publisher, ?),
                                     description = COALESCE(description, ?),
-                                    sequence = COALESCE(sequence, ?),
+                                    -- "1" renumbered "1-3" in the library: kept, so that it wins over
+                                    -- the range Audible lists.
+                                    sequence = CASE WHEN ? = 1 AND omnibus_locked = 0 AND series_id IS ?
+                                                         AND sequence_num = ? THEN ?
+                                                    ELSE COALESCE(sequence, ?) END,
                                     sequence_num = COALESCE(sequence_num, ?),
-                                    is_omnibus = CASE WHEN is_omnibus = 0 AND ? = 1 THEN 1 ELSE is_omnibus END,
-                                    omnibus_start = COALESCE(?, omnibus_start),
-                                    omnibus_end = COALESCE(?, omnibus_end)
+                                    is_omnibus = CASE WHEN omnibus_locked = 0 AND ? = 1 THEN 1 ELSE is_omnibus END,
+                                    omnibus_start = CASE WHEN omnibus_locked = 1 THEN omnibus_start
+                                                         ELSE COALESCE(?, omnibus_start) END,
+                                    omnibus_end = CASE WHEN omnibus_locked = 1 THEN omnibus_end
+                                                       ELSE COALESCE(?, omnibus_end) END
                                 WHERE id = ?
                                 """,
                                 (
@@ -986,6 +1030,10 @@ async def sync_abs_library(
                                     it["isbn"],
                                     it["publisher"],
                                     it["description"],
+                                    1 if is_omnibus else 0,
+                                    series_id,
+                                    seq_num,
+                                    seq_raw,
                                     seq_raw,
                                     seq_num,
                                     1 if is_omnibus else 0,
@@ -1034,6 +1082,7 @@ async def sync_abs_library(
                                 "id": new_book_id,
                                 "series_id": series_id,
                                 "author_id": author_id,
+                                "title": it["title"],
                                 "normalized_title": norm_title,
                                 "sequence_num": seq_num,
                                 "manual_sequence": None,
@@ -1101,6 +1150,16 @@ async def sync_abs_library(
                         await conn.execute("DELETE FROM authors WHERE id = ?", (old_author_id,))
                     if moved_authors or retitled:
                         await rebuild_search_index(conn)
+
+                    # A box set that came back brings the volumes ignored with it.
+                    for book_id in returned_books:
+                        cursor = await conn.execute(
+                            "SELECT bs.series_id FROM book_series bs JOIN books b ON b.id = bs.book_id "
+                            "WHERE b.id = ? AND b.is_omnibus = 1", (book_id,))
+                        returned_sets = [r["series_id"] for r in await cursor.fetchall()]
+                        await cursor.close()
+                        for returned_series in returned_sets:
+                            await apply_omnibus_ownership(conn, returned_series, include_ignored=True)
 
                     # 3c. Books whose library item was deleted from ABS: removed on purpose (on the
                     # removal list) become ignored, the rest go back to missing.

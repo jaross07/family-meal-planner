@@ -781,7 +781,18 @@ async def _merge_into(
     if row["sequence"] is None and row["manual_sequence"] is None and seq_raw:
         seq_num, is_omnibus, start, end = parse_sequence(seq_raw)
         updates.update(sequence=seq_raw, sequence_num=seq_num)
-        if is_omnibus:
+        if is_omnibus and not row["omnibus_locked"]:
+            updates.update(is_omnibus=1, omnibus_start=start, omnibus_end=end)
+    elif row["series_id"] == series.id and not row["omnibus_locked"] and not ctx.box_volumes:
+        # Audible numbers "Dirty Broken Savages: Complete Series" 1-4 where the library has just 1:
+        # the listing says what the set holds. A range set in Audiobookshelf wins.
+        _, listed_range, start, end = parse_sequence(seq_raw)
+        is_set = row["is_omnibus"] if row["asin"] is None else row["asin"] in (book.asin, *book.regional_asins)
+        # "Books 1-2" is not the bigger set "Books 1-4", even when their titles were matched.
+        named = title_box_range(row["title"], row["sequence_num"])
+        if named is not None and named[0] != named[1] and named != (start, end):
+            is_set = False
+        if listed_range and is_set and not parse_sequence(row["sequence"])[1]:
             updates.update(is_omnibus=1, omnibus_start=start, omnibus_end=end)
 
     if how == "fuzzy" and row["match_confidence"] == "exact" and row["source_provider"] == "abs":
@@ -851,31 +862,90 @@ async def add_series_membership(
 # -- series-level passes ------------------------------------------------------------------------
 
 
-async def apply_omnibus_ownership(conn: aiosqlite.Connection, series_id: str) -> int:
-    """Mark missing volumes covered by an owned omnibus of the same edition as owned_via_omnibus."""
-    owned_omnibuses = await _fetch_all(
+async def _owned_box_ranges(conn: aiosqlite.Connection, series_id: str) -> list[tuple[str, float, float]]:
+    """(edition, first, last) for every owned box set in the series, in *this* series' numbers.
+
+    books.omnibus_start / omnibus_end count in the set's main series. The same set can sit in a second
+    series with other numbers ("Mage Errant: Publisher's Pack" is 1-2 there and #1 in The
+    Aetheriad), where only that series' own range, or one the title names, counts."""
+    ranges: list[tuple[str, float, float]] = []
+    for row in await _fetch_all(
         conn,
         """
-        SELECT b.omnibus_start, b.omnibus_end, b.edition_type FROM books b
-        JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
+        SELECT b.title, b.edition_type, b.omnibus_start, b.omnibus_end, bs.sequence, bs.sequence_num, bs.is_primary
+        FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
         WHERE b.is_omnibus = 1 AND b.ownership_status = 'owned'
-          AND b.omnibus_start IS NOT NULL AND b.omnibus_end IS NOT NULL
         """,
         (series_id,),
-    )
+    ):
+        held = box_range_in_series(row)
+        if held is not None:
+            ranges.append((row["edition_type"], *held))
+    return ranges
+
+
+def box_range_in_series(row: aiosqlite.Row | dict[str, Any]) -> tuple[float, float] | None:
+    """What a box set holds in the numbers of one of its series. ``row``: the book's title,
+    omnibus_start and omnibus_end with that series' sequence, sequence_num and is_primary."""
+    _, listed_range, start, end = parse_sequence(row["sequence"])
+    if row["is_primary"]:
+        start, end = row["omnibus_start"], row["omnibus_end"]
+    elif not listed_range:
+        start, end = title_box_range(row["title"], row["sequence_num"]) or (row["sequence_num"],) * 2
+    return (start, end) if start is not None and end is not None else None
+
+
+async def apply_omnibus_ownership(conn: aiosqlite.Connection, series_id: str, include_ignored: bool = False) -> int:
+    """Mark missing volumes covered by an owned omnibus of the same edition as owned_via_omnibus.
+    ``include_ignored``: also volumes that were set to ignored when the set was removed."""
     changed = 0
-    for omni in owned_omnibuses:
+    for edition, start, end in await _owned_box_ranges(conn, series_id):
         cursor = await conn.execute(
-            """
+            f"""
             UPDATE books SET ownership_status = 'owned_via_omnibus', match_confidence = 'range'
-            WHERE ownership_status = 'missing' AND is_omnibus = 0 AND edition_type = ?
+            WHERE ownership_status IN ('missing'{", 'ignored'" if include_ignored else ""})
+              AND is_omnibus = 0 AND edition_type = ?
               AND id IN (SELECT book_id FROM book_series WHERE series_id = ? AND sequence_num BETWEEN ? AND ?)
             """,
-            (omni["edition_type"], series_id, omni["omnibus_start"], omni["omnibus_end"]),
+            (edition, series_id, start, end),
         )
         changed += cursor.rowcount
         await cursor.close()
     return changed
+
+
+async def release_uncovered_volumes(conn: aiosqlite.Connection, series_id: str, status: str = "missing") -> int:
+    """Volumes that only counted as owned through a box set, when no owned set holds them any more
+    (it left the library, or its range was corrected), get ``status``."""
+    volumes = await _fetch_all(
+        conn,
+        """
+        SELECT b.id, b.edition_type, b.release_date FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
+        WHERE b.ownership_status = 'owned_via_omnibus' AND b.abs_item_id IS NULL
+        """,
+        (series_id,),
+    )
+    ranges: dict[str, list[tuple[str, float, float]]] = {}
+    released = 0
+    for volume in volumes:
+        covered = False
+        for place in await _fetch_all(
+            conn, "SELECT series_id, sequence_num FROM book_series WHERE book_id = ? AND sequence_num IS NOT NULL",
+            (volume["id"],),
+        ):
+            sid = place["series_id"]
+            if sid not in ranges:
+                ranges[sid] = await _owned_box_ranges(conn, sid)
+            covered = covered or any(
+                edition == volume["edition_type"] and start <= place["sequence_num"] <= end
+                for edition, start, end in ranges[sid])
+        if not covered:
+            # Owned books count as released, whatever their date; this one goes by its date again.
+            await conn.execute(
+                "UPDATE books SET ownership_status = ?, match_confidence = 'exact', release_status = ? WHERE id = ?",
+                (status, classify_release(volume["release_date"], date.today()), volume["id"]))
+            released += 1
+    return released
 
 
 async def mark_title_box_sets(conn: aiosqlite.Connection, series_id: str) -> int:
@@ -885,9 +955,9 @@ async def mark_title_box_sets(conn: aiosqlite.Connection, series_id: str) -> int
     rows = await _fetch_all(
         conn,
         """
-        SELECT b.id, b.title, bs.sequence_num FROM books b
-        JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
-        WHERE b.is_omnibus = 0 AND b.watched = 0
+        SELECT b.id, b.title, COALESCE(b.manual_sequence, b.sequence_num, bs.sequence_num) AS sequence_num
+        FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
+        WHERE b.is_omnibus = 0 AND b.omnibus_locked = 0 AND b.watched = 0
           AND b.ownership_status IN ('owned', 'pending_ingest', 'missing')
         """,
         (series_id,),
@@ -916,27 +986,14 @@ async def unmark_title_box_sets(conn: aiosqlite.Connection, series_id: str) -> i
     rows = await _fetch_all(
         conn,
         "SELECT b.id, bs.sequence FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ? "
-        "WHERE b.is_omnibus = 1",
+        "WHERE b.is_omnibus = 1 AND b.omnibus_locked = 0",
         (series_id,),
     )
     wrong = [r["id"] for r in rows if parse_sequence(r["sequence"])[0] is not None and not parse_sequence(r["sequence"])[1]]
     for book_id in wrong:
         await conn.execute(
             "UPDATE books SET is_omnibus = 0, omnibus_start = NULL, omnibus_end = NULL WHERE id = ?", (book_id,))
-    await conn.execute(
-        """
-        UPDATE books SET ownership_status = 'missing', match_confidence = 'exact'
-        WHERE ownership_status = 'owned_via_omnibus' AND abs_item_id IS NULL
-          AND id IN (SELECT book_id FROM book_series WHERE series_id = ?)
-          AND NOT EXISTS (
-              SELECT 1 FROM book_series v JOIN book_series o ON o.series_id = v.series_id
-              JOIN books b ON b.id = o.book_id
-              WHERE v.book_id = books.id AND b.is_omnibus = 1 AND b.ownership_status = 'owned'
-                AND b.edition_type = books.edition_type
-                AND v.sequence_num BETWEEN b.omnibus_start AND b.omnibus_end)
-        """,
-        (series_id,),
-    )
+    await release_uncovered_volumes(conn, series_id)
     return len(wrong)
 
 
@@ -1169,6 +1226,81 @@ async def reconcile_owned_duplicates(
     return merged
 
 
+async def detach_moved_asins(conn: aiosqlite.Connection, listing: dict[str, float | None], book: ProviderBook) -> int:
+    """A foreign edition once joined to the wrong listing (by a wrong number upstream) and now
+    paired with ``book``: take its ASIN off the other listing's row, or the two would be folded. When
+    the foreign edition is the owned one, the wrong listing's ASIN is on its row instead: that comes
+    off, so the other book gets a row of its own again."""
+    moved = 0
+    for asin in book.regional_asins:
+        own = await _fetch_one(conn, "SELECT * FROM books WHERE asin = ?", (asin,))
+        if own is not None and book.asin in listing:
+            alts = _alt_asins(own)
+            kept = [a for a in alts if a not in listing or listing[a] == listing[book.asin]]
+            if kept != alts:
+                await conn.execute("UPDATE books SET alt_asins_json = ? WHERE id = ?",
+                                   (json.dumps(kept) if kept else None, own["id"]))
+                moved += 1
+        for row in await _fetch_all(
+            conn,
+            "SELECT * FROM books WHERE asin IS NOT NULL AND asin <> ? AND alt_asins_json IS NOT NULL "
+            "AND EXISTS (SELECT 1 FROM json_each(books.alt_asins_json) WHERE json_each.value = ?)",
+            (book.asin, asin),
+        ):
+            alts = _alt_asins(row)
+            if row["asin"] in listing and row["asin"] not in book.regional_asins and book.asin not in alts:
+                kept = [a for a in alts if a != asin]
+                await conn.execute("UPDATE books SET alt_asins_json = ? WHERE id = ?",
+                                   (json.dumps(kept) if kept else None, row["id"]))
+                moved += 1
+    return moved
+
+
+async def drop_placeholder_rows(
+    conn: aiosqlite.Connection, placeholders: list[ProviderBook], listed: list[tuple[ProviderBook, str | None]]
+) -> int:
+    """Remove books stored earlier from Audible's placeholder listings (never sold). A row that also
+    stands for a real listing (joined to it before, or the same title at the same number) becomes
+    that one, so it is not announced as new and stays ignored if it was. Books in the library, being
+    acquired, marked owned by hand or ignored stay."""
+    real = {b.asin: b for b, _ in listed if b.asin}
+    dropped = 0
+    for placeholder in placeholders:
+        row = await _fetch_one(conn, "SELECT * FROM books WHERE asin = ?", (placeholder.asin,))
+        if row is None or row["source_provider"] == "abs" or row["abs_item_id"] is not None \
+                or row["ownership_status"] in ("owned", "pending_ingest"):
+            continue
+        alts = [a for a in _alt_asins(row) if a != placeholder.asin]
+        number = row["manual_sequence"] if row["manual_sequence"] is not None else row["sequence_num"]
+        book = next((real[a] for a in alts if a in real), None) or next(
+            (b for b, seq in listed if b.asin and number is not None and parse_sequence(seq)[0] == number
+             and b.edition_type == row["edition_type"]
+             and strict_title_ratio(b.title, row["title"]) >= FUZZY_CROSS_SERIES), None)
+        if book is not None:
+            rest = [a for a in alts if a != book.asin]
+            # The real title, unless the placeholder's says more: "Gauntlet Wars: Mind Raider" is sold as
+            # just "Gauntlet Wars", and without the rest it passes for an owned sibling (laptop test,
+            # December 27, 2026).
+            title = book.title
+            if _has_subtitle(row["title"]) and not _has_subtitle(title) and clean_title(row["title"]) == clean_title(title):
+                title = row["title"]
+            try:
+                await conn.execute(
+                    # Its made-up date (2200) becoming the real one is no news to send out.
+                    "UPDATE books SET asin = ?, alt_asins_json = ?, title = ?, normalized_title = ?, publisher = ?, "
+                    "release_date = ? WHERE id = ?",
+                    (book.asin, json.dumps(rest) if rest else None, title, normalize_text(title) or "untitled",
+                     book.publisher, iso_date(book.release_date), row["id"]))
+                continue
+            except sqlite3.IntegrityError:
+                pass  # the real listing already has a row of its own
+        if row["ownership_status"] == "ignored" and book is None:
+            continue  # out of sight already; deleting it would forget the decision
+        await conn.execute("DELETE FROM books WHERE id = ?", (row["id"],))
+        dropped += 1
+    return dropped
+
+
 async def fold_regional_rows(conn: aiosqlite.Connection, book: ProviderBook) -> int:
     """Rows stored earlier for the home and foreign titles of one book become one row: the owned
     one, else the home title's. Rows someone ignored are left as they are."""
@@ -1249,6 +1381,10 @@ async def _fold_into(conn: aiosqlite.Connection, up: aiosqlite.Row, owned: aiosq
         (new_asin, json.dumps(alts) if alts else None, up["isbn"], up["hardcover_book_id"],
          None if is_tba(up["release_date"]) else up["release_date"], owned["id"]),
     )
+    if up["omnibus_locked"] and not owned["omnibus_locked"]:  # a box range someone typed in
+        await conn.execute(
+            "UPDATE books SET is_omnibus = 1, omnibus_start = ?, omnibus_end = ?, omnibus_locked = 1 WHERE id = ?",
+            (up["omnibus_start"], up["omnibus_end"], owned["id"]))
     for m in memberships:
         if owned["series_id"] is None:
             await conn.execute(

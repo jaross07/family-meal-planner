@@ -1,16 +1,18 @@
 import { BellOff, BellRing, ChevronDown, ChevronRight, ExternalLink, Eye, EyeOff } from "lucide-react";
 import { useMemo, useState } from "react";
-import { api, type AuthorDetail, type AuthorSeries, type Book, type TrackingMode } from "../api";
+import { api, type AuthorDetail, type AuthorSeries, type Book, type RemovalTargets, type TrackingMode } from "../api";
 import { useApp } from "../context";
 import { MODE_LABEL } from "../views/SeriesList";
-import { cls, fmtDate, seqLabel } from "../util";
+import { OWNED, cls, fmtDate, seqLabel } from "../util";
 import { CopyButton, EditionBadge, StateBadge } from "./book";
+import { NoLongerWantedButton } from "./Removal";
 import { Drawer, Empty, ErrorBox, Loading, Spinner, useAction, useLoad } from "./ui";
 
 /** Author page: every series by the author with its tracking switch, and every book, series or not. */
 export function AuthorDrawer({ authorId, onClose }: { authorId: string; onClose: () => void }) {
   const app = useApp();
   const { data, error, loading, reload } = useLoad(() => api.get<AuthorDetail>(`/api/authors/${authorId}`), [authorId, app.version]);
+  const removals = useLoad(() => api.get<RemovalTargets>("/api/removals/targets"), [authorId, app.version]);
   const { busy, run } = useAction();
   const [open, setOpen] = useState<Set<string>>(new Set());
 
@@ -132,7 +134,7 @@ export function AuthorDrawer({ authorId, onClose }: { authorId: string; onClose:
                   </button>
                 </div>
               </div>
-              {expanded && <BookRows books={books} />}
+              {expanded && <BookRows books={books} removals={removals.data} onRemovalChange={removals.reload} />}
             </li>
           );
         })}
@@ -143,7 +145,7 @@ export function AuthorDrawer({ authorId, onClose }: { authorId: string; onClose:
               Standalones, and announced books Audible hasn't put in a series yet.{" "}
               {following ? "Unowned ones are tracked while you follow the author." : "Watch one to track it without following the author."}
             </p>
-            <BookRows books={standalone} onWatch={following ? undefined : watchBook} busy={busy} />
+            <BookRows books={standalone} removals={removals.data} onRemovalChange={removals.reload} onWatch={following ? undefined : watchBook} busy={busy} />
           </li>
         )}
       </ul>
@@ -151,7 +153,13 @@ export function AuthorDrawer({ authorId, onClose }: { authorId: string; onClose:
   );
 }
 
-function BookRows({ books, onWatch, busy }: { books: Book[]; onWatch?: (b: Book) => void; busy?: string | null }) {
+function BookRows({ books, removals, onRemovalChange, onWatch, busy }: {
+  books: Book[];
+  removals: RemovalTargets | null;
+  onRemovalChange: () => void;
+  onWatch?: (b: Book) => void;
+  busy?: string | null;
+}) {
   if (books.length === 0) return <p className="px-11 pb-3 text-xs text-stone-500">No books stored yet. The nightly sync fills them in.</p>;
   return (
     <ul className="pb-2">
@@ -172,6 +180,9 @@ function BookRows({ books, onWatch, busy }: { books: Book[]; onWatch?: (b: Book)
               {busy === b.id ? <Spinner className="h-3.5 w-3.5" /> : b.watched ? <Eye className="h-3.5 w-3.5 text-amber-400" /> : <EyeOff className="h-3.5 w-3.5" />}
             </button>
           )}
+          {removals && !(b.series_id && removals.series[b.series_id]) && ((b.on_server && OWNED.has(b.ownership_status)) || removals.books[b.id]) ? (
+            <NoLongerWantedButton compact kind="book" id={b.id} title={b.title} target={removals.books[b.id]} onChange={onRemovalChange} />
+          ) : null}
           <span className="w-24 shrink-0 text-right text-xs text-stone-400">{fmtDate(b.release_date)}</span>
           <CopyButton book={b} />
         </li>

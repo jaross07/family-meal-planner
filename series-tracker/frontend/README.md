@@ -17,9 +17,13 @@ React 19 + Vite + Tailwind 4 + Lucide, TypeScript. It talks only to the Session 
 * **Up Next**: the selected profile's active series, with listen / get / waiting next.
 * **Series**: filters (tracking, has missing, unlinked upstream), bulk actions, and the
   watchlist dialog (search Audible, watch a series or an author).
+* **Authors**: followed authors and their new books. A typed name Audible doesn't know comes back
+  with the closest names before anything is added.
 * **Narrators**: search, follow toggle, and "From Followed Narrators".
 * **Hygiene**: ABS metadata issues grouped by kind, with Open in ABS and Dismiss.
-* **Series drawer**: books with their state, needs-review decisions, position locks; tracking
+* **No longer wanted**: on owned books in the series drawer, the author page and Up Next.
+* **Series drawer**: books with their state, needs-review decisions, position locks, which books a
+  box set holds; tracking
   mode, edition preference (non-matching editions greyed), novellas, completed, mapping lock,
   provider ids and aliases; a history tab from the audit log.
 * **Settings drawer**: write-only key rotation with Test & Save, Export Overrides JSON, profiles

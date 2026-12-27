@@ -36,7 +36,7 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
       onAdded();
       app.changed();
       if (r.owned) toast(`You already own ${r.title}.`);
-      else if (r.kind === "series") toast(`Found ${r.title}. Tracking ${r.series_title}; its books are being filled in now.`);
+      else if (r.kind === "series") toast(`Found ${r.title}. Tracking ${r.series_title}${r.audible_series ? ` (Audible calls it ${r.audible_series})` : ""}; its books are being filled in now.`);
       else toast(`Watching ${r.title}. It isn't in a series, so it's tracked on its own.`);
       if (r.kind === "series" && r.series_id) app.openSeries(r.series_id);
       else if (r.author_id) app.openAuthor(r.author_id);
@@ -81,7 +81,7 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
   }
 
   async function watchAuthor(name: string) {
-    const ok = await run(`a:${name}`, () => api.post("/api/watchlist/author", { name, watch_new_series: newSeries }),
+    const ok = await run(`a:${name}`, () => api.post("/api/watchlist/author", { name, watch_new_series: newSeries, as_typed: true }),
       newSeries ? `Following ${name}` : `Added ${name}`);
     if (ok) {
       onAdded();

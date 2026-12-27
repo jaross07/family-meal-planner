@@ -33,6 +33,9 @@ DRAMATIZED_MARKERS: tuple[str, ...] = (
 # ABS community provider paths that only ever return dramatized editions.
 DRAMATIZED_COMMUNITY_SOURCES: frozenset[str] = frozenset({"graphicaudio", "soundbooththeater"})
 
+# Audible's stand-ins for books it doesn't sell (publisher "ZZZ - Series Advisor Placeholder").
+_PLACEHOLDER_PUBLISHER = "series advisor placeholder"
+
 _ABRIDGED_RE = re.compile(r"\babridged\b", re.IGNORECASE)
 _UNABRIDGED_RE = re.compile(r"\bunabridged\b", re.IGNORECASE)
 
@@ -103,8 +106,16 @@ def is_abridged(format_type: str | None, title: str | None = None, subtitle: str
     return False
 
 
+def is_placeholder(book: ProviderBook) -> bool:
+    """True for a listing Audible made up to fill a gap in a series: never sold, no audio."""
+    return _PLACEHOLDER_PUBLISHER in normalize_text(book.publisher)
+
+
 def passes_guardrails(book: ProviderBook, allowed_languages: Iterable[str]) -> bool:
-    """Apply ALLOWED_LANGUAGES and the abridged rejection. Unknown language passes."""
+    """Apply ALLOWED_LANGUAGES, the abridged rejection and the placeholder rejection. Unknown
+    language passes."""
+    if is_placeholder(book):
+        return False
     allowed = {normalize_language(lang) for lang in allowed_languages if lang}
     lang = normalize_language(book.language)
     if allowed and lang is not None and lang not in allowed:

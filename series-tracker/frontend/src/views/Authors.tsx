@@ -1,8 +1,8 @@
 import { BellOff, BellRing, Link2, PenLine, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { api, type Book, type FollowedAuthor } from "../api";
+import { api, type Book, type FollowConfirm, type FollowResult, type FollowedAuthor } from "../api";
 import { Cover, CopyButton, EditionBadge } from "../components/book";
-import { Empty, ErrorBox, Loading, Spinner, useAction, useLoad } from "../components/ui";
+import { Empty, ErrorBox, Loading, Spinner, useAction, useLoad, useToast } from "../components/ui";
 import { WatchModal } from "../components/WatchModal";
 import { useApp } from "../context";
 import { fmtDate, seqLabel } from "../util";
@@ -15,14 +15,23 @@ export function AuthorsView() {
   const [name, setName] = useState("");
   const [byLink, setByLink] = useState(false);
   const { busy, run } = useAction();
+  const toast = useToast();
 
-  async function follow(e: FormEvent) {
-    e.preventDefault();
-    const n = name.trim();
+  const [confirm, setConfirm] = useState<FollowConfirm | null>(null);
+
+  async function follow(n: string, asTyped = false) {
     if (!n) return;
-    const ok = await run("add", () => api.post("/api/watchlist/author", { name: n, watch_new_series: true }),
-      `Following ${n}. New books show up after the next nightly check.`);
-    if (ok) {
+    setConfirm(null);
+    let result: FollowResult | null = null;
+    const ok = await run("add", async () => {
+      result = await api.post<FollowResult>("/api/watchlist/author", { name: n, watch_new_series: true, as_typed: asTyped });
+    });
+    const r = result as FollowResult | null;
+    if (!ok || !r) return;
+    if (r.kind === "confirm") {
+      setConfirm(r);
+    } else {
+      toast(`Following ${r.name}. New books show up after the next nightly check.`);
       setName("");
       list.reload();
       app.changed();
@@ -42,13 +51,32 @@ export function AuthorsView() {
   return (
     <div className="grid gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
       <div className="card">
-        <form className="flex items-center gap-2 border-b border-stone-800 p-3" onSubmit={follow}>
-          <input className="input flex-1" placeholder="Follow an author by name" value={name} onChange={(e) => setName(e.target.value)}
+        <form className="flex items-center gap-2 border-b border-stone-800 p-3" onSubmit={(e: FormEvent) => { e.preventDefault(); follow(name.trim()); }}>
+          <input className="input flex-1" placeholder="Follow an author by name" value={name} onChange={(e) => { setName(e.target.value); setConfirm(null); }}
             maxLength={200} aria-label="Author name" />
           <button className="btn btn-sm btn-primary" disabled={busy !== null || !name.trim()}>
             {busy === "add" ? <Spinner className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />} Follow
           </button>
         </form>
+        {confirm && (
+          <div className="space-y-2 border-b border-stone-800 bg-stone-900/50 p-3 text-sm" role="status">
+            <p>
+              {confirm.checked ? <>Audible has no author called “{confirm.name}”.</> : <>Couldn't reach Audible to check the name “{confirm.name}”.</>}
+              {confirm.suggestions.length > 0 && " Did you mean:"}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {confirm.suggestions.map((s) => (
+                <button key={s} className="btn btn-sm btn-primary" disabled={busy !== null} onClick={() => follow(s, true)}>
+                  {s}
+                </button>
+              ))}
+              <button className="btn btn-sm" disabled={busy !== null} onClick={() => follow(confirm.name, true)}>
+                Follow “{confirm.name}” anyway
+              </button>
+              <button className="btn btn-ghost btn-sm" onClick={() => setConfirm(null)}>Cancel</button>
+            </div>
+          </div>
+        )}
         <div className="flex justify-end border-b border-stone-800 px-3 py-2">
           <button className="btn btn-sm" onClick={() => setByLink(true)}>
             <Link2 className="h-3.5 w-3.5" /> Track a book by link
@@ -68,7 +96,8 @@ export function AuthorsView() {
               <div className="min-w-0 flex-1">
                 <button className="truncate text-left text-sm hover:underline" onClick={() => app.openAuthor(a.id)}>{a.name}</button>
                 <div className="text-xs text-stone-500">
-                  {a.series_count} series · {a.owned_count} owned
+                  {a.empty ? <span className="text-amber-300">No books found yet. If this stays after a night, check the spelling.</span>
+                    : <>{a.series_count} series · {a.owned_count} owned</>}
                 </div>
               </div>
               <button className="btn btn-sm border-amber-700 text-amber-300" disabled={busy !== null} onClick={() => unfollow(a)}
