@@ -1,6 +1,6 @@
 import { Download, ExternalLink, RefreshCw, Search, Send } from "lucide-react";
 import { useState } from "react";
-import { api, type Availability, type Book } from "../api";
+import { api, type Availability, type AvailabilityHit, type Book } from "../api";
 import { useApp, type UsenetTarget } from "../context";
 import { cls, fmtBytes, fmtDate, relativeAge } from "../util";
 import { Empty, ErrorBox, Loading, Modal, Spinner, errorText, useLoad, useToast } from "./ui";
@@ -10,6 +10,8 @@ export interface UsenetChange {
   bookId: string;
   matches?: number;
   checkedAt?: string;
+  mamMatches?: number;
+  mamCheckedAt?: string;
   sent?: boolean;
 }
 
@@ -47,6 +49,34 @@ export function UsenetBadge({
   );
 }
 
+/** The same for MyAnonamouse. Quiet until something is found, since the Usenet badge already opens the
+ * panel; without Usenet it is the way in. */
+export function MamBadge({
+  book,
+  onChange,
+}: {
+  book: Pick<Book, "id" | "title" | "author_name" | "mam_matches" | "mam_checked_at">;
+  onChange?: (c: UsenetChange) => void;
+}) {
+  const app = useApp();
+  if (!app.mam || (!book.mam_matches && app.usenet)) return null;
+  const n = book.mam_matches ?? 0;
+  return (
+    <button
+      className={cls("badge", n ? "bg-violet-900/70 text-violet-200 hover:bg-violet-800" : "bg-stone-800 text-stone-400 hover:bg-stone-700 hover:text-stone-200")}
+      onClick={() => app.openUsenet({ id: book.id, title: book.title, author_name: book.author_name, onChange })}
+      title={
+        n
+          ? `${n} matching upload${n === 1 ? "" : "s"} on MyAnonamouse, checked ${relativeAge(book.mam_checked_at)}`
+          : book.mam_checked_at ? `Not found on MyAnonamouse, checked ${relativeAge(book.mam_checked_at)}` : "Not checked on MyAnonamouse yet"
+      }
+    >
+      {n ? <ExternalLink className="h-3 w-3" /> : <Search className="h-3 w-3" />}{" "}
+      {n ? "On MyAnonamouse" : book.mam_checked_at ? "Not on MyAnonamouse" : "MyAnonamouse?"}
+    </button>
+  );
+}
+
 function age(iso: string | null): string {
   if (!iso) return "";
   const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
@@ -57,7 +87,75 @@ function age(iso: string | null): string {
   return `${Math.round(days / 365)}y old`;
 }
 
-/** Usenet panel for one book: the last check's matching releases, check again, and (admins) send
+function MamHit({ hit }: { hit: AvailabilityHit }) {
+  return (
+    <li className="px-3 py-2">
+      <div className="break-words text-sm text-stone-100">{hit.title}</div>
+      <div className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-stone-500">
+        {hit.size_bytes ? <span>{fmtBytes(hit.size_bytes)}</span> : null}
+        {hit.publish_date && <span title={fmtDate(hit.publish_date.slice(0, 10))}>{age(hit.publish_date)}</span>}
+        {hit.grabs ? <span>{hit.grabs} snatches</span> : null}
+        {hit.info_url?.startsWith("https://") && (
+          <a className="inline-flex items-center gap-0.5 text-violet-300 hover:text-violet-200" href={hit.info_url} target="_blank" rel="noreferrer noopener">
+            Open on MyAnonamouse <ExternalLink className="h-3 w-3" />
+          </a>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** MyAnonamouse part of the panel: links only, admins only. */
+function MamSection({ book, data, onData }: { book: UsenetTarget; data: Availability; onData: (d: Availability) => void }) {
+  const app = useApp();
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const check = data.checks.mam;
+  const hits = data.hits.filter((h) => h.source === "mam");
+
+  async function checkNow() {
+    setChecking(true);
+    setError(null);
+    try {
+      const r = await api.post<Availability>(`/api/books/${book.id}/mam/search`);
+      onData(r);
+      book.onChange?.({ bookId: book.id, mamMatches: r.checks.mam?.match_count ?? 0, mamCheckedAt: r.checks.mam?.checked_at });
+      app.changed();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return (
+    <section className="space-y-3">
+      <h3 className="text-sm font-medium text-stone-200">MyAnonamouse</h3>
+      <div className="flex flex-wrap items-center gap-2 text-sm text-stone-400">
+        <span className="min-w-0 flex-1">
+          {check ? `Checked ${relativeAge(check.checked_at)}: ${hits.length} matching` : "Not checked yet. The slow search will get to it."}
+        </span>
+        <button className="btn btn-sm" onClick={checkNow} disabled={checking}>
+          {checking ? <Spinner className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5" />}
+          {check ? "Check again" : "Check now"}
+        </button>
+      </div>
+      {(error || app.mam?.paused) && (
+        <div className="rounded-md border border-red-900/60 bg-red-950/40 px-3 py-2 text-sm text-red-200">
+          {error ?? `Searches are paused: ${app.mam?.paused}`}
+        </div>
+      )}
+      {check && hits.length === 0 && <Empty>No matching audiobook on MyAnonamouse.</Empty>}
+      {hits.length > 0 && (
+        <ul className="divide-y divide-stone-800 rounded-md border border-stone-800">
+          {hits.map((h) => <MamHit key={h.guid} hit={h} />)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** Where one book can be found. Usenet: the last check's matching releases, check again, and (admins) send
  * one to SABnzbd. */
 export function UsenetModal({ book, onClose }: { book: UsenetTarget; onClose: () => void }) {
   const app = useApp();
@@ -109,11 +207,12 @@ export function UsenetModal({ book, onClose }: { book: UsenetTarget; onClose: ()
   }
 
   return (
-    <Modal title={`Usenet: ${book.title}`} onClose={onClose}>
-      {loading && !data && <Loading what="Usenet results" />}
+    <Modal title={`Find: ${book.title}`} onClose={onClose}>
+      {loading && !data && <Loading what="results" />}
       {error && <ErrorBox error={error} retry={reload} />}
-      {data && (
+      {data && status && (
         <div className="space-y-3">
+          {app.mam && <h3 className="text-sm font-medium text-stone-200">Usenet</h3>}
           <div className="flex flex-wrap items-center gap-2 text-sm text-stone-400">
             <span className="min-w-0 flex-1">
               {check ? (
@@ -193,6 +292,11 @@ export function UsenetModal({ book, onClose }: { book: UsenetTarget; onClose: ()
               </ul>
             </div>
           )}
+        </div>
+      )}
+      {data && app.mam && (
+        <div className={cls(status && "mt-5 border-t border-stone-800 pt-4")}>
+          <MamSection book={book} data={data} onData={setData} />
         </div>
       )}
     </Modal>

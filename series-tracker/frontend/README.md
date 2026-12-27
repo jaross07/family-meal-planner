@@ -11,6 +11,8 @@ React 19 + Vite + Tailwind 4 + Lucide, TypeScript. It talks only to the Session 
   "Slipped N×" badge that opens the release-date history.
   A one-line banner counts books that might already be in the library; Review opens a drawer
   with each one next to the owned book at that number, and what each choice does.
+  "On Usenet" and "On MyAnonamouse" badges open a panel with the matching releases; the
+  MyAnonamouse part is links only and shown to admins only.
 * **Upcoming**: month calendar, "Coming up" pipeline, the no-date (TBA) panel and Add to Calendar.
 * **Up Next**: the selected profile's active series, with listen / get / waiting next.
 * **Series**: filters (tracking, has missing, unlinked upstream), bulk actions, and the

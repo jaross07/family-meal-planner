@@ -167,3 +167,30 @@ Without the timer, or to deploy right now:
 ```bash
 cd ~/family-meal-planner && git pull --ff-only && docker compose up -d --build --remove-orphans
 ```
+
+## MyAnonamouse search
+
+Optional, off until a session is saved. The tracker then looks for missing audiobooks through the
+site's Torrent Search (JSON) endpoint, the only address it can call. Results are links for
+Audiobookshelf admins; it never downloads anything.
+
+1. On the VM, get the address the site will see: `curl -4 https://www.myanonamouse.net/json/jsonIp.php`
+   (one of the site's allowed endpoints).
+2. On MyAnonamouse, Preferences → Security → Create session, with that IP, "IP" locked, and
+   "Allow Session to set Dynamic Seedbox" on No. Make a new session for
+   the tracker; never reuse Prowlarr's or the seedbox's, because each is tied to its own IP.
+3. In the tracker, Settings → Keys → `MAM_ID`: paste the session's value and press Test & Save. The
+   test is one small search sent from the VM. If the site replaces the cookie later, the tracker
+   saves the new one itself.
+
+| What | When | Load |
+| ---- | ---- | ---- |
+| New uploads, matched against the missing books | daily 06:25 Pacific | 1 to 5 requests |
+| Slow search of every missing book, once in `MAM_PASS_DAYS` (28) | every half hour | about 50 a day for 1,400 books |
+| Check now, from a book | when an admin asks | 1 request, at most once in 6 hours per book |
+
+Requests go one at a time, at least 10 seconds apart, and never more than `MAM_SEARCHES_PER_DAY`
+(100) in 24 hours. Any error pauses all of it: 24 hours when the session is refused, 12 hours when
+the site says to slow down, 30 minutes otherwise. Saving a new `MAM_ID` ends the pause. The health
+bar shows the last answer; it never asks the site itself. To turn it off, clear `MAM_ID` in Settings
+(and in `.env`, if it is set there).

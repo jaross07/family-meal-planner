@@ -419,7 +419,7 @@ async def _candidates(cfg: Any) -> list[Any]:
     from backend.availability import sweep_candidates
 
     async with open_db(cfg.db_path) as conn:
-        return await sweep_candidates(conn, cfg, 50)
+        return await sweep_candidates(conn, "usenet", cfg.USENET_RECHECK_DAYS, 50)
 
 
 async def test_health_probes_prowlarr_and_sabnzbd(tmp_path: Path) -> None:

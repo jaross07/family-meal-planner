@@ -26,6 +26,7 @@ from backend.db import get_write_lock, init_db, open_db
 from backend.discovery import discover_new_series, scan_followed_narrators
 from backend.events import queue_event
 from backend.health import run_health_checks
+from backend.mam import rolling_search, scan_recent
 from backend.matcher import refresh_release_status
 from backend.settings_store import effective_settings
 from backend.sync_abs import sync_abs_library
@@ -177,6 +178,18 @@ async def job_usenet_sweep(cfg: Settings) -> dict[str, Any]:
     return _plain(await sweep_usenet(eff.db_path, eff))
 
 
+async def job_mam_search(cfg: Settings) -> dict[str, Any]:
+    """Half-hourly: the next few missing books of the slow MyAnonamouse search."""
+    eff = await resolve_settings(cfg)
+    return _plain(await rolling_search(eff.db_path, eff))
+
+
+async def job_mam_recent(cfg: Settings) -> dict[str, Any]:
+    """Daily: match MyAnonamouse's new audiobook uploads against the missing books."""
+    eff = await resolve_settings(cfg)
+    return _plain(await scan_recent(eff.db_path, eff))
+
+
 def _snapshot_name(day: date) -> str:
     return f"{BACKUP_PREFIX}{day.strftime('%Y%m%d')}.db"
 
@@ -325,4 +338,6 @@ JOBS: dict[str, Callable[[Settings], Awaitable[dict[str, Any]]]] = {
     "backup": job_backup,
     "backup_verify": job_backup_verify,
     "usenet_sweep": job_usenet_sweep,
+    "mam_search": job_mam_search,
+    "mam_recent": job_mam_recent,
 }

@@ -49,7 +49,9 @@ BOOK_COLUMNS = """
     (SELECT group_concat(n.name, ', ') FROM book_narrators bn JOIN narrators n ON n.id = bn.narrator_id
       WHERE bn.book_id = b.id) AS narrators,
     (SELECT c.match_count FROM availability_checks c WHERE c.book_id = b.id AND c.source = 'usenet') AS usenet_matches,
-    (SELECT c.checked_at FROM availability_checks c WHERE c.book_id = b.id AND c.source = 'usenet') AS usenet_checked_at
+    (SELECT c.checked_at FROM availability_checks c WHERE c.book_id = b.id AND c.source = 'usenet') AS usenet_checked_at,
+    (SELECT c.match_count FROM availability_checks c WHERE c.book_id = b.id AND c.source = 'mam') AS mam_matches,
+    (SELECT c.checked_at FROM availability_checks c WHERE c.book_id = b.id AND c.source = 'mam') AS mam_checked_at
 """
 
 # A wanted book is listed under the series it is wanted in, which is its main series unless that
@@ -341,11 +343,12 @@ async def books_missing(
     author_id: str | None = None,
     deals_only: bool = False,
     usenet_only: bool = False,
+    mam_only: bool = False,
     limit: int = 100,
     offset: int = 0,
     conn: aiosqlite.Connection = Depends(get_conn),
 ) -> list[dict[str, Any]]:
-    return await _wanted(conn, ("released",), series_id, author_id, deals_only, limit, offset, usenet_only)
+    return await _wanted(conn, ("released",), series_id, author_id, deals_only, limit, offset, usenet_only, mam_only)
 
 
 @router.get("/api/books/upcoming")
@@ -370,7 +373,7 @@ async def books_deals(limit: int = 100, offset: int = 0,
 
 async def _wanted(conn: aiosqlite.Connection, buckets: tuple[str, ...], series_id: str | None,
                   author_id: str | None, deals_only: bool, limit: int, offset: int,
-                  usenet_only: bool = False) -> list[dict[str, Any]]:
+                  usenet_only: bool = False, mam_only: bool = False) -> list[dict[str, Any]]:
     limit, offset = page(limit, offset)
     clauses = [f"m.release_status IN ({','.join('?' for _ in buckets)})"]
     params: list[Any] = list(buckets)
@@ -384,6 +387,8 @@ async def _wanted(conn: aiosqlite.Connection, buckets: tuple[str, ...], series_i
         clauses.append("(m.audible_plus = 1 OR m.price_sale IS NOT NULL)")
     if usenet_only:
         clauses.append("EXISTS (SELECT 1 FROM availability_hits h WHERE h.book_id = m.id AND h.source = 'usenet')")
+    if mam_only:
+        clauses.append("EXISTS (SELECT 1 FROM availability_hits h WHERE h.book_id = m.id AND h.source = 'mam')")
     order = "m.author_name, m.series_title, m.effective_sequence" if buckets == ("released",) \
         else "m.release_date, m.author_name"
     return await fetch_all(

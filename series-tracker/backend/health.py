@@ -16,6 +16,7 @@ import httpx
 
 from backend.config import Settings, get_settings
 from backend.db import get_write_lock, init_db, open_db
+from backend.mam import mam_health
 from backend.providers import build_providers
 from backend.providers.base import BaseProvider, HealthResult, require
 from backend.providers.prowlarr import ProwlarrProvider
@@ -175,6 +176,8 @@ async def run_health_checks(
     if not persist:
         return results
     async with open_db(target) as conn:
+        if include_abs and (mam := await mam_health(conn, cfg)) is not None:
+            results.append(mam)
         async with get_write_lock():
             for result in results:
                 await record_provider_health(conn, result)
