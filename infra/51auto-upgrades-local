@@ -8,4 +8,6 @@ Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
 Unattended-Upgrade::Remove-Unused-Dependencies "true";
 Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
-Unattended-Upgrade::Automatic-Reboot-Time "12:00";
+// The VM clock is UTC: 1 AM Pacific in winter, 2 AM in summer. Keep it clear of the 3:00-6:30 AM Pacific
+// jobs (backups, sweep, second copies), which a reboot would kill.
+Unattended-Upgrade::Automatic-Reboot-Time "09:00";

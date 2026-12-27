@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 import trafilatura
 
 from app.config import settings
-from app.mealie_client import MealieAuthError, MealieUnavailableError, mealie_client
+from app.mealie_client import MealieUnavailableError, mealie_client, raise_for_user_token
 
 _CATALOG_CACHE: dict[str, Any] = {"expires_at": 0.0, "foods": {}, "units": {}}
 _CATALOG_TTL_SECONDS = 600
@@ -101,6 +101,7 @@ async def get_mealie_catalog(user_token: str, force_refresh: bool = False) -> tu
     async with httpx.AsyncClient(base_url=mealie_client.base_url, timeout=15.0) as client:
         foods_resp = await client.get("/api/foods", params={"perPage": 2000}, headers=auth_headers)
         units_resp = await client.get("/api/units", params={"perPage": 500}, headers=auth_headers)
+        raise_for_user_token(foods_resp, "read Mealie's foods")
         foods_resp.raise_for_status()
         units_resp.raise_for_status()
 
@@ -218,8 +219,7 @@ async def commit_recipe_to_mealie(
     async with httpx.AsyncClient(base_url=mealie_client.base_url, timeout=25.0) as client:
         # 1. Create blank recipe shell in Mealie to obtain its canonical slug & ID
         create_resp = await client.post("/api/recipes", json={"name": payload.name.strip()}, headers=headers)
-        if create_resp.status_code in (401, 403):
-            raise MealieAuthError("Mealie rejected user token while creating recipe")
+        raise_for_user_token(create_resp, "create recipes")
         if create_resp.status_code >= 500:
             raise MealieUnavailableError(f"Mealie error {create_resp.status_code} creating recipe")
         create_resp.raise_for_status()

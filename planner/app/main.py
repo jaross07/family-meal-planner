@@ -9,7 +9,8 @@ import holidays as pyholidays
 
 import httpx
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -23,10 +24,11 @@ from app.auth import (
     get_current_user_id,
 )
 from app.database import SessionLocal, get_db
-from app.mealie_client import MealieAuthError, MealieUnavailableError, mealie_client
+from app.mealie_client import MealieAuthError, MealiePermissionError, MealieUnavailableError, mealie_client
 from app.models import (
     ItemPreference,
     ShoppingListItem,
+    AttendanceChange,
     DayNote,
     MealAttendance,
     FamilyEvent,
@@ -88,6 +90,20 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Family Meal Planner", version="0.1.0", lifespan=lifespan)
 
 
+@app.exception_handler(MealieAuthError)
+async def mealie_sign_in_expired(_: Request, exc: MealieAuthError) -> JSONResponse:
+    """Mealie's token runs out before the planner's cookie does: end the session so the page asks
+    for a new sign-in."""
+    response = JSONResponse({"detail": str(exc)}, status_code=status.HTTP_401_UNAUTHORIZED)
+    clear_session_cookie(response)
+    return response
+
+
+@app.exception_handler(MealiePermissionError)
+async def mealie_not_allowed(_: Request, exc: MealiePermissionError) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=status.HTTP_403_FORBIDDEN)
+
+
 # --- Pydantic Schemas ---
 
 class LoginRequest(BaseModel):
@@ -116,6 +132,9 @@ class AttendancePutRequest(BaseModel):
     meal_types: list[str] = Field(default_factory=lambda: ["dinner"])
     mealie_user_id: str
     status: str = Field(..., pattern=r"^(home|out|away)$")
+    # Requests that belong to one action (several people or date ranges) share a value, so Undo
+    # reverts them together.
+    undo_group: str | None = Field(default=None, pattern=r"^[0-9a-f]{8,24}$")
 
 
 class RuleCreateRequest(BaseModel):
@@ -489,7 +508,7 @@ def put_attendance(
         raise HTTPException(status_code=400, detail="Range cannot exceed 62 days")
 
     # Tag batch_id with acting user's ID so undo reverts only the current user's last batch
-    batch_id = f"{user_id}:{uuid.uuid4().hex[:24]}"
+    batch_id = f"{user_id}:{payload.undo_group or uuid.uuid4().hex[:24]}"
     current = payload.start_date
     updated = 0
 
@@ -503,6 +522,16 @@ def put_attendance(
                     MealAttendance.mealie_user_id == payload.mealie_user_id,
                 )
                 .first()
+            )
+            db.add(
+                AttendanceChange(
+                    batch_id=batch_id,
+                    date=current,
+                    meal_type=mtype,
+                    mealie_user_id=payload.mealie_user_id,
+                    old_status=existing.status if existing else None,
+                    old_batch_id=existing.batch_id if existing else None,
+                )
             )
             if existing:
                 existing.status = payload.status
@@ -531,24 +560,45 @@ def undo_last_attendance_batch(
     user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    prefix = f"{user_id}:"
+    """Put back what the user's latest attendance change replaced. A meal that was changed again
+    since (by someone else) is left alone."""
     latest = (
-        db.query(MealAttendance)
-        .filter(MealAttendance.batch_id.like(f"{prefix}%"))
-        .order_by(MealAttendance.id.desc())
+        db.query(AttendanceChange)
+        .filter(AttendanceChange.batch_id.startswith(f"{user_id}:", autoescape=True))
+        .order_by(AttendanceChange.id.desc())
         .first()
     )
-    if not latest or not latest.batch_id:
+    if not latest:
         return {"reverted": 0, "batch_id": None}
 
     target_batch = latest.batch_id
-    deleted = (
-        db.query(MealAttendance)
-        .filter(MealAttendance.batch_id == target_batch)
-        .delete(synchronize_session=False)
+    changes = (
+        db.query(AttendanceChange)
+        .filter(AttendanceChange.batch_id == target_batch)
+        .order_by(AttendanceChange.id.desc())
+        .all()
     )
+    reverted = 0
+    for change in changes:
+        row = (
+            db.query(MealAttendance)
+            .filter(
+                MealAttendance.date == change.date,
+                MealAttendance.meal_type == change.meal_type,
+                MealAttendance.mealie_user_id == change.mealie_user_id,
+            )
+            .first()
+        )
+        if row is not None and row.batch_id == target_batch:
+            if change.old_status is None:
+                db.delete(row)
+            else:
+                row.status = change.old_status
+                row.batch_id = change.old_batch_id
+            reverted += 1
+        db.delete(change)
     db.commit()
-    return {"reverted": deleted, "batch_id": target_batch}
+    return {"reverted": reverted, "batch_id": target_batch}
 
 
 # --- Recurring Rules & Exceptions ---
@@ -932,8 +982,6 @@ async def plan_meal_in_mealie(
             user_token=session["mealie_token"],
             title=title,
         )
-    except MealieAuthError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     except MealieUnavailableError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
@@ -1043,8 +1091,6 @@ async def remove_planned_meal(
             user_token=session["mealie_token"],
         )
         return {"status": "deleted", "id": plan_id}
-    except MealieAuthError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     except MealieUnavailableError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
@@ -1056,10 +1102,22 @@ async def preview_week_plan(
     session: dict = Depends(get_current_session),
     db: Session = Depends(get_db),
 ):
-    """Generate a 7-day non-repeating meal plan preview respecting attendance & day context."""
+    """Generate a 7-day non-repeating meal plan preview respecting attendance & day context.
+    Days that already have a meal come back with it and with no pick of their own."""
     days_out = []
     used_recipe_ids: set[str] = set()
     mealie_ok = True
+    already_planned: dict[date, list[str]] = {}
+    try:
+        for entry in await mealie_client.get_planned_meals(
+            start_date, start_date + timedelta(days=6), user_token=session["mealie_token"]
+        ):
+            if entry["recipe_id"]:
+                used_recipe_ids.add(entry["recipe_id"])
+            if entry["entry_type"] == meal_type:
+                already_planned.setdefault(entry["date"], []).append(entry["recipe_name"])
+    except MealieUnavailableError:
+        mealie_ok = False
 
     for offset in range(7):
         day = start_date + timedelta(days=offset)
@@ -1084,6 +1142,7 @@ async def preview_week_plan(
             days_out.append({
                 "date": day.isoformat(),
                 "is_planned": False,
+                "already_planned": already_planned.get(day, []),
                 "reason": reason,
                 "diners": [],
                 "selected_recipe_id": None,
@@ -1107,12 +1166,13 @@ async def preview_week_plan(
         if chosen is None and candidates:
             chosen = candidates[0]
 
-        if chosen:
+        if chosen and day not in already_planned:
             used_recipe_ids.add(chosen["mealie_recipe_id"])
 
         days_out.append({
             "date": day.isoformat(),
             "is_planned": True,
+            "already_planned": already_planned.get(day, []),
             "reason": rec.get("reason"),
             "diners": rec.get("diners", []),
             "selected_recipe_id": chosen["mealie_recipe_id"] if chosen else None,
@@ -1147,12 +1207,13 @@ async def commit_week_plan(
                 title=title,
             )
             created.append({"date": item.date.isoformat(), "mealie_entry": res})
-        except MealieAuthError as exc:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-        except MealieUnavailableError as exc:
+        except (MealieUnavailableError, httpx.HTTPStatusError) as exc:
+            # The meals before this one are in Mealie already; say so, so nobody sends them twice.
+            logger.warning("Plan Week stopped after %d of %d meals: %s", len(created), len(payload.items), exc)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=str(exc),
+                detail=f"Added {len(created)} of {len(payload.items)} meals, then Mealie refused or stopped "
+                       f"answering at {item.date:%a, %b} {item.date.day}. The rest were not added.",
             ) from exc
     return {"status": "planned", "count": len(created), "entries": created}
 
@@ -1178,6 +1239,8 @@ async def ingest_recipe_preview(
             user_token=session["mealie_token"],
         )
         return {"source_url": payload.url.strip(), "recipe": parsed.model_dump()}
+    except MealieAuthError:
+        raise
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except httpx.HTTPStatusError as exc:
@@ -1206,8 +1269,6 @@ async def ingest_recipe_commit(
         )
         await sync_recipes_from_mealie(db)
         return {"status": "imported", "recipe": created}
-    except MealieAuthError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     except MealieUnavailableError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except httpx.HTTPError as exc:

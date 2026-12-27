@@ -13,6 +13,18 @@ class MealieAuthError(Exception):
     """Raised when Mealie rejects credentials or a user token."""
 
 
+class MealiePermissionError(MealieAuthError):
+    """Raised when Mealie knows the user but does not let them do this."""
+
+
+def raise_for_user_token(resp: httpx.Response, doing: str) -> None:
+    """Tell an expired sign-in (401, sign in again) from a missing permission (403)."""
+    if resp.status_code == 401:
+        raise MealieAuthError("Your Mealie sign-in expired. Please sign in again.")
+    if resp.status_code == 403:
+        raise MealiePermissionError(f"Your Mealie account isn't allowed to {doing}.")
+
+
 def _parse_duration_minutes(raw_value: str | int | None) -> int | None:
     """Convert Mealie duration strings (e.g., 'PT30M', 'PT1H15M', '45 minutes') to integer minutes."""
     if raw_value is None:
@@ -229,6 +241,11 @@ class MealieClient:
 
             if resp.status_code >= 500:
                 raise MealieUnavailableError(f"Mealie mealplans error: {resp.status_code}")
+            if user_token:
+                raise_for_user_token(resp, "see the meal plan")
+            elif resp.status_code in (401, 403):
+                # The planner's own token, so signing in again would not help.
+                raise MealieUnavailableError("Mealie rejected the planner's service token")
             resp.raise_for_status()
 
             payload = resp.json()
@@ -276,8 +293,7 @@ class MealieClient:
             except httpx.RequestError as exc:
                 raise MealieUnavailableError("Unable to write meal plan entry to Mealie") from exc
 
-            if resp.status_code in (401, 403):
-                raise MealieAuthError("User token expired or lacks permission to edit Mealie meal plans")
+            raise_for_user_token(resp, "edit the meal plan")
             if resp.status_code >= 500:
                 raise MealieUnavailableError(f"Mealie returned {resp.status_code} while creating meal plan")
             resp.raise_for_status()
@@ -294,8 +310,7 @@ class MealieClient:
             except httpx.RequestError as exc:
                 raise MealieUnavailableError("Unable to delete meal plan entry in Mealie") from exc
 
-            if resp.status_code in (401, 403):
-                raise MealieAuthError("User token expired or lacks permission to delete Mealie meal plans")
+            raise_for_user_token(resp, "remove meals from the plan")
             if resp.status_code == 404:
                 return
             if resp.status_code >= 500:

@@ -102,6 +102,7 @@ done
 # Fail early, before touching the seedbox, if R2 or the repository is not reachable.
 FAIL_MSG="Could not open the restic repository in $OFFSITE_LABEL. Was scripts/setup-seedbox-backup.sh run?"
 restic cat config >/dev/null
+restic unlock   # only clears locks left by a run that was killed; they would fail the cleanup and check below
 
 # 1. Database snapshots on the seedbox. ssh exits 255 when it cannot connect;
 #    the script exits 1 when some database could not be copied.

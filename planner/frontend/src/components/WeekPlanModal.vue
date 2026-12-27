@@ -9,11 +9,13 @@ const props = defineProps({
   mealType: String,
 })
 
-const emit = defineEmits(['close', 'planned'])
+const emit = defineEmits(['close', 'planned', 'changed'])
 
 const weekStart = ref(toIso(startOfWeek(parseIso(props.anchorDate), props.weekStartDay ?? 0)))
 const loading = ref(false)
 const submitting = ref(false)
+const errorMessage = ref('')
+const mealieAvailable = ref(true)
 const previewDays = ref([])
 const selectedByDate = ref({})
 const includeByDate = ref({})
@@ -38,14 +40,18 @@ async function loadPreview() {
       `/api/week-preview?start_date=${weekStart.value}&meal_type=${props.mealType}`
     )
     previewDays.value = data.days || []
+    mealieAvailable.value = data.mealie_available !== false
     const nextSel = {}
     const nextInc = {}
     for (const day of previewDays.value) {
       nextSel[day.date] = day.selected_recipe_id || ''
-      nextInc[day.date] = Boolean(day.is_planned && day.selected_recipe_id)
+      nextInc[day.date] = Boolean(day.is_planned && day.selected_recipe_id && !day.already_planned?.length)
     }
     selectedByDate.value = nextSel
     includeByDate.value = nextInc
+  } catch (err) {
+    previewDays.value = []
+    errorMessage.value = err.message
   } finally {
     loading.value = false
   }
@@ -72,6 +78,7 @@ async function commitBatch() {
 
   if (!items.length) return
   submitting.value = true
+  errorMessage.value = ''
   try {
     const res = await apiFetch('/api/plan-week', {
       method: 'POST',
@@ -79,12 +86,20 @@ async function commitBatch() {
     })
     emit('planned', res.count)
     emit('close')
+  } catch (err) {
+    // Some meals may be in Mealie already: reload, so those days show as planned and aren't resent
+    errorMessage.value = err.message
+    emit('changed')
+    await loadPreview()
   } finally {
     submitting.value = false
   }
 }
 
-watch(weekStart, loadPreview)
+watch(weekStart, () => {
+  errorMessage.value = ''
+  loadPreview()
+})
 onMounted(loadPreview)
 </script>
 
@@ -112,6 +127,11 @@ onMounted(loadPreview)
         <button @click="loadPreview" :disabled="loading">Refresh Picks</button>
       </div>
 
+      <div v-if="errorMessage" class="error-msg" role="alert">{{ errorMessage }}</div>
+      <div v-if="!mealieAvailable" class="error-msg" role="alert">
+        Mealie can't be reached, so meals already planned this week aren't shown.
+      </div>
+
       <div v-if="loading" style="padding: 20px 0; color: var(--muted)">Building 7-day lineup...</div>
 
       <div v-else>
@@ -136,6 +156,9 @@ onMounted(loadPreview)
                 Diners: {{ day.diners.map((d) => d.display_name).join(', ') }}
               </span>
               <span v-else>No diners home</span>
+            </div>
+            <div v-if="day.already_planned?.length" style="font-size: 0.76rem; font-weight: 600; margin-left: 24px">
+              Already planned: {{ day.already_planned.join(', ') }}
             </div>
           </div>
 
