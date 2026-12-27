@@ -949,6 +949,14 @@ async def sync_abs_library(
                                 prev_name = prev_series_by_item.get(abs_item_id)
                                 old_from_abs = old_series is not None and prev_name is not None and (
                                     normalize_text(prev_name) == series_info.get(old_series, {}).get("norm"))
+                                # A missing copy of this book holding the new position is folded in, or
+                                # each would block the other for good (Dragonsblood, December 27, 2026).
+                                if from_abs:
+                                    folded = await fold_same_position(conn, row_id, series_id, seq_num, norm_title)
+                                    stale |= folded
+                                    for asin, row in list(book_by_asin.items()):
+                                        if row["id"] in folded:
+                                            book_by_asin[asin] = matched_row
                                 try:
                                     await conn.execute(
                                         """
@@ -1121,7 +1129,10 @@ async def sync_abs_library(
                                 """
                                 INSERT INTO book_series (book_id, series_id, sequence, sequence_num, is_primary, source)
                                 VALUES (?, ?, ?, ?, 0, 'abs')
-                                ON CONFLICT (book_id, series_id) DO NOTHING
+                                ON CONFLICT (book_id, series_id) DO UPDATE SET
+                                    sequence = excluded.sequence, sequence_num = excluded.sequence_num
+                                WHERE is_primary = 0 AND book_series.sequence_num IS NULL
+                                  AND book_series.source <> 'manual' AND excluded.sequence_num IS NOT NULL
                                 """,
                                 (book_row["id"], member_series_id, member_seq, parse_sequence(member_seq)[0]),
                             )
