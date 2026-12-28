@@ -241,9 +241,7 @@ Nothing yet.
 
 ### To do
 
-- **Notice a catalog sync that hangs.** While it runs, auto-deploy waits, with only a line in the VM's
-  log; `--force` gets past it. Give the wait a limit or show it in the tracker (`backend/busy.py`,
-  the auto-deploy script). (2026-12-27, second code review)
+Nothing yet.
 
 ### Enhancements / ideas
 
@@ -264,11 +262,7 @@ Docs: [docs/BACKUP.md](docs/BACKUP.md); second copy in Backblaze B2:
 
 ### To do
 
-- **Finish restore downloads before using them.** An interrupted download in `restore.sh` leaves a
-  partial folder that the next restore treats as complete; `b2-copy-restore.sh` already downloads to a
-  temporary name first. (2026-12-27, code review)
-- **Clean up after failed backups.** Failed runs leave `.partial` folders behind. (2026-12-27, code
-  review)
+Nothing yet.
 
 ### Enhancements / ideas
 

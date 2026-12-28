@@ -1,6 +1,6 @@
 import { Download, KeyRound, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2, UserCheck } from "lucide-react";
 import { useState } from "react";
-import { api, type BackupStatus, type MamError, type NotificationRow, type Profile, type SettingMeta, type VmBackup, type VmJob, VM_JOBS } from "../api";
+import { api, type BackupStatus, type MamError, type NotificationRow, type Profile, type SettingMeta, type Stats, type VmBackup, type VmJob, VM_JOBS } from "../api";
 import { useApp } from "../context";
 import { cls, fmtTimestamp, relativeAge } from "../util";
 import { Drawer, Empty, ErrorBox, Field, Loading, Section, Spinner, Tabs, errorText, useAction, useLoad, useToast } from "./ui";
@@ -508,6 +508,8 @@ function MamErrorSection() {
 function SystemPanel() {
   const app = useApp();
   const backup = useLoad(() => api.get<BackupStatus & { recent_checks: { id: number; snapshot_file: string; checked_at: string; status: string; error_message: string | null }[] }>("/api/backups/status"), []);
+  const stats = useLoad(() => api.get<Stats>("/api/dashboard/stats"), []);
+  const failed = new Map((stats.data?.last_runs ?? []).filter((r) => r.status === "failed").map((r) => [r.job_type, r]));
   const { busy, run } = useAction();
   return (
     <div>
@@ -518,9 +520,17 @@ function SystemPanel() {
               <div className="min-w-0 flex-1">
                 <div className="text-sm text-stone-100">{j.label}</div>
                 <div className="text-xs text-stone-500">{j.help}</div>
+                {failed.has(j.id) && (
+                  <div className="line-clamp-3 break-words text-xs text-red-300">
+                    Last run failed {fmtTimestamp(failed.get(j.id)!.finished_at)}{failed.get(j.id)!.error && <>: {failed.get(j.id)!.error}</>}
+                  </div>
+                )}
               </div>
               <button className="btn btn-sm" disabled={busy !== null}
-                onClick={() => run(j.id, () => api.post("/api/sync/trigger", { job: j.id }), `${j.label} started`)}>
+                onClick={() => run(j.id, async () => {
+                  await api.post("/api/sync/trigger", { job: j.id });
+                  stats.setData((s) => s && { ...s, last_runs: s.last_runs.filter((r) => r.job_type !== j.id) });
+                }, `${j.label} started`)}>
                 {busy === j.id ? <Spinner className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />} Run
               </button>
             </li>

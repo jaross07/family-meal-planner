@@ -18,7 +18,9 @@ minutes. Each run:
 1. Skips between 03:00 and 04:59 Pacific, the nightly backup (03:15), seedbox backup (04:00)
    and Sunday drill (04:30) window. It also skips whenever a backup or drill unit is still
    running, which covers the seedbox drill at 05:00 Sundays and any backup that runs long, so a
-   restart never lands in the middle of one.
+   restart never lands in the middle of one. And it waits while the series tracker's catalog
+   sync or Usenet sweep runs. A catalog sync that hangs is stopped after 4 hours and shows as
+   failed under Settings → Jobs & backups in the tracker, so it can't hold up deploys for longer.
 2. Refuses, and reports it, when the VM checkout isn't on `main` or has local edits to tracked
    files. It never discards anything on the VM.
 3. Fetches `origin/main`. If that commit is already deployed, it stops there (a check with

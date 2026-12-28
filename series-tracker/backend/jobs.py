@@ -122,13 +122,42 @@ async def job_health(cfg: Settings) -> dict[str, Any]:
 
 
 CATALOG_SYNC_MARKER = "catalog-sync"
+# It normally takes 20 minutes to an hour. Past this it has hung: stop it, so it shows as failed,
+# auto-deploy can go on and tomorrow's run can start.
+CATALOG_SYNC_LIMIT_SECONDS = 4 * 3600.0
 
 
 async def job_catalog_sync(cfg: Settings) -> dict[str, Any]:
     eff = await resolve_settings(cfg)
+    started = _utc_now()
     # ~20 minutes: auto-deploy waits rather than restart the container mid-sync (2026-12-27).
     async with running_marker(eff.db_path, CATALOG_SYNC_MARKER):
-        return await _catalog_sync(eff)
+        limit = asyncio.timeout(CATALOG_SYNC_LIMIT_SECONDS)
+        try:
+            async with limit:
+                return await _catalog_sync(eff)
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            error = f"Stopped: still running after {CATALOG_SYNC_LIMIT_SECONDS / 3600:g} hours"
+            await _record_stopped_catalog_sync(eff, started, error)
+            raise RuntimeError(error) from None
+
+
+async def _record_stopped_catalog_sync(cfg: Settings, started: datetime, error: str) -> None:
+    """Close the run the time limit cut off. It has no open row when the hang came after the series
+    pass (the search for new series, say), so then the failure gets a row of its own."""
+    async with open_db(cfg.db_path) as conn, get_write_lock():
+        cursor = await conn.execute(
+            "UPDATE sync_runs SET status = 'failed', finished_at = ?, error_summary = ? "
+            "WHERE job_type = 'catalog_sync' AND status = 'running' AND started_at >= ?",
+            (_fmt(_utc_now()), error, _fmt(started)),
+        )
+        closed = cursor.rowcount
+        await cursor.close()
+        await conn.commit()
+    if not closed:
+        await _record_run(cfg, "catalog_sync", _utc_now(), "failed", 0, error)
 
 
 async def _catalog_sync(eff: Settings) -> dict[str, Any]:

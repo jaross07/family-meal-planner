@@ -9,7 +9,7 @@
 # PART is any of: mealie-db planner-db mealie-data tracker
 # (default: every part present in the backup).
 # When $BACKUP_DIR/DATE is missing and OFFSITE_DEST is set, the folder is
-# fetched from off-site first.
+# fetched from off-site first, under a temporary name until its checksums match.
 set -Eeuo pipefail
 
 COMPOSE_DIR="${COMPOSE_DIR:-$HOME/family-meal-planner}"
@@ -61,16 +61,28 @@ fi
 [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "DATE must look like 2026-12-18"
 FMP_STAMP="$DATE"
 
+verify() { # folder
+  log "verifying checksums in $1"
+  (cd "$1" && sha256sum --quiet -c SHA256SUMS)
+}
+
 SRC="$BACKUP_DIR/$DATE"
-if [ ! -d "$SRC" ]; then
+if [ -d "$SRC" ]; then
+  verify "$SRC" || die "$SRC is damaged or incomplete. Move it away to download that day again from off-site"
+else
   [ -n "$OFFSITE_DEST" ] || die "$SRC not found and OFFSITE_DEST is not set"
   log "fetching $DATE from ${OFFSITE_DEST%/}"
-  mkdir -p "$SRC"
-  rclone copy "${OFFSITE_DEST%/}/$DATE" "$SRC"
+  # Only a complete, checked download gets the real name: an interrupted one must
+  # never pass for a backup. The process id keeps two restores apart.
+  FETCH="$SRC.$$.partial"
+  trap 'rm -rf "$FETCH" || true' EXIT
+  rm -rf "$FETCH"
+  mkdir -p "$FETCH"
+  rclone copy "${OFFSITE_DEST%/}/$DATE" "$FETCH" || die "could not download $DATE from ${OFFSITE_DEST%/}"
+  verify "$FETCH" || die "the off-site copy of $DATE is damaged or incomplete"
+  mv -T "$FETCH" "$SRC" || die "could not move the download to $SRC"
+  trap - EXIT
 fi
-
-log "verifying checksums in $SRC"
-(cd "$SRC" && sha256sum --quiet -c SHA256SUMS) || die "checksum mismatch in $SRC"
 
 TRACKER_FILE="$(cd "$SRC" && ls -1 tracker-*.db 2>/dev/null | head -n 1 || true)"
 
