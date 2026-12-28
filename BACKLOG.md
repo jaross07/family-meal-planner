@@ -154,6 +154,11 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   decides whether to delete it. Do that in Audiobookshelf: it isn't checked which copy the tracker's
   "Delete from server" would pick. Shadow Heart itself still has to be found. The other 13 shared ASINs were
   fixed in Audiobookshelf that day (17 items had another book's details, plus Magician's End).
+- **Check that corrected numbers are followed.** The library sync now takes over a number and ASIN corrected
+  in Audiobookshelf, also ones missed before. After the first library sync with this live, Silverthorn should
+  be Riftwar 3 and A Kingdom Besieged Chaoswar 1. After the next catalog sync neither should show as missing
+  too. Other books whose number differs from Audiobookshelf's change in that same first sync, so look over
+  the missing count (1,219 on 2026-12-28). (2026-12-28)
 - **Elantris is listed twice** (laptop test, 2026-12-27): owned, and again under another listing
   (B008CQW70U). Two US editions share #1 in The Cosmere, and the UK listing is paired with whichever Audible
   names first. The extra one was set to Ignored on 2026-12-28, so it no longer shows as missing.
@@ -171,11 +176,7 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 
 ### To do
 
-- **Follow a book number corrected in Audiobookshelf.** When an item's title, ASIN and number are all
-  corrected there, the ABS sync updates the title but keeps the tracker's old number and ASIN
-  (`COALESCE(sequence, ?)` in `sync_abs.py`), so the book never joins its real listing. Seen 2026-12-28:
-  Silverthorn (Riftwar 3) is stored as #2 with Magician: Master's ASIN, and A Kingdom Besieged (Chaoswar 1)
-  as #2. Both are owned and also show as missing.
+Nothing yet.
 
 ### Enhancements / ideas
 

@@ -28,6 +28,7 @@ from backend.matcher import (
     position_holder,
     rebuild_search_index,
     replace_wrong_asin,
+    switch_edition_asin,
     take_asin,
 )
 from backend.normalize import author_key, normalize_text, parse_sequence
@@ -991,22 +992,26 @@ async def sync_abs_library(
                             # one unrelated to the item's next to a wrong number. Any other difference is the
                             # matcher's (the US edition's ASIN on a UK copy) and stays.
                             old_asin, new_asin = matched_row["asin"], it["asin"]
-                            if from_abs and new_asin and old_asin != new_asin:
+                            if from_abs and old_asin != new_asin:
+                                known = new_asin in _alt_asins(matched_row)
+                                other_book = renumbered or matched_row["title"] != it["title"]
+                                followed = old_asin is not None and old_asin == prev_asin_by_item.get(abs_item_id)
                                 folded = None
-                                if old_asin is None and new_asin in book_by_asin:
+                                if old_asin is None:
+                                    if new_asin in book_by_asin:
+                                        folded = await take_asin(conn, row_id, new_asin)
+                                elif new_asin and followed and known and not other_book:
+                                    await switch_edition_asin(conn, row_id, new_asin)
                                     folded = await take_asin(conn, row_id, new_asin)
-                                elif old_asin is not None and (
-                                    old_asin == prev_asin_by_item.get(abs_item_id)
-                                    or (renumbered and new_asin not in _alt_asins(matched_row))
-                                ):
+                                elif (followed and (new_asin or other_book)) or (renumbered and new_asin and not known):
                                     folded = await replace_wrong_asin(conn, row_id, new_asin)
-                                    corrected += 1
-                                    if book_by_asin.get(old_asin) is matched_row:
-                                        del book_by_asin[old_asin]
                                 if folded is not None:
+                                    corrected += 1
                                     stale |= {row_id, *folded}
-                                    holder = book_by_asin.get(new_asin)
-                                    if holder is None or holder["id"] in folded:
+                                    if old_asin and book_by_asin.get(old_asin) is matched_row:
+                                        del book_by_asin[old_asin]
+                                    holder = book_by_asin.get(new_asin) if new_asin else None
+                                    if new_asin and (holder is None or holder["id"] in folded):
                                         book_by_asin[new_asin] = matched_row
                             # Title corrected in ABS: a book that came from ABS follows it. A missing
                             # copy already listed under the corrected title and position is the same

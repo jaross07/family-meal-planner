@@ -97,7 +97,7 @@ async def test_wrong_number_in_a_second_series_goes_too(tmp_path: Path) -> None:
     assert (await owned(cfg, "li1"))["asin"] == "B004Q7C308"
 
 
-@pytest.mark.parametrize("status", ["missing", "pending_ingest", "ignored"])
+@pytest.mark.parametrize("status", ["missing", "pending_ingest", "ignored", "owned_via_omnibus", "owned"])
 async def test_the_missing_copy_holding_the_corrected_asin_joins(tmp_path: Path, status: str) -> None:
     """Only the ASIN is corrected, and the missing copy goes by another title."""
     cfg, fake = abs_settings(tmp_path), FakeABS()
@@ -206,3 +206,45 @@ async def test_corrected_onto_a_book_whose_item_was_deleted(tmp_path: Path, dele
         await sync(cfg, fake)
     books = await rows(cfg.db_path, "SELECT title, sequence, asin, abs_item_id, ownership_status FROM books")
     assert [tuple(dict(b).values()) for b in books] == [("Silverthorn", "3", SILVERTHORN_ASIN, "li1", "owned")]
+
+
+@pytest.mark.parametrize("status", ["owned_via_omnibus", "owned"])
+async def test_corrected_onto_a_book_counted_through_a_box_set_or_by_hand(tmp_path: Path, status: str) -> None:
+    cfg, fake = await mislabelled(tmp_path)
+    await execute(cfg, "UPDATE books SET ownership_status = ? WHERE id = 'up3'", (status,))
+    fake.add("li1", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "3")], asin=SILVERTHORN_ASIN)
+    await sync(cfg, fake)
+    await check_silverthorn(cfg)
+    assert len(await rows(cfg.db_path, "SELECT 1 FROM books")) == 1
+
+
+async def test_removal_history_moves_to_the_book_that_takes_the_place(tmp_path: Path) -> None:
+    cfg, fake = await mislabelled(tmp_path)
+    await execute(cfg, "UPDATE books SET ownership_status = 'ignored' WHERE id = 'up3'")
+    await execute(cfg, "INSERT INTO removal_requests (id, kind, book_id, status, requested_by) "
+                       "VALUES ('r1', 'book', 'up3', 'removed', 'justin')")
+    fake.add("li1", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "3")], asin=SILVERTHORN_ASIN)
+    await sync(cfg, fake)
+    assert [r["book_id"] for r in await rows(cfg.db_path, "SELECT book_id FROM removal_requests")] == [
+        (await owned(cfg, "li1"))["id"]]
+
+
+async def test_switching_to_another_edition_of_the_same_book_keeps_its_details(tmp_path: Path) -> None:
+    cfg, fake = abs_settings(tmp_path), FakeABS()
+    series = [("ser_r", "Riftwar Saga", "3")]
+    fake.add("li1", "Silverthorn", FEIST, series, asin=SILVERTHORN_ASIN)
+    await sync(cfg, fake)
+    await execute(cfg, "UPDATE books SET alt_asins_json = ?, runtime_minutes = 5", (json.dumps([SILVERTHORN_US]),))
+    fake.add("li1", "Silverthorn", FEIST, series, asin=SILVERTHORN_US)
+    await sync(cfg, fake)
+    book = await owned(cfg, "li1")
+    assert (book["asin"], json.loads(book["alt_asins_json"]), book["runtime_minutes"]) == (
+        SILVERTHORN_US, [SILVERTHORN_ASIN], 5)
+
+
+async def test_wrong_asin_taken_off_in_abs(tmp_path: Path) -> None:
+    cfg, fake = await mislabelled(tmp_path)
+    fake.add("li1", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "3")])
+    await sync(cfg, fake)
+    book = await owned(cfg, "li1")
+    assert (book["sequence_num"], book["asin"], book["alt_asins_json"]) == (3.0, SILVERTHORN_US, None)
