@@ -248,9 +248,13 @@ function DeleteModal({ req, onClose, onDone }: { req: RemovalRequest; onClose: (
     <Modal title="Delete from the server?" onClose={failed.length ? onDone : onClose}>
       <div className="space-y-3 text-sm">
         <p>
-          This deletes {req.items.length === 1 ? "this item" : `these ${req.items.length} items`} and their files in Audiobookshelf
+          This deletes {req.items.length === 1 ? "this item and its files" : `these ${req.items.length} items and their files`} in Audiobookshelf
           {req.size_bytes > 0 && <> ({fmtBytes(req.size_bytes)})</>}.
-          {req.kind === "series" && " The series stops being tracked."} Audiobooks aren't backed up yet, so this can't be undone.
+          {req.kind === "series" && " The series stops being tracked."}
+        </p>
+        <p>
+          The nightly audiobook backup keeps deleted files for 30 days, so until then they can be put back from it by hand
+          (docs/AUDIOBOOK_BACKUP.md). A book added since last night's backup isn't in it.
         </p>
         <ul className="max-h-48 divide-y divide-stone-800/70 overflow-y-auto rounded border border-stone-800">
           {req.items.map((i) => (
@@ -283,7 +287,7 @@ function DeleteModal({ req, onClose, onDone }: { req: RemovalRequest; onClose: (
           <>
             <label className="flex items-start gap-2">
               <input type="checkbox" className="mt-0.5" checked={sure} onChange={(e) => setSure(e.target.checked)} />
-              <span>I understand the files are deleted for good.</span>
+              <span>I understand the files are deleted from the server.</span>
             </label>
             <div className="flex justify-end gap-2">
               <button className="btn" onClick={onClose}>

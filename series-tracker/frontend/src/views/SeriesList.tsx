@@ -1,6 +1,6 @@
 import { BellRing, CheckCircle2, Link2Off, Lock, Plus, Search } from "lucide-react";
-import { useEffect, useState } from "react";
-import { api, type Series, type TrackingMode } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, getFirst, type Series, type TrackingMode } from "../api";
 import { WatchModal } from "../components/WatchModal";
 import { Empty, ErrorBox, Loading, Spinner, useAction, useToast } from "../components/ui";
 import { useApp } from "../context";
@@ -31,15 +31,22 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
 
   const params = { q: q.trim() || undefined, tracking_mode: mode || undefined, has_missing: missingOnly || undefined, unlinked: unlinked || undefined };
 
+  // The list on screen: which filters it was loaded with, and a number that goes up when it's replaced.
+  const loaded = useRef({ filters: "", generation: 0 });
+  const filters = JSON.stringify(params);
+
   useEffect(() => {
     let live = true;
+    // After a change the list reloads as far as it was open; new filters start at the first page.
+    const count = loaded.current.filters === filters ? Math.max(PAGE, rows?.length ?? 0) : PAGE;
     const t = setTimeout(async () => {
       setLoading(true);
       try {
-        const page = await api.get<Series[]>("/api/series", { ...params, limit: PAGE, offset: 0 });
+        const first = await getFirst<Series>("/api/series", params, count);
         if (!live) return;
-        setRows(page);
-        setMore(page.length === PAGE);
+        loaded.current = { filters, generation: loaded.current.generation + 1 };
+        setRows(first.rows);
+        setMore(first.more);
         setError(null);
       } catch (e) {
         if (live) setError(e instanceof Error ? e.message : String(e));
@@ -52,11 +59,13 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, mode, missingOnly, unlinked, tick]);
+  }, [filters, tick, app.version]);
 
   async function loadMore() {
+    const generation = loaded.current.generation;
     try {
       const page = await api.get<Series[]>("/api/series", { ...params, limit: PAGE, offset: rows?.length ?? 0 });
+      if (loaded.current.generation !== generation) return; // the list was replaced meanwhile
       setRows((r) => [...(r ?? []), ...page]);
       setMore(page.length === PAGE);
     } catch (e) {
@@ -69,7 +78,6 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
     const ok = await run("bulk", () => api.put("/api/series/bulk", { ids, changes }), `${label}: ${ids.length} series`);
     if (ok) {
       setSelected(new Set());
-      setTick((t) => t + 1);
       app.changed();
     }
   }
@@ -80,7 +88,7 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
       `Following ${authorIds.length} author${authorIds.length === 1 ? "" : "s"}`);
     if (ok) {
       setSelected(new Set());
-      setTick((t) => t + 1);
+      app.changed();
     }
   }
 
@@ -90,7 +98,6 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
       `Ignored ${authorIds.length} author${authorIds.length === 1 ? "" : "s"}`);
     if (ok) {
       setSelected(new Set());
-      setTick((t) => t + 1);
       app.changed();
     }
   }
@@ -249,7 +256,7 @@ export function SeriesListView({ initialQuery = "" }: { initialQuery?: string })
           </button>
         </div>
       )}
-      {watch && <WatchModal onClose={() => setWatch(false)} onAdded={() => setTick((t) => t + 1)} />}
+      {watch && <WatchModal onClose={() => setWatch(false)} />}
     </div>
   );
 }

@@ -14,7 +14,7 @@ type Tab = "books" | "settings" | "audit";
 export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose: () => void }) {
   const app = useApp();
   const [tab, setTab] = useState<Tab>("books");
-  const { data, error, loading, reload, setData } = useLoad(() => api.get<SeriesDetail>(`/api/series/${seriesId}`), [seriesId]);
+  const { data, error, loading, reload, setData } = useLoad(() => api.get<SeriesDetail>(`/api/series/${seriesId}`), [seriesId, app.version]);
   const removals = useLoad(() => api.get<RemovalTargets>("/api/removals/targets"), [seriesId, app.version]);
   const onServer = data?.books.some((b) => b.on_server && OWNED.has(b.ownership_status)) ?? false;
 
@@ -68,7 +68,7 @@ export function SeriesDrawer({ seriesId, onClose }: { seriesId: string; onClose:
       {loading && !data && <Loading />}
       {error && <ErrorBox error={error} retry={reload} />}
       {data && tab === "books" && (
-        <BooksTab series={data} reload={reload} removals={removals.data} seriesMarked={!!removals.data?.series[data.id]} onRemovalChange={removals.reload} />
+        <BooksTab series={data} removals={removals.data} seriesMarked={!!removals.data?.series[data.id]} onRemovalChange={removals.reload} />
       )}
       {data && tab === "settings" && <SettingsTab series={data} reload={reload} setSeries={(s) => setData(s)} />}
       {data && tab === "audit" && <AuditTab series={data} />}
@@ -105,13 +105,11 @@ function WatchAuthorButton({ series, onChange }: { series: SeriesDetail; onChang
 
 function BooksTab({
   series,
-  reload,
   removals,
   seriesMarked,
   onRemovalChange,
 }: {
   series: SeriesDetail;
-  reload: () => void;
   removals: RemovalTargets | null;
   seriesMarked: boolean;
   onRemovalChange: () => void;
@@ -123,10 +121,7 @@ function BooksTab({
   const pref = series.edition_preference;
 
   async function act(key: string, fn: () => Promise<unknown>, msg: string) {
-    if (await run(key, fn, msg)) {
-      reload();
-      app.changed();
-    }
+    if (await run(key, fn, msg)) app.changed(); // reloads this drawer too
   }
 
   async function saveSeq(book: Book) {
@@ -199,7 +194,7 @@ function BooksTab({
                   <StateBadge book={b} />
                   <EditionBadge book={b} />
                   {b.is_primary && (b.is_omnibus || (b.on_server && OWNED.has(b.ownership_status))) ? (
-                    <BoxSetButton book={b} onSaved={() => { reload(); app.changed(); }} />
+                    <BoxSetButton book={b} onSaved={app.changed} />
                   ) : b.is_omnibus ? (
                     <span className="badge bg-stone-800 text-stone-300">Box set</span>
                   ) : null}
@@ -356,7 +351,6 @@ function SettingsTab({ series, reload, setSeries }: { series: SeriesDetail; relo
     if (await run(key, () => api.put("/api/series/bulk", { ids: [series.id], changes: body }), msg)) {
       setSeries({ ...series, ...changes });
       app.changed();
-      reload();
     }
   }
 
@@ -364,7 +358,6 @@ function SettingsTab({ series, reload, setSeries }: { series: SeriesDetail; relo
     if (await run("edition", () => api.put(`/api/series/${series.id}/edition-preference`, { edition_preference: pref }), `Edition preference: ${pref}`)) {
       setSeries({ ...series, edition_preference: pref });
       app.changed();
-      reload();
     }
   }
 
@@ -383,7 +376,7 @@ function SettingsTab({ series, reload, setSeries }: { series: SeriesDetail; relo
         audible_series_asin: asinClean || null,
         hardcover_series_id: hcId.trim() ? Number(hcId.trim()) : null,
       }), "Provider ids saved; mapping locked");
-    if (ok) reload();
+    if (ok) app.changed();
   }
 
   return (

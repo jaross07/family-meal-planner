@@ -22,9 +22,9 @@ export function NarratorsView({ initialQuery = "" }: { initialQuery?: string }) 
   const query = useDebounced(q.trim());
   const list = useLoad(
     () => api.get<Narrator[]>("/api/narrators", { q: query || undefined, followed: followedOnly || undefined, limit: 100 }),
-    [query, followedOnly],
+    [query, followedOnly, app.version],
   );
-  const releases = useLoad(() => api.get<Book[]>("/api/narrators/releases", { limit: 100 }), []);
+  const releases = useLoad(() => api.get<Book[]>("/api/narrators/releases", { limit: 100 }), [app.version]);
   const { busy, run } = useAction();
 
   async function follow(n: Narrator) {
@@ -32,7 +32,6 @@ export function NarratorsView({ initialQuery = "" }: { initialQuery?: string }) 
       n.followed ? `Stopped following ${n.name}` : `Following ${n.name}`);
     if (ok) {
       list.setData((d) => d?.map((x) => (x.id === n.id ? { ...x, followed: n.followed ? 0 : 1 } : x)) ?? d);
-      releases.reload();
       app.changed();
     }
   }
