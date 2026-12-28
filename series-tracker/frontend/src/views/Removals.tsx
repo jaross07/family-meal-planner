@@ -248,7 +248,7 @@ function DeleteModal({ req, onClose, onDone }: { req: RemovalRequest; onClose: (
     <Modal title="Delete from the server?" onClose={failed.length ? onDone : onClose}>
       <div className="space-y-3 text-sm">
         <p>
-          This deletes {req.items.length === 1 ? "this item" : `these ${req.items.length} items`} and their files in Audiobookshelf
+          This deletes {req.items.length === 1 ? "this item and its files" : `these ${req.items.length} items and their files`} in Audiobookshelf
           {req.size_bytes > 0 && <> ({fmtBytes(req.size_bytes)})</>}.
           {req.kind === "series" && " The series stops being tracked."}
         </p>

@@ -40,10 +40,11 @@ export function UpcomingView() {
   const shift = (n: number) => setMonth((m) => new Date(m.getFullYear(), m.getMonth() + n, 1));
 
   if (loading && !data) return <Loading what="upcoming releases" />;
-  if (error) return <ErrorBox error={error} retry={reload} />;
+  if (error && !data) return <ErrorBox error={error} retry={reload} />;
 
   return (
     <div className="grid gap-4 p-4 xl:grid-cols-[1fr_360px]">
+      {error && <div className="xl:col-span-2"><ErrorBox error={error} retry={reload} /></div>}
       <div className="card p-3">
         <div className="mb-3 flex items-center gap-2">
           <button className="btn btn-ghost btn-sm" onClick={() => shift(-1)} aria-label="Previous month">

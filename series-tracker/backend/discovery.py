@@ -512,7 +512,7 @@ async def discover_new_series(
                             await conn.rollback()
                             raise
                 except Exception as exc:  # one author's bad data must not stop the check
-                    logger.warning("new-series check failed for %s: %s", author["name"], exc)
+                    logger.warning("new-series check failed for %s: %s", author["name"], exc, exc_info=True)
                     result.errors.append(f"{author['name']}: {exc}")
                     continue
                 result.add(found)
