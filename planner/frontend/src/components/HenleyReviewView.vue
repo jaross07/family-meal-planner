@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { parseIso, toIso, startOfWeek } from '../utils'
 
 const props = defineProps({
@@ -9,6 +9,8 @@ const props = defineProps({
   mealType: String,
   selectedDate: String,
   plannedMeals: Array,
+  ratingsLoaded: Boolean,
+  ratingsError: String,
   myRatings: Object,
   myNotes: Object,
   familyNotes: Object,
@@ -21,8 +23,11 @@ const emit = defineEmits([
   'navigate',
   'select-date',
   'save-review',
+  'retry',
 ])
 
+// Only what the person changed and hasn't saved. Everything else shows the saved rating, whenever it
+// arrives, so saving can't replace a score or note that wasn't on screen.
 const draftNotes = ref({})
 const draftScores = ref({})
 const brokenImages = ref({})
@@ -100,24 +105,9 @@ const formattedSelectedDate = computed(() => {
   })
 })
 
-watch(
-  [selectedDayMeals, () => props.myRatings, () => props.myNotes],
-  () => {
-    for (const m of selectedDayMeals.value) {
-      const rid = m.mealie_recipe_id
-      if (draftScores.value[rid] === undefined) {
-        draftScores.value[rid] = props.myRatings?.[rid] ?? 0
-      }
-      if (draftNotes.value[rid] === undefined) {
-        draftNotes.value[rid] = props.myNotes?.[rid] ?? ''
-      }
-    }
-  },
-  { immediate: true, deep: true }
-)
-
 function ratingBadgeEmoji(recipeId) {
   const s = props.myRatings?.[recipeId]
+  if (!recipeId) return '✏️'
   if (s === 1) return '👍'
   if (s === -1) return '👎'
   if (s === 0 && props.myNotes?.[recipeId]) return '😐'
@@ -132,17 +122,33 @@ function pillColors(recipeId) {
   return { background: '#eff6ff', color: '#1d4ed8', borderColor: '#93c5fd' }
 }
 
+function scoreOf(recipeId) {
+  return draftScores.value[recipeId] ?? props.myRatings?.[recipeId] ?? 0
+}
+
+function noteOf(recipeId) {
+  return draftNotes.value[recipeId] ?? props.myNotes?.[recipeId] ?? ''
+}
+
 function setScore(recipeId, score) {
   draftScores.value[recipeId] = score
 }
 
 function submitReview(recipeId) {
   savingId.value = recipeId
+  const score = scoreOf(recipeId)
+  const note = draftNotes.value[recipeId] // undefined when unchanged: the server keeps the saved note
   emit('save-review', {
     recipeId,
-    score: draftScores.value[recipeId] ?? 0,
-    note: draftNotes.value[recipeId] ?? '',
-    onDone: () => { savingId.value = null },
+    score,
+    note,
+    onDone: (ok) => {
+      savingId.value = null
+      if (!ok) return
+      // Keep anything changed while it was saving
+      if (draftScores.value[recipeId] === score) delete draftScores.value[recipeId]
+      if (draftNotes.value[recipeId] === note) delete draftNotes.value[recipeId]
+    },
   })
 }
 
@@ -242,7 +248,7 @@ function recipeImageUrl(recipeId) {
         >
           <div style="display: flex; gap: 12px; align-items: center; margin-bottom: 12px">
             <img
-              v-if="!brokenImages[meal.mealie_recipe_id]"
+              v-if="meal.mealie_recipe_id && !brokenImages[meal.mealie_recipe_id]"
               :src="recipeImageUrl(meal.mealie_recipe_id)"
               alt=""
               style="width: 72px; height: 72px; object-fit: cover; border-radius: 10px; flex-shrink: 0; border: 1px solid var(--border)"
@@ -258,12 +264,21 @@ function recipeImageUrl(recipeId) {
             </div>
           </div>
 
+          <div v-if="!meal.mealie_recipe_id" style="font-size: 0.85rem; color: var(--muted)">
+            This meal was penciled in without a recipe, so there's nothing to rate.
+          </div>
+          <div v-else-if="!ratingsLoaded && ratingsError">
+            <div class="error-msg" role="alert">Couldn't load your ratings: {{ ratingsError }}</div>
+            <button type="button" @click="emit('retry')">Try again</button>
+          </div>
+          <div v-else-if="!ratingsLoaded" style="font-size: 0.85rem; color: var(--muted)">Loading your ratings...</div>
+          <template v-else>
           <!-- Big Kid-Friendly Rating Buttons -->
           <div class="rate-btns" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px">
             <button
               type="button"
               style="padding: 10px 6px; font-size: 0.95rem; font-weight: 600; border-radius: 10px"
-              :class="{ 'active-dislike': (draftScores[meal.mealie_recipe_id] ?? 0) === -1 }"
+              :class="{ 'active-dislike': scoreOf(meal.mealie_recipe_id) === -1 }"
               @click="setScore(meal.mealie_recipe_id, -1)"
             >
               👎 Yuck
@@ -271,7 +286,7 @@ function recipeImageUrl(recipeId) {
             <button
               type="button"
               style="padding: 10px 6px; font-size: 0.95rem; font-weight: 600; border-radius: 10px"
-              :class="{ 'active-neutral': (draftScores[meal.mealie_recipe_id] ?? 0) === 0 }"
+              :class="{ 'active-neutral': scoreOf(meal.mealie_recipe_id) === 0 }"
               @click="setScore(meal.mealie_recipe_id, 0)"
             >
               😐 Okay
@@ -279,7 +294,7 @@ function recipeImageUrl(recipeId) {
             <button
               type="button"
               style="padding: 10px 6px; font-size: 0.95rem; font-weight: 600; border-radius: 10px"
-              :class="{ 'active-like': (draftScores[meal.mealie_recipe_id] ?? 0) === 1 }"
+              :class="{ 'active-like': scoreOf(meal.mealie_recipe_id) === 1 }"
               @click="setScore(meal.mealie_recipe_id, 1)"
             >
               👍 Yum!
@@ -292,7 +307,9 @@ function recipeImageUrl(recipeId) {
               Notes (what did you like or want changed?)
             </label>
             <textarea
-              v-model="draftNotes[meal.mealie_recipe_id]"
+              :value="noteOf(meal.mealie_recipe_id)"
+              maxlength="500"
+              @input="draftNotes[meal.mealie_recipe_id] = $event.target.value"
               rows="2"
               placeholder="e.g., Loved the pasta! Not too spicy..."
               style="width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--border); border-radius: 8px; font-family: inherit; font-size: 0.9rem; resize: vertical"
@@ -308,6 +325,7 @@ function recipeImageUrl(recipeId) {
           >
             {{ savingId === meal.mealie_recipe_id ? 'Saving...' : 'Save Rating & Note' }}
           </button>
+          </template>
         </div>
       </div>
     </div>

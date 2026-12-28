@@ -4,10 +4,34 @@ from sqlalchemy.orm import Session
 
 from app.auth import ensure_user_profile
 from app.categorizer import auto_categorize_recipes
-from app.mealie_client import fetch_household_users, mealie_client
-from app.models import RecipeCache, RecipeMeta
+from app.mealie_client import fetch_group_user_ids, fetch_household_users, mealie_client
+from app.models import RecipeCache, RecipeMeta, UserProfile
 
 logger = logging.getLogger("planner.sync")
+
+
+async def _deactivate_removed_people(db: Session, household_ids: set[str]) -> None:
+    """Take people whose Mealie account is gone off the calendar. Someone in another household of the
+    same Mealie group still has an account and stays."""
+    missing = [
+        p for p in db.query(UserProfile).filter(UserProfile.active.is_(True)).all()
+        if p.mealie_user_id not in household_ids
+    ]
+    if not missing or not household_ids:
+        return
+    try:
+        remaining = await fetch_group_user_ids()
+    except Exception as exc:
+        logger.warning("Couldn't check who was removed from Mealie: %s", exc)
+        return
+    if not household_ids <= remaining:
+        logger.warning("Mealie's list of people looks incomplete; nobody was deactivated")
+        return
+    for profile in missing:
+        if profile.mealie_user_id not in remaining:
+            logger.info("%s is no longer in Mealie; deactivated", profile.display_name)
+            profile.active = False
+    db.commit()
 
 
 async def sync_recipes_from_mealie(db: Session) -> dict:
@@ -20,6 +44,7 @@ async def sync_recipes_from_mealie(db: Session) -> dict:
             username=member["username"],
             full_name=member["full_name"],
         )
+    await _deactivate_removed_people(db, {member["user_id"] for member in household_users})
 
     fetched = await mealie_client.fetch_all_recipes()
     try:
@@ -102,7 +127,7 @@ async def sync_recipes_from_mealie(db: Session) -> dict:
                 prep_time_minutes=item["prep_time_minutes"],
             )
             db.add(meta)
-        elif meta.prep_time_minutes is None and item["prep_time_minutes"] is not None:
+        elif item["prep_time_minutes"] is not None:  # a time set only here stays
             meta.prep_time_minutes = item["prep_time_minutes"]
 
     deactivated_count = 0

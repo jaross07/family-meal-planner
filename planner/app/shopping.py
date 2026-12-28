@@ -84,6 +84,10 @@ _CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 
+class AlreadyOnListError(Exception):
+    """Raised when a meal to import is on the list already and the person wasn't told."""
+
+
 def normalize_item_name(raw: str) -> str:
     cleaned = re.sub(r"\s+", " ", (raw or "").strip().lower())
     # Simple singularization for matching (e.g. "onions" -> "onion", "tomatoes" -> "tomato")
@@ -166,6 +170,11 @@ def _format_source_label(recipe_name: str, plan_date: date) -> str:
     return f"{recipe_name} ({plan_date.strftime('%a %m/%d')})"
 
 
+def _meals_on_list(db: Session) -> set[str]:
+    """The source labels of every meal with ingredients on the list, checked off or not."""
+    return {label for (labels,) in db.query(ShoppingListItem.source_recipes).all() for label in labels or []}
+
+
 async def get_planned_meals_for_import(
     db: Session,
     from_date: date,
@@ -183,6 +192,8 @@ async def get_planned_meals_for_import(
     cache_rows = db.query(RecipeCache).all()
     slug_by_id = {r.mealie_recipe_id: r.slug for r in cache_rows}
 
+    on_list = _meals_on_list(db)
+
     results = []
     for entry in planned:
         pdate: date = entry["date"]
@@ -198,6 +209,7 @@ async def get_planned_meals_for_import(
                 skip_reason = "henleys_choice"
             elif ctx.is_planned is False:
                 skip_reason = "not_planned"
+        already_on_list = _format_source_label(entry["recipe_name"], pdate) in on_list
 
         results.append(
             {
@@ -209,7 +221,8 @@ async def get_planned_meals_for_import(
                 "recipe_name": entry["recipe_name"],
                 "has_recipe": bool(rid or slug),
                 "skip_reason": skip_reason,
-                "default_selected": bool((rid or slug) and not skip_reason),
+                "default_selected": bool((rid or slug) and not skip_reason and not already_on_list),
+                "already_on_list": already_on_list,
             }
         )
     return results
@@ -231,6 +244,7 @@ async def import_recipes_to_shopping_list(
         ukey = (row.unit or "").strip().lower()
         active_by_key[(row.normalized_name, ukey)] = row
 
+    on_list = _meals_on_list(db)
     recipe_cache: dict[str, dict | None] = {}
     added_count = 0
     merged_count = 0
@@ -251,6 +265,10 @@ async def import_recipes_to_shopping_list(
             source_label = _format_source_label(recipe_name, date.fromisoformat(plan_date_str))
         except ValueError:
             source_label = recipe_name
+        if source_label in on_list and not sel.get("already_on_list"):
+            raise AlreadyOnListError(
+                f"{source_label} is already on the list, so nothing was added. Adding it again would double its amounts."
+            )
 
         for ing in recipe_data.get("recipeIngredient") or []:
             food_obj = ing.get("food") or {}

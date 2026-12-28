@@ -19,16 +19,40 @@ watch(
   }
 )
 
+const noteFailed = ref(false)
+let pendingNote = null // { text, saved }: leaving the box and then pressing Done saves it once
+
+/** Resolves to whether the note is saved. */
 function commitModalNote() {
-  const trimmed = noteDraft.value.trim()
-  if (trimmed !== (props.dayNote || '').trim()) {
-    emit('save-day-note', props.date, trimmed)
-  }
+  const text = noteDraft.value.trim()
+  if (pendingNote?.text === text) return pendingNote.saved
+  if (text === (props.dayNote || '').trim()) return Promise.resolve(true)
+  const saved = new Promise((resolve) => emit('save-day-note', props.date, text, resolve))
+  const pending = { text, saved }
+  pendingNote = pending
+  saved.then((ok) => {
+    if (pendingNote !== pending) return
+    pendingNote = null
+    noteFailed.value = !ok
+  })
+  return saved
 }
 
-function closeModal() {
-  commitModalNote()
-  emit('close')
+async function closeModal() {
+  if (await commitModalNote()) emit('close')
+}
+
+/** The browser ticks a box right away; untick it again when the change didn't go through. */
+function toggleMeal(mealKey, box) {
+  emit('toggle-meal-planned', mealKey, box.checked, (ok) => {
+    if (!ok) box.checked = isMealPlanned(mealKey)
+  })
+}
+
+function toggleAttending(mealKey, userId, box) {
+  emit('toggle-user-attending', mealKey, userId, box.checked, (ok) => {
+    if (!ok) box.checked = isAttending(mealKey, userId)
+  })
 }
 
 const meals = [
@@ -92,8 +116,13 @@ function isAttending(mealKey, userId) {
           rows="2"
           placeholder="Add notes for this day..."
           style="width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 0.875rem; font-family: inherit; resize: vertical"
+          maxlength="2000"
           @blur="commitModalNote"
         ></textarea>
+        <div v-if="noteFailed" class="error-msg" role="alert" style="margin: 4px 0 0">
+          The note isn't saved. Done tries again, or
+          <button type="button" style="padding: 2px 8px; font-size: 0.78rem" @click="emit('close')">Close without saving</button>
+        </div>
       </div>
 
       <div
@@ -108,7 +137,7 @@ function isAttending(mealKey, userId) {
             <input
               type="checkbox"
               :checked="isMealPlanned(meal.key)"
-              @change="emit('toggle-meal-planned', meal.key, $event.target.checked)"
+              @change="toggleMeal(meal.key, $event.target)"
             />
             Plan food for {{ meal.label.toLowerCase() }}
           </label>
@@ -126,7 +155,7 @@ function isAttending(mealKey, userId) {
             <input
               type="checkbox"
               :checked="isAttending(meal.key, member.mealie_user_id)"
-              @change="emit('toggle-user-attending', meal.key, member.mealie_user_id, $event.target.checked)"
+              @change="toggleAttending(meal.key, member.mealie_user_id, $event.target)"
             />
             <span
               class="diner-badge home"

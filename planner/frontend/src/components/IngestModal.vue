@@ -44,6 +44,9 @@ function addIngredient() {
   })
 }
 
+/** An emptied number box holds '', which the server doesn't take for "no number". */
+const numberOrNull = (value) => (value === '' || value === null || value === undefined ? null : Number(value))
+
 async function commitRecipe() {
   if (!draft.value) return
   savingCommit.value = true
@@ -53,7 +56,7 @@ async function commitRecipe() {
       .filter((i) => i.food && i.food.trim())
       .map((i) => ({
         original_text: i.original_text || `${i.quantity ?? ''} ${i.unit ?? ''} ${i.food}`.trim(),
-        quantity: i.quantity === '' || i.quantity === null ? null : Number(i.quantity),
+        quantity: numberOrNull(i.quantity),
         unit: i.unit?.trim() || null,
         food: i.food.trim(),
         note: i.note?.trim() || null,
@@ -65,11 +68,13 @@ async function commitRecipe() {
         source_url: sourceUrl.value,
         recipe: {
           ...draft.value,
+          prep_time_minutes: numberOrNull(draft.value.prep_time_minutes),
+          cook_time_minutes: numberOrNull(draft.value.cook_time_minutes),
           ingredients: cleanedIngredients,
         },
       }),
     })
-    emit('imported', res.recipe)
+    emit('imported', res.recipe, res.refreshed)
     emit('close')
   } catch (err) {
     errorMsg.value = err.message || 'Failed to save recipe to Mealie'

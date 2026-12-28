@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, getCurrentInstance, onMounted, reactive, ref, watch } from 'vue'
 import { apiFetch, SIGNED_OUT_EVENT } from './api'
-import { parseIso, toIso, visibleRange } from './utils'
+import { addMonths, latestOnly, parseIso, toIso, visibleRange } from './utils'
 import CalendarView from './components/CalendarView.vue'
 import DayMealsModal from './components/DayMealsModal.vue'
 import DayPanel from './components/DayPanel.vue'
@@ -21,6 +21,7 @@ const currentUser = ref(null)
 const household = ref([])
 const mealieUnavailable = ref(false)
 const toastMessage = ref('')
+const toastIsError = ref(false)
 
 const darkMode = ref(
   localStorage.getItem('family_planner_theme') === 'dark' ||
@@ -60,10 +61,12 @@ const recommendations = ref(null)
 const myRatings = reactive({})
 const myNotes = reactive({})
 const familyNotes = ref({})
+const ratingsLoaded = ref(false)
 const appMode = ref('planner')
 const shoppingRemainingCount = ref(0)
 const henleyMealFilter = ref('all')
 const loadingRecs = ref(false)
+const recsError = ref('')
 const planningRecipeId = ref(null)
 const syncing = ref(false)
 const showRulesModal = ref(false)
@@ -74,20 +77,47 @@ const dayModalDate = ref(null)
 
 const mealiePublicUrl = ref('https://meals.nobleshrew.com')
 
-function notify(msg) {
+let toastTimer = null
+
+function notify(msg, isError = false) {
+  clearTimeout(toastTimer)
   toastMessage.value = msg
-  setTimeout(() => {
-    if (toastMessage.value === msg) toastMessage.value = ''
-  }, 3500)
+  toastIsError.value = isError
+  toastTimer = setTimeout(() => {
+    toastMessage.value = ''
+  }, isError ? 8000 : 3500)
 }
 
+function notifyError(err) {
+  // Once signed out, the sign-in page is showing and says why
+  if (authenticated.value) notify(err?.message || 'Something went wrong.', true)
+}
+
+// Every error a button, watcher or component doesn't handle itself ends up here, so a failed
+// request never goes unnoticed.
+getCurrentInstance().appContext.config.errorHandler = (err) => {
+  console.error(err)
+  notifyError(err)
+}
+
+const newRatingsRequest = latestOnly()
+
 async function loadRatings() {
+  const isStale = newRatingsRequest()
   const rData = await apiFetch('/api/ratings')
+  if (isStale()) return
+  clearRatings()
   for (const [rid, entry] of Object.entries(rData.my_ratings || {})) {
     myRatings[rid] = entry.score
     myNotes[rid] = entry.note || ''
   }
   familyNotes.value = rData.family_notes || {}
+  ratingsLoaded.value = true
+}
+
+function clearRatings() {
+  for (const rid of Object.keys(myRatings)) delete myRatings[rid]
+  for (const rid of Object.keys(myNotes)) delete myNotes[rid]
 }
 
 async function loadInitialData() {
@@ -101,7 +131,7 @@ async function loadInitialData() {
   viewMode.value = prof.current_user.calendar_view || 'month'
   appMode.value = prof.current_user.default_view || 'planner'
   authenticated.value = true
-  await Promise.all([loadVisibleRangeData(), loadRules(), loadDayDetails(), loadRatings(), loadHiddenRecipes(), loadCategories()])
+  await Promise.all([loadVisibleRangeData(), loadRules(), loadDayDetails(), loadHiddenRecipes(), loadCategories(), loadShoppingCount()])
 }
 
 async function handleLogin() {
@@ -115,19 +145,36 @@ async function handleLogin() {
     loginForm.password = ''
     await loadInitialData()
   } catch (err) {
-    loginError.value = err.message
+    if (authenticated.value) notifyError(err)
+    else loginError.value = err.message
   } finally {
     loggingIn.value = false
   }
 }
 
 async function handleLogout() {
-  await apiFetch('/api/auth/logout', { method: 'POST' })
+  try {
+    await apiFetch('/api/auth/logout', { method: 'POST' })
+  } catch (err) {
+    notifyError(err)
+    return
+  }
   authenticated.value = false
   currentUser.value = null
+  forgetRatings()
 }
 
+/** The next person to sign in must not see, or save over their own, the ratings of this one. */
+function forgetRatings() {
+  newRatingsRequest() // drops an answer that is still on its way
+  ratingsLoaded.value = false
+  clearRatings()
+}
+
+const newRangeRequest = latestOnly()
+
 async function loadVisibleRangeData() {
+  const isStale = newRangeRequest()
   const { start, end } = visibleRange(parseIso(anchorDate.value))
   const fromStr = toIso(start)
   const toStr = toIso(end)
@@ -139,6 +186,7 @@ async function loadVisibleRangeData() {
     apiFetch(`/api/day-notes?from=${fromStr}&to=${toStr}`),
     apiFetch(`/api/holidays?from=${fromStr}&to=${toStr}`),
   ])
+  if (isStale()) return
   attendance.value = attData.items
   plannedMeals.value = planData.items || []
   for (const k of Object.keys(dayNotes)) delete dayNotes[k]
@@ -181,6 +229,9 @@ const recipeSearchQuery = ref('')
 const selectedCategory = ref('')
 const recipeCategories = ref([])
 
+const newDayRequest = latestOnly()
+
+/** Shows its own error in the day panel, so it never throws. */
 async function loadDayDetails(includeVetoed = false, searchOverride = null, categoryOverride = null) {
   if (searchOverride !== null) {
     recipeSearchQuery.value = searchOverride
@@ -188,7 +239,14 @@ async function loadDayDetails(includeVetoed = false, searchOverride = null, cate
   if (categoryOverride !== null) {
     selectedCategory.value = categoryOverride
   }
+  const isStale = newDayRequest()
+  const day = selectedDate.value
+  const meal = mealType.value
   loadingRecs.value = true
+  recsError.value = ''
+  if (recommendations.value?.date !== day || recommendations.value?.meal_type !== meal) {
+    recommendations.value = null
+  }
   try {
     const qParam = recipeSearchQuery.value.trim()
       ? `&q=${encodeURIComponent(recipeSearchQuery.value.trim())}`
@@ -197,37 +255,36 @@ async function loadDayDetails(includeVetoed = false, searchOverride = null, cate
       ? `&category=${encodeURIComponent(selectedCategory.value.trim())}`
       : ''
     const [ctx, recs] = await Promise.all([
-      apiFetch(`/api/context?date=${selectedDate.value}&meal_type=${mealType.value}`),
+      apiFetch(`/api/context?date=${day}&meal_type=${meal}`),
       apiFetch(
-        `/api/recommendations?date=${selectedDate.value}&meal_type=${mealType.value}&include_vetoed=${includeVetoed}${qParam}${catParam}`
+        `/api/recommendations?date=${day}&meal_type=${meal}&include_vetoed=${includeVetoed}${qParam}${catParam}`
       ),
+      loadRatings(),
     ])
-    contexts[`${selectedDate.value}:${mealType.value}`] = ctx
+    if (isStale()) return
+    contexts[`${day}:${meal}`] = ctx
     recommendations.value = recs
     mealieUnavailable.value = recs.mealie_available === false
-
-    await Promise.all(
-      (recs.items || []).map(async (item) => {
-        const r = await apiFetch(`/api/ratings/${item.mealie_recipe_id}`)
-        myRatings[item.mealie_recipe_id] = r.score
-      })
-    )
+  } catch (err) {
+    if (isStale()) return
+    recommendations.value = null
+    recsError.value = err.message
   } finally {
-    loadingRecs.value = false
+    if (!isStale()) loadingRecs.value = false
   }
 }
 
 function navigateCalendar(delta) {
-  const d = parseIso(anchorDate.value)
+  let d = parseIso(anchorDate.value)
   if (viewMode.value === '1week') {
     d.setDate(d.getDate() + delta * 7)
   } else if (viewMode.value === '2week') {
     d.setDate(d.getDate() + delta * 14)
   } else {
-    d.setMonth(d.getMonth() + delta)
+    d = addMonths(d, delta)
   }
   anchorDate.value = toIso(d)
-  loadVisibleRangeData()
+  return loadVisibleRangeData()
 }
 
 async function handleToggleBadge(entry) {
@@ -296,7 +353,9 @@ async function handleRangeSet(payload) {
     await loadVisibleRangeData()
     await loadDayDetails()
   } catch (err) {
-    notify(`Bulk update failed: ${err.message}`)
+    notifyError(new Error(`Bulk update failed: ${err.message}`))
+    // Some of the days may have been changed before it failed
+    if (authenticated.value) await loadVisibleRangeData()
   }
 }
 
@@ -311,7 +370,21 @@ async function handleUndo() {
   }
 }
 
-async function handleSaveDayNote(dateIso, noteText) {
+/** Runs an action and tells the component whether it worked, so it can say "Saved" or put back what
+ * it was showing. The refresh comes after that: if only it fails, the action still counts as done. */
+async function reporting(onDone, action, refresh) {
+  let ok = false
+  try {
+    await action()
+    ok = true
+  } catch (err) {
+    notifyError(err)
+  }
+  onDone?.(ok)
+  if (ok) await refresh?.()
+}
+
+async function saveDayNote(dateIso, noteText) {
   const res = await apiFetch(`/api/day-notes/${dateIso}`, {
     method: 'PUT',
     body: JSON.stringify({ note: noteText }),
@@ -322,6 +395,8 @@ async function handleSaveDayNote(dateIso, noteText) {
     delete dayNotes[dateIso]
   }
 }
+
+const handleSaveDayNote = (dateIso, noteText, onDone) => reporting(onDone, () => saveDayNote(dateIso, noteText))
 
 async function handleUpdateContext(payload) {
   const updated = await apiFetch('/api/context', {
@@ -352,41 +427,47 @@ const modalDayContexts = computed(() => {
   }
 })
 
-async function handleModalToggleMealPlanned(mtype, isPlanned) {
+async function handleModalToggleMealPlanned(mtype, isPlanned, onDone) {
   const d = dayModalDate.value
-  const existing = contexts[`${d}:${mtype}`] || {}
+  await reporting(onDone, () => setMealPlanned(d, mtype, isPlanned), async () => {
+    if (d === selectedDate.value && mtype === mealType.value) {
+      await loadDayDetails()
+    }
+  })
+}
+
+async function setMealPlanned(d, mtype, isPlanned) {
   const updated = await apiFetch('/api/context', {
     method: 'PUT',
     body: JSON.stringify({
       date: d,
       meal_type: mtype,
-      require_leftovers: Boolean(existing.require_leftovers),
-      max_prep_time: existing.max_prep_time ?? null,
       is_planned: isPlanned,
     }),
   })
   contexts[`${d}:${mtype}`] = updated
-  if (d === selectedDate.value && mtype === mealType.value) {
-    await loadDayDetails()
-  }
 }
 
-async function handleModalToggleUserAttending(mtype, userId, attending) {
+async function handleModalToggleUserAttending(mtype, userId, attending, onDone) {
   const d = dayModalDate.value
-  await apiFetch('/api/attendance', {
-    method: 'PUT',
-    body: JSON.stringify({
-      start_date: d,
-      meal_types: [mtype],
-      mealie_user_id: userId,
-      status: attending ? 'home' : 'out',
-    }),
+  const save = () =>
+    apiFetch('/api/attendance', {
+      method: 'PUT',
+      body: JSON.stringify({
+        start_date: d,
+        meal_types: [mtype],
+        mealie_user_id: userId,
+        status: attending ? 'home' : 'out',
+      }),
+    })
+  await reporting(onDone, save, async () => {
+    await loadVisibleRangeData()
+    if (d === selectedDate.value && mtype === mealType.value) {
+      await loadDayDetails()
+    }
   })
-  await loadVisibleRangeData()
-  if (d === selectedDate.value && mtype === mealType.value) {
-    await loadDayDetails()
-  }
 }
+
 
 async function handleToggleRecipeLeftover(item) {
   await apiFetch(`/api/recipes/${item.mealie_recipe_id}/meta`, {
@@ -431,17 +512,16 @@ async function handleRateRecipe(recipeId, score) {
 }
 
 async function handleSaveReview({ recipeId, score, note, onDone }) {
-  try {
+  await reporting(onDone, async () => {
     await apiFetch(`/api/ratings/${recipeId}`, {
       method: 'PUT',
       body: JSON.stringify({ score, note }),
     })
+    myRatings[recipeId] = score
+    if (note !== undefined) myNotes[recipeId] = note.trim()
     notify('Saved rating & note!')
-    await loadRatings()
-    await loadDayDetails()
-  } finally {
-    if (onDone) onDone()
-  }
+  })
+  await loadDayDetails()
 }
 
 async function handleRemovePlanned(entry) {
@@ -471,7 +551,8 @@ async function handleReplacePlanned(oldEntry, newItem) {
     notify(
       added
         ? `Added "${newItem.name}", but "${oldEntry.name}" couldn't be removed: ${err.message}`
-        : `"${oldEntry.name}" was kept: ${err.message}`
+        : `"${oldEntry.name}" was kept: ${err.message}`,
+      true
     )
   } finally {
     planningRecipeId.value = null
@@ -479,18 +560,22 @@ async function handleReplacePlanned(oldEntry, newItem) {
   if (added && authenticated.value) await loadVisibleRangeData()
 }
 
-async function handleRecipeImported(recipe) {
-  notify(`Imported "${recipe.name}" into Mealie!`)
+async function handleRecipeImported(recipe, refreshed) {
+  notify(
+    `Imported "${recipe.name}" into Mealie!` + (refreshed ? '' : ' It will show up here within about 15 minutes.')
+  )
   await loadDayDetails()
 }
 
-async function handleCreateFamilyEvent(payload) {
+const handleCreateFamilyEvent = (payload, onDone) =>
+  reporting(onDone, () => createFamilyEvent(payload), loadVisibleRangeData)
+
+async function createFamilyEvent(payload) {
   await apiFetch('/api/family-events', {
     method: 'POST',
     body: JSON.stringify(payload),
   })
   notify(`Added annual family date: ${payload.label}`)
-  await loadVisibleRangeData()
 }
 
 async function handleDeleteFamilyEvent(eventId) {
@@ -516,7 +601,7 @@ async function handlePlanRecipe(item) {
     await loadVisibleRangeData()
   } catch (err) {
     if (err.status === 503) mealieUnavailable.value = true
-    notify(err.message)
+    notifyError(err)
   } finally {
     planningRecipeId.value = null
   }
@@ -531,33 +616,44 @@ async function handleSyncNow() {
     await loadInitialData()
   } catch (err) {
     if (err.status === 503) mealieUnavailable.value = true
-    notify(err.message)
+    notifyError(err)
   } finally {
     syncing.value = false
   }
 }
 
-async function handleCreateRule(payload) {
-  for (const uid of payload.user_ids) {
-    await apiFetch('/api/rules', {
-      method: 'POST',
-      body: JSON.stringify({
-        mealie_user_id: uid,
-        weekday: payload.weekday,
-        meal_type: payload.meal_type,
-        status: payload.status,
-        start_date: payload.start_date,
-        end_date: payload.end_date,
-        label: payload.label,
-      }),
-    })
+const reloadAfterRuleChange = () => Promise.all([loadRules(), loadVisibleRangeData(), loadDayDetails()])
+
+const handleCreateRule = (payload, onDone) => reporting(onDone, () => createRule(payload), reloadAfterRuleChange)
+
+async function createRule(payload) {
+  let added = 0
+  try {
+    for (const uid of payload.user_ids) {
+      await apiFetch('/api/rules', {
+        method: 'POST',
+        body: JSON.stringify({
+          mealie_user_id: uid,
+          weekday: payload.weekday,
+          meal_type: payload.meal_type,
+          status: payload.status,
+          start_date: payload.start_date,
+          end_date: payload.end_date,
+          label: payload.label,
+        }),
+      })
+      added += 1
+    }
+  } catch (err) {
+    if (!added) throw err
+    reloadAfterRuleChange().catch(() => {}) // the error below matters more
+    throw new Error(`Added the rule for ${added} of ${payload.user_ids.length} people, then it failed: ${err.message}`)
   }
-  await Promise.all([loadRules(), loadVisibleRangeData(), loadDayDetails()])
 }
 
 async function handleDeleteRule(ruleId) {
   await apiFetch(`/api/rules/${ruleId}`, { method: 'DELETE' })
-  await Promise.all([loadRules(), loadVisibleRangeData(), loadDayDetails()])
+  await reloadAfterRuleChange()
 }
 
 async function handleAddException(ruleId, dateStr) {
@@ -565,15 +661,19 @@ async function handleAddException(ruleId, dateStr) {
     method: 'POST',
     body: JSON.stringify({ date: dateStr }),
   })
-  await Promise.all([loadRules(), loadVisibleRangeData(), loadDayDetails()])
+  await reloadAfterRuleChange()
 }
 
-async function handleUpdateMember(memberId, payload) {
-  await apiFetch(`/api/household/${memberId}`, { method: 'PUT', body: JSON.stringify(payload) })
-  await loadInitialData()
-}
+const handleUpdateMember = (memberId, payload, onDone) =>
+  reporting(
+    onDone,
+    () => apiFetch(`/api/household/${memberId}`, { method: 'PUT', body: JSON.stringify(payload) }),
+    loadInitialData
+  )
 
-async function handleUpdatePreferences(payload) {
+const handleUpdatePreferences = (payload, onDone) => reporting(onDone, () => updatePreferences(payload))
+
+async function updatePreferences(payload) {
   const updated = await apiFetch('/api/profile', { method: 'PUT', body: JSON.stringify(payload) })
   weekStartDay.value = updated.week_start_day
   viewMode.value = updated.calendar_view
@@ -589,20 +689,22 @@ async function handleUpdatePreferences(payload) {
 
 watch([selectedDate, mealType], () => {
   recipeSearchQuery.value = ''
-  if (authenticated.value) loadDayDetails()
+  if (authenticated.value) return loadDayDetails()
 })
 
 function handleSignedOut() {
   if (authenticated.value) loginError.value = 'Your sign-in expired. Please sign in again.'
   authenticated.value = false
+  forgetRatings()
 }
 
 onMounted(async () => {
   window.addEventListener(SIGNED_OUT_EVENT, handleSignedOut)
   try {
     await loadInitialData()
-  } catch (_) {
-    authenticated.value = false
+  } catch (err) {
+    if (authenticated.value) notifyError(err)
+    else if (err.status !== 401) loginError.value = err.message
   } finally {
     checkingSession.value = false
   }
@@ -640,7 +742,7 @@ onMounted(async () => {
     <div v-if="mealieUnavailable" class="banner-warn">
       Mealie is currently unreachable. Showing cached recipes; adding meals to Mealie is temporarily disabled.
     </div>
-    <div v-if="toastMessage" class="banner-warn" style="background: #dbeafe; color: #1e40af; border-color: #93c5fd">
+    <div v-if="toastMessage" class="toast" :class="{ error: toastIsError }" :role="toastIsError ? 'alert' : 'status'">
       {{ toastMessage }}
     </div>
 
@@ -762,7 +864,8 @@ onMounted(async () => {
       :meal-type="henleyMealFilter"
       :selected-date="selectedDate"
       :planned-meals="plannedMeals"
-        :day-notes="dayNotes"
+      :ratings-loaded="ratingsLoaded"
+      :ratings-error="recsError"
       :my-ratings="myRatings"
         :family-notes="familyNotes"
       :my-notes="myNotes"
@@ -772,6 +875,7 @@ onMounted(async () => {
       @navigate="navigateCalendar"
       @select-date="selectedDate = $event"
       @save-review="handleSaveReview"
+      @retry="loadDayDetails()"
     />
 
     <ShoppingListView
@@ -791,6 +895,7 @@ onMounted(async () => {
         :attendance="attendance"
         :household="household"
         :contexts="contexts"
+        :day-notes="dayNotes"
         :planned-meals="plannedMeals"
         :holidays="holidaysList"
         :undo-available="true"
@@ -814,6 +919,7 @@ onMounted(async () => {
         :day-note="dayNotes[selectedDate] || ''"
         :mealie-public-url="mealiePublicUrl"
         :loading="loadingRecs"
+        :load-error="recsError"
         :planning-recipe-id="planningRecipeId"
         :search-query="recipeSearchQuery"
         :categories="recipeCategories"
@@ -829,6 +935,7 @@ onMounted(async () => {
         @remove-planned="handleRemovePlanned"
         @replace-planned="handleReplacePlanned"
         @show-vetoed="loadDayDetails(true)"
+        @retry="loadDayDetails()"
         @open-day-modal="openDayModal"
       />
     </main>

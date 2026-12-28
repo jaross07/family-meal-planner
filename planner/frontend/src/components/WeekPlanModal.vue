@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { apiFetch } from '../api'
-import { parseIso, toIso, startOfWeek } from '../utils'
+import { latestOnly, parseIso, toIso, startOfWeek } from '../utils'
 
 const props = defineProps({
   anchorDate: String,
@@ -33,12 +33,16 @@ function formatDay(iso) {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 }
 
+const newPreviewRequest = latestOnly()
+
 async function loadPreview() {
+  const isStale = newPreviewRequest()
   loading.value = true
   try {
     const data = await apiFetch(
       `/api/week-preview?start_date=${weekStart.value}&meal_type=${props.mealType}`
     )
+    if (isStale()) return
     previewDays.value = data.days || []
     mealieAvailable.value = data.mealie_available !== false
     const nextSel = {}
@@ -50,10 +54,11 @@ async function loadPreview() {
     selectedByDate.value = nextSel
     includeByDate.value = nextInc
   } catch (err) {
+    if (isStale()) return
     previewDays.value = []
     errorMessage.value = err.message
   } finally {
-    loading.value = false
+    if (!isStale()) loading.value = false
   }
 }
 
@@ -96,10 +101,12 @@ async function commitBatch() {
   }
 }
 
-watch(weekStart, () => {
+function refreshPicks() {
   errorMessage.value = ''
-  loadPreview()
-})
+  return loadPreview()
+}
+
+watch(weekStart, refreshPicks)
 onMounted(loadPreview)
 </script>
 
@@ -120,11 +127,11 @@ onMounted(loadPreview)
 
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px">
         <div style="display: flex; align-items: center; gap: 8px">
-          <button @click="shiftWeek(-1)">&larr; Prev Week</button>
+          <button :disabled="submitting" @click="shiftWeek(-1)">&larr; Prev Week</button>
           <strong>{{ weekRangeLabel }}</strong>
-          <button @click="shiftWeek(1)">Next Week &rarr;</button>
+          <button :disabled="submitting" @click="shiftWeek(1)">Next Week &rarr;</button>
         </div>
-        <button @click="loadPreview" :disabled="loading">Refresh Picks</button>
+        <button @click="refreshPicks" :disabled="loading || submitting">Refresh Picks</button>
       </div>
 
       <div v-if="errorMessage" class="error-msg" role="alert">{{ errorMessage }}</div>
@@ -191,7 +198,7 @@ onMounted(loadPreview)
         <button @click="emit('close')">Cancel</button>
         <button
           class="primary"
-          :disabled="submitting || plannedCount === 0"
+          :disabled="submitting || loading || plannedCount === 0"
           @click="commitBatch"
         >
           {{ submitting ? 'Sending to Mealie...' : `Send ${plannedCount} Meal(s) to Mealie` }}
