@@ -148,3 +148,61 @@ async def test_what_the_tracker_worked_out_itself_is_kept(tmp_path: Path) -> Non
     assert (first["sequence_num"], first["asin"], first["alt_asins_json"]) == (3.0, SILVERTHORN_US, alts)
     assert (await owned(cfg, "li2"))["manual_sequence"] == 6
     assert (await owned(cfg, "li3"))["sequence_num"] == 9.0
+
+
+async def test_number_only_correction_keeps_the_other_editions_asin(tmp_path: Path) -> None:
+    """The book is stored under the US ASIN and knows the item's UK one: a typo in the number says nothing
+    about either."""
+    cfg, fake = abs_settings(tmp_path), FakeABS()
+    fake.add("li1", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "2")], asin=SILVERTHORN_ASIN)
+    await sync(cfg, fake)
+    await execute(cfg, "UPDATE books SET asin = ?, alt_asins_json = ?, runtime_minutes = 5",
+                  (SILVERTHORN_US, json.dumps(["B0ALTMASTR", SILVERTHORN_ASIN])))
+    fake.add("li1", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "3")], asin=SILVERTHORN_ASIN)
+    await sync(cfg, fake)
+    book = await owned(cfg, "li1")
+    assert (book["sequence_num"], book["asin"], json.loads(book["alt_asins_json"]), book["runtime_minutes"]) == (
+        3.0, SILVERTHORN_US, [SILVERTHORN_ASIN], 5)
+
+
+async def test_number_read_from_the_item_when_the_series_list_has_none(tmp_path: Path) -> None:
+    class NoNumbers(FakeABS):
+        def _meta(self, it: dict[str, Any]) -> dict[str, Any]:
+            meta = super()._meta(it)
+            meta["series"] = [{**entry, "sequence": None} for entry in meta["series"]]
+            return meta
+
+    cfg, fake = abs_settings(tmp_path), NoNumbers()
+    fake.add("li1", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "2")])
+    await sync(cfg, fake)
+    fake.add("li1", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "3")])
+    await sync(cfg, fake)
+    assert (await owned(cfg, "li1"))["sequence_num"] == 3.0
+
+
+async def test_two_items_sharing_an_asin_do_not_renumber_the_book_back_and_forth(tmp_path: Path) -> None:
+    cfg, fake = abs_settings(tmp_path), FakeABS()
+    fake.add("li1", "Kiss the Stars", FEIST, [("ser_r", "Falling Stars", "1")], asin="B000000001")
+    fake.add("li2", "Shadow Heart", FEIST, [("ser_r", "Falling Stars", "2")], asin="B000000001")
+    await sync(cfg, fake)
+    await execute(cfg, "UPDATE books SET alt_asins_json = '[\"B0ALT00001\"]'")
+    for _ in range(3):
+        await sync(cfg, fake)
+        books = await rows(cfg.db_path, "SELECT sequence_num, alt_asins_json FROM books")
+        assert [tuple(dict(b).values()) for b in books] == [(1.0, '["B0ALT00001"]')]
+
+
+@pytest.mark.parametrize("deleted_first", [True, False])
+async def test_corrected_onto_a_book_whose_item_was_deleted(tmp_path: Path, deleted_first: bool) -> None:
+    cfg, fake = abs_settings(tmp_path), FakeABS()
+    fake.add("li1", "Magician: Master", FEIST, [("ser_r", "Riftwar Saga", "2")], asin=MASTER_ASIN)
+    fake.add("li2", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "3")], asin=SILVERTHORN_ASIN)
+    await sync(cfg, fake)
+    fake.items = [i for i in fake.items if i["id"] != "li2"]
+    if deleted_first:
+        await sync(cfg, fake)
+    fake.add("li1", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "3")], asin=SILVERTHORN_ASIN)
+    for _ in range(1 if deleted_first else 2):
+        await sync(cfg, fake)
+    books = await rows(cfg.db_path, "SELECT title, sequence, asin, abs_item_id, ownership_status FROM books")
+    assert [tuple(dict(b).values()) for b in books] == [("Silverthorn", "3", SILVERTHORN_ASIN, "li1", "owned")]

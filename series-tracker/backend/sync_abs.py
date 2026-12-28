@@ -7,6 +7,7 @@ import logging
 import sqlite3
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,11 +21,14 @@ from backend.crypto import SettingsCryptoError, decrypt_secret
 from backend.db import get_write_lock, init_db, open_db
 from backend.edition_coverage import refresh_edition_coverage
 from backend.matcher import (
+    _alt_asins,
     apply_omnibus_ownership,
     fold_same_position,
     forget_wrong_match,
+    position_holder,
     rebuild_search_index,
     replace_wrong_asin,
+    take_asin,
 )
 from backend.normalize import author_key, normalize_text, parse_sequence
 from backend.removals import apply_vanished_items, fetch_user_progress, store_user_progress
@@ -860,7 +864,7 @@ async def sync_abs_library(
                     cursor = await conn.execute(
                         """
                         SELECT id, series_id, author_id, title, normalized_title, sequence_num, manual_sequence,
-                               asin, isbn, abs_item_id, ownership_status, source_provider
+                               asin, alt_asins_json, isbn, abs_item_id, ownership_status, source_provider
                         FROM books
                         """
                     )
@@ -894,6 +898,8 @@ async def sync_abs_library(
                     # A book holding the ASIN of another library item (left over from a mix-up): the
                     # item that carries it in ABS is the right one.
                     item_by_asin = {it["asin"]: it["abs_item_id"] for it in extracted_items if it["asin"]}
+                    asins_seen = Counter(it["asin"] for it in extracted_items if it["asin"])
+                    shared_asins = {asin for asin, times in asins_seen.items() if times > 1}
                     for asin, row in list(book_by_asin.items()):
                         own = items_by_id.get(row["abs_item_id"])
                         if (own is not None and row["source_provider"] == "abs" and own["asin"] != asin
@@ -959,50 +965,49 @@ async def sync_abs_library(
                             # Number corrected in ABS: the numbers ABS gives the book in its main series,
                             # when none of them is the one stored (one set by hand stays). Compared with
                             # the book, not with the last sync, so one missed earlier is put right too.
+                            # Two items with one ASIN take turns being this book, so their numbers say
+                            # nothing until the ASINs are sorted out.
+                            main_series = matched_row["series_id"]
                             listed = [seq for member, seq in item_memberships.get(abs_item_id, [])
-                                      if member == matched_row["series_id"]]
-                            if not listed and series_id == matched_row["series_id"]:
+                                      if member == main_series and parse_sequence(seq)[0] is not None]
+                            if not listed and main_series == series_id and seq_num is not None:
                                 listed = [seq_raw]
-                            listed = [seq for seq in listed if parse_sequence(seq)[0] is not None]
-                            renumbered = (
-                                from_abs and matched_row["series_id"] is not None and bool(listed)
-                                and matched_row["manual_sequence"] is None and matched_row["sequence_num"] is not None
-                                and all(round(parse_sequence(seq)[0], 2) != round(matched_row["sequence_num"], 2)
-                                        for seq in listed)
+                            stored = matched_row["sequence_num"]
+                            renumbered = bool(
+                                from_abs and main_series is not None and listed and stored is not None
+                                and matched_row["manual_sequence"] is None and it["asin"] not in shared_asins
+                                and all(round(parse_sequence(seq)[0], 2) != round(stored, 2) for seq in listed)
                             )
                             if renumbered:
-                                cursor = await conn.execute(
-                                    """
-                                    SELECT id FROM books WHERE series_id = ? AND normalized_title = ? AND id <> ?
-                                      AND round(COALESCE(manual_sequence, sequence_num, -1.0), 2) = ?
-                                      AND (source_provider = 'abs'
-                                           OR ownership_status NOT IN ('missing', 'pending_ingest', 'ignored'))
-                                    """,
-                                    (matched_row["series_id"], norm_title, row_id,
-                                     round(parse_sequence(listed[0])[0], 2)),
-                                )
-                                if await cursor.fetchone() is not None:  # e.g. a second copy of the same book
-                                    logger.warning("book %s keeps its old number: another library book holds #%s",
-                                                   row_id, listed[0])
+                                holder_id = await position_holder(
+                                    conn, row_id, main_series, parse_sequence(listed[0])[0], norm_title)
+                                if holder_id is not None:  # e.g. a second copy of the same book
+                                    logger.warning("book %s keeps its old number: book %s in the library holds #%s",
+                                                   row_id, holder_id, listed[0])
                                     renumbered = False
-                                await cursor.close()
                             if renumbered:
-                                await forget_wrong_match(conn, row_id)
+                                await forget_wrong_match(conn, row_id, it["asin"])
                             # ASIN corrected in ABS: the book still has the one the item had before, or has
-                            # another one next to a wrong number. Any other difference is the matcher's (the
-                            # US edition's ASIN on a UK copy) and stays.
-                            old_asin = matched_row["asin"]
-                            if from_abs and it["asin"] and old_asin and old_asin != it["asin"] and (
-                                renumbered or old_asin == prev_asin_by_item.get(abs_item_id)
-                            ):
-                                folded = await replace_wrong_asin(conn, row_id, it["asin"])
-                                stale |= {row_id, *folded}
-                                if book_by_asin.get(old_asin) is matched_row:
-                                    del book_by_asin[old_asin]
-                                holder = book_by_asin.get(it["asin"])
-                                if holder is None or holder["id"] in folded:
-                                    book_by_asin[it["asin"]] = matched_row
-                                corrected += 1
+                            # one unrelated to the item's next to a wrong number. Any other difference is the
+                            # matcher's (the US edition's ASIN on a UK copy) and stays.
+                            old_asin, new_asin = matched_row["asin"], it["asin"]
+                            if from_abs and new_asin and old_asin != new_asin:
+                                folded = None
+                                if old_asin is None and new_asin in book_by_asin:
+                                    folded = await take_asin(conn, row_id, new_asin)
+                                elif old_asin is not None and (
+                                    old_asin == prev_asin_by_item.get(abs_item_id)
+                                    or (renumbered and new_asin not in _alt_asins(matched_row))
+                                ):
+                                    folded = await replace_wrong_asin(conn, row_id, new_asin)
+                                    corrected += 1
+                                    if book_by_asin.get(old_asin) is matched_row:
+                                        del book_by_asin[old_asin]
+                                if folded is not None:
+                                    stale |= {row_id, *folded}
+                                    holder = book_by_asin.get(new_asin)
+                                    if holder is None or holder["id"] in folded:
+                                        book_by_asin[new_asin] = matched_row
                             # Title corrected in ABS: a book that came from ABS follows it. A missing
                             # copy already listed under the corrected title and position is the same
                             # book, so it is folded in first.
@@ -1213,6 +1218,7 @@ async def sync_abs_library(
                                 "sequence_num": seq_num,
                                 "manual_sequence": None,
                                 "asin": book_asin,
+                                "alt_asins_json": None,
                                 "isbn": it["isbn"],
                                 "abs_item_id": abs_item_id,
                                 "ownership_status": "owned",
