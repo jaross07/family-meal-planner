@@ -6,7 +6,7 @@ import { fmtDate } from "../util";
 import { Empty, ErrorBox, Field, Modal, Spinner, Toggle, errorText, useAction, useToast } from "./ui";
 
 /** Watchlist: search Audible, then watch a series it shows, or follow an author for new books and series. */
-export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
+export function WatchModal({ onClose }: { onClose: () => void }) {
   const app = useApp();
   const [q, setQ] = useState("");
   const [author, setAuthor] = useState("");
@@ -33,7 +33,6 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
         setConfirm(r);
         return;
       }
-      onAdded();
       app.changed();
       if (r.owned) toast(`You already own ${r.title}.`);
       else if (r.kind === "series") toast(`Found ${r.title}. Tracking ${r.series_title}${r.audible_series ? ` (Audible calls it ${r.audible_series})` : ""}; its books are being filled in now.`);
@@ -73,7 +72,6 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
       id = r.series_id;
     }, `Watching ${name}. Its books appear after the next catalog sync.`);
     if (ok) {
-      onAdded();
       app.changed();
       app.openSeries(id);
       onClose();
@@ -84,7 +82,6 @@ export function WatchModal({ onClose, onAdded }: { onClose: () => void; onAdded:
     const ok = await run(`a:${name}`, () => api.post("/api/watchlist/author", { name, watch_new_series: newSeries, as_typed: true }),
       newSeries ? `Following ${name}` : `Added ${name}`);
     if (ok) {
-      onAdded();
       app.changed();
     }
   }

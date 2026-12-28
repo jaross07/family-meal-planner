@@ -236,26 +236,37 @@ async def _ensure_default_profile(conn: aiosqlite.Connection, settings: Settings
     )
 
 
-async def _sync_single_profile(
+@dataclass
+class _ProfileRead:
+    """What ABS answered for one profile, not stored yet."""
+
+    profile: aiosqlite.Row
+    status: ProfileSyncStatus
+    abs_user_id: str | None = None
+    abs_username: str | None = None
+    progress_by_item: dict[str, tuple[float, int, int | None]] = field(default_factory=dict)
+
+
+async def _read_profile(
     client: httpx.AsyncClient,
     conn: aiosqlite.Connection,
     profile: aiosqlite.Row,
     settings: Settings,
     owned_item_ids: set[str],
-) -> ProfileSyncStatus:
-    """Sync listening progress for a single ABS profile; failures stay isolated."""
+) -> _ProfileRead:
+    """Read one ABS profile's listening progress; failures stay isolated. Writes nothing."""
     profile_id = profile["id"]
     display_name = profile["display_name"]
 
     try:
         token = await _resolve_profile_token(conn, profile, settings)
     except Exception as exc:
-        return ProfileSyncStatus(
+        return _ProfileRead(profile, ProfileSyncStatus(
             profile_id=profile_id,
             display_name=display_name,
             status="degraded",
             error=f"Token resolution failed: {exc}",
-        )
+        ))
 
     headers = {"Authorization": f"Bearer {token}"}
     progress_by_item: dict[str, tuple[float, int, int | None]] = {}
@@ -305,12 +316,33 @@ async def _sync_single_profile(
                     int(last_ts) if last_ts is not None else (existing[2] if existing else None),
                 )
     except Exception as exc:
-        return ProfileSyncStatus(
+        return _ProfileRead(profile, ProfileSyncStatus(
             profile_id=profile_id,
             display_name=display_name,
             status="degraded",
             error=f"ABS profile API error: {exc}",
-        )
+        ))
+
+    return _ProfileRead(
+        profile,
+        ProfileSyncStatus(profile_id=profile_id, display_name=display_name, status="healthy",
+                          items_synced=len(progress_by_item)),
+        abs_user_id, abs_username, progress_by_item,
+    )
+
+
+async def _store_profile(conn: aiosqlite.Connection, read: _ProfileRead) -> ProfileSyncStatus:
+    """Store what :func:`_read_profile` found. The caller holds the write lock and commits."""
+    if read.status.status != "healthy":
+        return read.status
+    abs_user_id, abs_username = read.abs_user_id, read.abs_username
+    profile_id = read.profile["id"]
+    cursor = await conn.execute("SELECT * FROM abs_profiles WHERE id = ?", (profile_id,))
+    profile = await cursor.fetchone()
+    await cursor.close()
+    if profile is None:
+        return read.status  # deleted in Settings while ABS was being read
+    display_name = profile["display_name"]
 
     if abs_user_id and not profile["abs_user_id"]:
         # Avoid UNIQUE conflict if another profile row already claims this abs_user_id.
@@ -330,12 +362,12 @@ async def _sync_single_profile(
                 "UPDATE abs_profiles SET abs_user_id = ?, display_name = ? WHERE id = ?",
                 (abs_user_id, new_name, profile_id),
             )
-            display_name = new_name
+            read.status.display_name = new_name
 
-    if progress_by_item:
+    if read.progress_by_item:
         rows = [
             (profile_id, item_id, prog, finished, last_ts)
-            for item_id, (prog, finished, last_ts) in progress_by_item.items()
+            for item_id, (prog, finished, last_ts) in read.progress_by_item.items()
         ]
         await conn.executemany(
             """
@@ -349,12 +381,7 @@ async def _sync_single_profile(
             rows,
         )
 
-    return ProfileSyncStatus(
-        profile_id=profile_id,
-        display_name=display_name,
-        status="healthy",
-        items_synced=len(progress_by_item),
-    )
+    return read.status
 
 
 async def _record_provider_health(
@@ -461,6 +488,45 @@ async def sync_abs_library(
                 # ABS can list an item twice when the library changes between two pages.
                 extracted_items = list(items_by_id.values())
 
+                # An empty answer from a library that had books is ABS failing (a scan glitch, a
+                # dropped mount), not everything having been deleted.
+                if not extracted_items:
+                    cursor = await conn.execute(
+                        "SELECT max((SELECT COUNT(*) FROM owned_items), "
+                        "(SELECT COUNT(DISTINCT abs_item_id) FROM books)) AS known")
+                    known_items = (await cursor.fetchone())["known"]
+                    await cursor.close()
+                    if known_items:
+                        raise RuntimeError(f"Audiobookshelf listed no items, but the library had {known_items}; "
+                                           "nothing was changed")
+
+                # Seed default profile if missing, then read all active profiles.
+                async with get_write_lock():
+                    await _ensure_default_profile(conn, cfg)
+                    await conn.commit()
+                cursor = await conn.execute(
+                    "SELECT * FROM abs_profiles WHERE active = 1 ORDER BY is_default DESC, created_at ASC"
+                )
+                active_profiles = await cursor.fetchall()
+                await cursor.close()
+                profile_reads = [
+                    await _read_profile(client, conn, prof, cfg, owned_item_ids) for prof in active_profiles
+                ]
+
+                # Every ABS user's listening, for the removal list (admin token; no per-user token).
+                user_progress = await fetch_user_progress(client, cfg)
+                if user_progress is not None:
+                    async with get_write_lock():
+                        await store_user_progress(conn, user_progress)
+                        await conn.commit()
+
+                authors_upserted = 0
+                series_upserted = 0
+                books_upserted = 0
+                books_transitioned = 0
+
+                # Steps 1 to 5 are one transaction: after a crash the next sync must still see what each
+                # item looked like before (step 1), or it would miss a correction made in ABS.
                 async with get_write_lock():
                     # The author and main series each item had in ABS at the last sync, to tell a
                     # correction made in ABS from a placement the matcher made.
@@ -516,39 +582,10 @@ async def sync_abs_library(
                     else:
                         await conn.execute("DELETE FROM owned_items")
 
-                    # 2. Seed default profile if missing, then sync all active profiles.
-                    await _ensure_default_profile(conn, cfg)
-                    cursor = await conn.execute(
-                        "SELECT * FROM abs_profiles WHERE active = 1 ORDER BY is_default DESC, created_at ASC"
-                    )
-                    active_profiles = await cursor.fetchall()
-                    await cursor.close()
-                    await conn.commit()
+                    # 2. Store the profiles' listening progress (it refers to owned_items).
+                    profile_statuses = [await _store_profile(conn, read) for read in profile_reads]
 
-                # Query profile APIs concurrently or sequentially while keeping DB writes locked.
-                profile_statuses: list[ProfileSyncStatus] = []
-                async with get_write_lock():
-                    for prof in active_profiles:
-                        status = await _sync_single_profile(
-                            client, conn, prof, cfg, owned_item_ids
-                        )
-                        profile_statuses.append(status)
-                    await conn.commit()
-
-                # Every ABS user's listening, for the removal list (admin token; no per-user token).
-                user_progress = await fetch_user_progress(client, cfg)
-                if user_progress is not None:
-                    async with get_write_lock():
-                        await store_user_progress(conn, user_progress)
-                        await conn.commit()
-
-                # 3. Entity creation, watchlist re-linking & ownership realignment.
-                authors_upserted = 0
-                series_upserted = 0
-                books_upserted = 0
-                books_transitioned = 0
-
-                async with get_write_lock():
+                    # 3. Entity creation, watchlist re-linking & ownership realignment.
                     # Load existing authors & series for fast in-memory matching/re-linking.
                     cursor = await conn.execute(
                         "SELECT id, name, normalized_name, abs_author_id, aliases_json FROM authors"
@@ -1235,6 +1272,7 @@ async def sync_abs_library(
             http_status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             err_msg = str(exc)
             logger.exception("ABS sync failed: %s", err_msg)
+            await conn.rollback()  # the half-finished changes, before anything else is committed
             async with get_write_lock():
                 await _record_provider_health(conn, "abs", "broken", http_status, err_msg)
                 await conn.execute(

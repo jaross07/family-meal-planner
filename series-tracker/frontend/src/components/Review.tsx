@@ -53,7 +53,7 @@ function Side({ label, book, date }: { label: string; book: OwnedHere; date?: st
 export function ReviewDrawer({ onClose }: { onClose: () => void }) {
   const app = useApp();
   const { busy, run } = useAction();
-  const { data, error, loading, reload, setData } = useLoad(() => api.get<ReviewBook[]>("/api/books/needs-review"), []);
+  const { data, error, loading, reload, setData } = useLoad(() => api.get<ReviewBook[]>("/api/books/needs-review"), [app.version]);
 
   async function decide(book: ReviewBook, decision: (typeof DECISIONS)[number]) {
     if (await run(book.id, () => api.post(`/api/books/${book.id}/review`, { decision: decision.id }), decision.done)) {

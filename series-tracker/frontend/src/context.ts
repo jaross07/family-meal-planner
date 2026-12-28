@@ -22,9 +22,9 @@ export interface AppActions {
   openUsenet: (book: UsenetTarget) => void;
   /** Open Settings on the jobs tab, where the MyAnonamouse errors are. */
   openJobs: () => void;
-  /** Something changed: refresh the header counts. */
+  /** Something changed: refresh the header counts and everything on screen. */
   changed: () => void;
-  /** Bumped by changed(): open drawers reload when something else edited the data. */
+  /** Bumped by changed(): the open view and drawers reload their data. */
   version: number;
   profileId: string | null;
   /** Who is signed in (null with sign-in turned off) and whether they are an ABS admin. */

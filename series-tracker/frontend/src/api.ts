@@ -102,6 +102,18 @@ export async function getAll<T>(path: string, query: Query = {}, max = 5000): Pr
   return out;
 }
 
+/** The first ``count`` rows of a list, and whether there are more. */
+export async function getFirst<T>(path: string, query: Query, count: number): Promise<{ rows: T[]; more: boolean }> {
+  const rows: T[] = [];
+  while (rows.length < count) {
+    const limit = Math.min(200, count - rows.length);
+    const page = await api.get<T[]>(path, { ...query, limit, offset: rows.length });
+    rows.push(...page);
+    if (page.length < limit) return { rows, more: false };
+  }
+  return { rows, more: true };
+}
+
 // -- types (mirror backend/api/*.py) -------------------------------------------------------------
 
 export type Ownership = "owned" | "owned_via_omnibus" | "pending_ingest" | "missing" | "ignored";

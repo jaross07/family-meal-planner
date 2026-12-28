@@ -10,8 +10,8 @@ import { fmtDate, seqLabel } from "../util";
 /** Followed authors: discovery adds their new series and lists their books that are in no series yet. */
 export function AuthorsView() {
   const app = useApp();
-  const list = useLoad(() => api.get<FollowedAuthor[]>("/api/authors/followed"), []);
-  const releases = useLoad(() => api.get<Book[]>("/api/authors/releases", { limit: 100 }), []);
+  const list = useLoad(() => api.get<FollowedAuthor[]>("/api/authors/followed"), [app.version]);
+  const releases = useLoad(() => api.get<Book[]>("/api/authors/releases", { limit: 100 }), [app.version]);
   const [name, setName] = useState("");
   const [byLink, setByLink] = useState(false);
   const { busy, run } = useAction();
@@ -33,7 +33,6 @@ export function AuthorsView() {
     } else {
       toast(`Following ${r.name}. New books show up after the next nightly check.`);
       setName("");
-      list.reload();
       app.changed();
     }
   }
@@ -43,7 +42,6 @@ export function AuthorsView() {
       `Stopped following ${a.name}`);
     if (ok) {
       list.setData((d) => d?.filter((x) => x.id !== a.id) ?? d);
-      releases.reload();
       app.changed();
     }
   }
@@ -138,7 +136,7 @@ export function AuthorsView() {
           ))}
         </ul>
       </div>
-      {byLink && <WatchModal onClose={() => setByLink(false)} onAdded={() => { list.reload(); releases.reload(); }} />}
+      {byLink && <WatchModal onClose={() => setByLink(false)} />}
     </div>
   );
 }

@@ -201,23 +201,7 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 
 ### To do
 
-- **Ignore an empty library answer.** If Audiobookshelf wrongly answers with no items, the sync clears
-  its item list and reports success. Books stay owned and the next good sync refills the list, but
-  removals and hygiene are blank until then. Treat an empty answer as a failure when the library had
-  items (`sync_abs.py`). (2026-12-27, code review)
-- **Undo a crashed library sync.** A crash near the end still saves its half-finished changes; roll back
-  before recording the failure. The next clean sync repairs it. (2026-12-27, code review)
-- **Keep discovery going past one bad author.** One followed author with bad data stops the new-series
-  check for the authors after them (`discover_new_series`). (2026-12-27, code review)
-- **Fix the delete dialog's wording.** It says audiobooks aren't backed up; deleted ones can be brought
-  back from B2 for 30 days. (2026-12-27, code review)
-- **Reload an open series page after a Usenet check or send**, so its badge updates. (2026-12-27, code
-  review)
-- **Refresh the lists after a change in a panel.** Missing, Upcoming, Authors and Narrators keep showing
-  the old state after something is changed in a series or author panel, until they are reloaded.
-  (2026-12-27, second code review)
-- **Pass `LOGIN_SESSION_DAYS` to the container.** It is documented but missing from docker-compose.yml,
-  so setting it does nothing. (2026-12-27, code review)
+Nothing yet.
 
 ### Enhancements / ideas
 

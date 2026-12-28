@@ -1,5 +1,5 @@
 import { EyeOff, Hourglass, RefreshCw, Search } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, getAll, type Book } from "../api";
 import { Cover, CopyButton, DealBadges, EditionBadge, SlipBadge } from "../components/book";
 import { MamBadge, UsenetBadge, type UsenetChange } from "../components/Usenet";
@@ -37,8 +37,15 @@ export function MissingView() {
   const [busy, setBusy] = useState<string | null>(null);
   const { data, error, loading, reload, setData } = useLoad(
     () => getAll<Book>("/api/books/missing", { deals_only: dealsOnly || undefined, usenet_only: usenetOnly || undefined, mam_only: mamOnly || undefined }),
-    [dealsOnly, usenetOnly, mamOnly],
+    [dealsOnly, usenetOnly, mamOnly, app.version],
   );
+
+  // A selected book can leave the list through a panel; the bulk buttons must not act on it then.
+  useEffect(() => {
+    if (!data) return;
+    const ids = new Set(data.map((b) => b.id));
+    setSelected((s) => ([...s].every((id) => ids.has(id)) ? s : new Set([...s].filter((id) => ids.has(id)))));
+  }, [data]);
 
   // Plus and sale data come from Audible price checks, which are shelved for now; until any
   // wanted book has a deal, the filter would always be empty, so it stays hidden.

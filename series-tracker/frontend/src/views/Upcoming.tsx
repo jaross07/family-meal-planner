@@ -17,7 +17,7 @@ export function UpcomingView() {
     return new Date(now.getFullYear(), now.getMonth(), 1);
   });
   const [subscribe, setSubscribe] = useState(false);
-  const { data, error, loading, reload } = useLoad(() => getAll<Book>("/api/books/upcoming", { bucket: "all" }), []);
+  const { data, error, loading, reload } = useLoad(() => getAll<Book>("/api/books/upcoming", { bucket: "all" }), [app.version]);
 
   const { byDay, dated, tba } = useMemo(() => {
     const byDay = new Map<string, Book[]>();

@@ -19,10 +19,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import uuid
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,8 @@ from backend.normalize import author_key, normalize_text, parse_sequence
 from backend.providers.audible import AudibleProvider
 from backend.providers.editions import passes_guardrails
 from backend.providers.models import ProviderBook
+
+logger = logging.getLogger(__name__)
 
 RECENT_LAUNCH_DAYS = 60
 _ROLE_RE = re.compile(r"\s[-\u2013\u2014]\s")
@@ -373,6 +376,10 @@ class DiscoveryResult:
     new_series_ids: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
+    def add(self, other: DiscoveryResult) -> None:
+        for f in fields(self):
+            setattr(self, f.name, getattr(self, f.name) + getattr(other, f.name))
+
 
 async def _author_standalone(
     conn: aiosqlite.Connection, book: ProviderBook, author: aiosqlite.Row, ctx: MatchContext,
@@ -413,6 +420,68 @@ async def _author_standalone(
         result.alerts += 1
 
 
+async def _discover_for_author(
+    conn: aiosqlite.Connection, author: aiosqlite.Row, hits: list[ProviderBook], cfg: Settings,
+    ctx: MatchContext, cutoff: str, result: DiscoveryResult,
+) -> None:
+    """Store one followed author's new series and series-less books. The caller holds the write lock
+    and commits."""
+    known = await _all(
+        conn, "SELECT normalized_title, audible_series_asin FROM series WHERE author_id = ?", (author["id"],)
+    )
+    known_asins = {r["audible_series_asin"] for r in known if r["audible_series_asin"]}
+    known_titles = {r["normalized_title"] for r in known}
+    wanted_author = author_key(author["name"])
+    for book in hits:
+        if not any(author_key(a) == wanted_author for a in book.authors):
+            continue
+        if not passes_guardrails(book, cfg.allowed_languages_list):
+            continue
+        if book.edition_type != "standard" or part_info(book.title) != (None, None):
+            # A dramatized or split release ("Year One (2 of 3) [Dramatized
+            # Adaptation]") is an edition of a book, not a new book or series.
+            continue
+        released = iso_date(book.release_date)
+        recent = released is None or released >= cutoff
+        ref = next((r for r in book.series if parse_sequence(r.sequence)[0] == 1.0
+                    and not parse_sequence(r.sequence)[1]), None)
+        if ref is None or not ref.name:
+            if not book.series and recent:
+                await _author_standalone(conn, book, author, ctx, result)
+            continue
+        if ref.provider_series_id in known_asins or normalize_text(ref.name) in known_titles:
+            continue
+        if await find_series(conn, ref.name, author["id"], ref.provider_series_id) is not None:
+            continue  # in the tracker under a slightly different name
+        series_id = await add_watch_series(conn, ref.name, author["name"], ref.provider_series_id)
+        known_asins.add(ref.provider_series_id)
+        known_titles.add(normalize_text(ref.name))
+        # A book announced earlier without a series (and alerted then) that has now
+        # been given one moves into it; its series launch is not news again.
+        announced = book.asin is not None and await _one(
+            conn,
+            "SELECT 1 FROM books b JOIN notifications_log n ON n.book_id = b.id "
+            "AND n.event_type = 'new_announcement' AND n.delivery_status <> 'suppressed' "
+            "WHERE b.asin = ? AND b.series_id IS NULL",
+            (book.asin,),
+        ) is not None
+        info = SeriesInfo(series_id, ref.name, author["id"], "full_series", "standard", True)
+        upserted = await upsert_upstream_book(conn, info, book, ref.sequence, ctx)
+        result.series_created += 1
+        result.new_series_ids.append(series_id)
+        alert = recent and not announced
+        if await queue_event(
+            conn,
+            "new_series_launch",
+            {"series": ref.name, "author": author["name"], "book_id": upserted.book_id,
+             "title": book.title, "release_date": released},
+            suppressed=not alert,
+            book_id=upserted.book_id,
+            series_id=series_id,
+        ) and alert:
+            result.alerts += 1
+
+
 async def discover_new_series(
     db_path: str | Path | None = None,
     settings: Settings | None = None,
@@ -432,68 +501,21 @@ async def discover_new_series(
         async with open_db(target) as conn:
             authors = await _all(conn, "SELECT * FROM authors WHERE watch_new_series = 1 AND ignored = 0")
             for author in authors:
+                found = DiscoveryResult(authors_checked=1)
                 try:
                     hits = await audible.search(author=author["name"], sort_by="-ReleaseDate", max_pages=1)
-                except Exception as exc:
+                    async with get_write_lock():
+                        try:
+                            await _discover_for_author(conn, author, hits, cfg, ctx, cutoff, found)
+                            await conn.commit()
+                        except Exception:
+                            await conn.rollback()
+                            raise
+                except Exception as exc:  # one author's bad data must not stop the check
+                    logger.warning("new-series check failed for %s: %s", author["name"], exc)
                     result.errors.append(f"{author['name']}: {exc}")
                     continue
-                result.authors_checked += 1
-                known = await _all(
-                    conn, "SELECT normalized_title, audible_series_asin FROM series WHERE author_id = ?", (author["id"],)
-                )
-                known_asins = {r["audible_series_asin"] for r in known if r["audible_series_asin"]}
-                known_titles = {r["normalized_title"] for r in known}
-                wanted_author = author_key(author["name"])
-                async with get_write_lock():
-                    for book in hits:
-                        if not any(author_key(a) == wanted_author for a in book.authors):
-                            continue
-                        if not passes_guardrails(book, cfg.allowed_languages_list):
-                            continue
-                        if book.edition_type != "standard" or part_info(book.title) != (None, None):
-                            # A dramatized or split release ("Year One (2 of 3) [Dramatized
-                            # Adaptation]") is an edition of a book, not a new book or series.
-                            continue
-                        released = iso_date(book.release_date)
-                        recent = released is None or released >= cutoff
-                        ref = next((r for r in book.series if parse_sequence(r.sequence)[0] == 1.0
-                                    and not parse_sequence(r.sequence)[1]), None)
-                        if ref is None or not ref.name:
-                            if not book.series and recent:
-                                await _author_standalone(conn, book, author, ctx, result)
-                            continue
-                        if ref.provider_series_id in known_asins or normalize_text(ref.name) in known_titles:
-                            continue
-                        if await find_series(conn, ref.name, author["id"], ref.provider_series_id) is not None:
-                            continue  # in the tracker under a slightly different name
-                        series_id = await add_watch_series(conn, ref.name, author["name"], ref.provider_series_id)
-                        known_asins.add(ref.provider_series_id)
-                        known_titles.add(normalize_text(ref.name))
-                        # A book announced earlier without a series (and alerted then) that has now
-                        # been given one moves into it; its series launch is not news again.
-                        announced = book.asin is not None and await _one(
-                            conn,
-                            "SELECT 1 FROM books b JOIN notifications_log n ON n.book_id = b.id "
-                            "AND n.event_type = 'new_announcement' AND n.delivery_status <> 'suppressed' "
-                            "WHERE b.asin = ? AND b.series_id IS NULL",
-                            (book.asin,),
-                        ) is not None
-                        info = SeriesInfo(series_id, ref.name, author["id"], "full_series", "standard", True)
-                        upserted = await upsert_upstream_book(conn, info, book, ref.sequence, ctx)
-                        result.series_created += 1
-                        result.new_series_ids.append(series_id)
-                        alert = recent and not announced
-                        if await queue_event(
-                            conn,
-                            "new_series_launch",
-                            {"series": ref.name, "author": author["name"], "book_id": upserted.book_id,
-                             "title": book.title, "release_date": released},
-                            suppressed=not alert,
-                            book_id=upserted.book_id,
-                            series_id=series_id,
-                        ) and alert:
-                            result.alerts += 1
-                    await conn.commit()
+                result.add(found)
     finally:
         await audible.aclose()
     return result
