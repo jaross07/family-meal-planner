@@ -173,6 +173,11 @@ function forgetRatings() {
 
 const newRangeRequest = latestOnly()
 
+// Counts note saves, with the last one for each day. Leaving the note box by pressing a month arrow
+// saves and refreshes at once, so a refresh may have read the notes just before that save.
+let noteSaves = 0
+const lastNoteSave = {}
+
 async function loadVisibleRangeData() {
   const isStale = newRangeRequest()
   const { start, end } = visibleRange(parseIso(anchorDate.value))
@@ -183,6 +188,7 @@ async function loadVisibleRangeData() {
   const day = selectedDate.value
   const dayOutside = day < fromStr || day > toStr
   const ranges = dayOutside ? [range, `from=${day}&to=${day}`] : [range]
+  const savesBefore = noteSaves
   const withSelectedDay = (path) => Promise.all(ranges.map((r) => apiFetch(`${path}?${r}`)))
 
   let answers
@@ -203,8 +209,12 @@ async function loadVisibleRangeData() {
   const [attParts, planParts, noteParts, ctxList, holData] = answers
   attendance.value = attParts.flatMap((part) => part.items)
   plannedMeals.value = planParts.flatMap((part) => part.items || [])
-  for (const k of Object.keys(dayNotes)) delete dayNotes[k]
-  Object.assign(dayNotes, ...noteParts)
+  const notes = Object.assign({}, ...noteParts)
+  for (const k of new Set([...Object.keys(dayNotes), ...Object.keys(notes)])) {
+    if (lastNoteSave[k] > savesBefore) continue // saved since this refresh started
+    if (notes[k]) dayNotes[k] = notes[k]
+    else delete dayNotes[k]
+  }
   holidaysList.value = holData.items || []
   familyEvents.value = holData.family_events || []
   for (const c of ctxList) {
@@ -409,6 +419,7 @@ async function saveDayNote(dateIso, noteText) {
     const day = parseIso(dateIso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
     throw new ApiError(err.status, `The note for ${day} wasn't saved: ${err.message}`)
   }
+  lastNoteSave[dateIso] = ++noteSaves
   if (res.note) {
     dayNotes[dateIso] = res.note
   } else {
