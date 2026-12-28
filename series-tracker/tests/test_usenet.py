@@ -468,7 +468,14 @@ async def test_sweep_order_limit_and_recheck(tmp_path: Path) -> None:
         await conn.execute("UPDATE availability_checks SET rules_version = 0")
         await conn.commit()
         due = await sweep_candidates(conn, "usenet", 7, 10, rules_version=RULES_VERSION)
-        assert [b.title for b in due] == ["Soulsmith", "Blackflame"]
+        assert [b.title for b in due] == ["Blackflame", "Soulsmith"]  # an old find goes first
+        # ...even ahead of a book never searched (2026-12-28: 15 old finds waited behind ~450 new ones).
+        saved = await (await conn.execute("SELECT * FROM availability_checks WHERE book_id = ?", (ids["Soulsmith"],))).fetchone()
+        await conn.execute("DELETE FROM availability_checks WHERE book_id = ?", (ids["Soulsmith"],))
+        due = await sweep_candidates(conn, "usenet", 7, 10, rules_version=RULES_VERSION)
+        assert [b.title for b in due] == ["Blackflame", "Soulsmith"]
+        await conn.execute(f"INSERT INTO availability_checks ({', '.join(saved.keys())}) VALUES ({', '.join('?' * len(saved))})",
+                           tuple(saved))
         # A stricter rule (no widening since version 1) rechecks only the find.
         await conn.execute("UPDATE availability_checks SET rules_version = 1")
         due = await sweep_candidates(conn, "usenet", 7, 10, rules_version=RULES_VERSION)
