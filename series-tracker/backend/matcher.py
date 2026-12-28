@@ -1343,6 +1343,35 @@ async def fold_same_position(
     return {t["id"] for t in twins}
 
 
+async def forget_wrong_match(conn: aiosqlite.Connection, book_id: str) -> None:
+    """The number or ASIN of a library book was corrected in Audiobookshelf: drop what the catalog sync
+    joined to it under the old one (other listings' ASINs, series links), so that those listings can be
+    books of their own again. The next catalog sync finds the right ones."""
+    await conn.execute("UPDATE books SET alt_asins_json = NULL, hardcover_book_id = NULL WHERE id = ?", (book_id,))
+    await conn.execute(
+        "DELETE FROM book_series WHERE book_id = ? AND is_primary = 0 AND source = 'provider'", (book_id,))
+
+
+async def replace_wrong_asin(conn: aiosqlite.Connection, book_id: str, asin: str) -> set[str]:
+    """Give a library book the ASIN corrected in Audiobookshelf, and drop the details that came with the
+    wrong one. The copy listed as missing, Acquiring or ignored under the new ASIN is folded in. When a
+    book in the library holds it, the book is left without one. Returns the ids of the rows that are gone."""
+    await forget_wrong_match(conn, book_id)
+    await conn.execute(
+        "UPDATE books SET asin = NULL, isbn = NULL, publisher = NULL, description = NULL, release_date = NULL, "
+        "runtime_minutes = NULL WHERE id = ?", (book_id,))
+    await conn.execute("DELETE FROM book_narrators WHERE book_id = ?", (book_id,))
+    holder = await _fetch_one(conn, "SELECT * FROM books WHERE asin = ?", (asin,))
+    if holder is None:
+        await conn.execute("UPDATE books SET asin = ? WHERE id = ?", (asin, book_id))
+        return set()
+    if holder["source_provider"] == "abs" or holder["ownership_status"] not in ("missing", "pending_ingest", "ignored"):
+        return set()
+    owned = await _fetch_one(conn, "SELECT * FROM books WHERE id = ?", (book_id,))
+    await _fold_into(conn, holder, owned)
+    return {holder["id"]}
+
+
 async def _fold_into(conn: aiosqlite.Connection, up: aiosqlite.Row, owned: aiosqlite.Row) -> None:
     """Move an upstream duplicate's history, notifications, narrators and memberships onto the
     owned row, delete it, then copy over identifiers the owned row lacks."""
