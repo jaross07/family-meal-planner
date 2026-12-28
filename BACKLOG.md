@@ -128,9 +128,6 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 - **Check sign-in with a non-admin ABS account.** Justin confirmed the public sign-in works
   (2026-12-23). Still to check: a non-admin account sees no Hygiene tab or Settings button, and
   Up Next opens on that person's profile. (2026-12-20)
-- **Follow Drew Hayes on the VM.** Will Wight is followed there, and Overworld (Mar 23, 2027) shows under
-  From Followed Authors and on Upcoming (checked 2026-12-28). Drew Hayes isn't followed yet: follow them on
-  the Authors tab, then check that Unconventional Classes shows after the next daily catalog sync. (2026-12-20)
 - **Check the removal list after it deploys** (2026-12-20, this branch). The first ABS sync
   after the deploy also fixes an old gap: books deleted from ABS before now were still counted as
   owned, and they go back to Missing (or to ignored if they are on the removal list). Expect a few
@@ -152,14 +149,15 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   it owned as of 2026-12-28). With the next send, which needs no hand move, confirm the organizer files it
   and the book leaves Acquiring for owned after the next ABS sync. Acquiring lasts 24 hours; if downloads
   take longer, the book comes back to Missing. (2026-12-21)
-- **Library items that share an ASIN** (laptop test, 2026-12-27). 14 books have more than one
-  Audiobookshelf item with the same ASIN, and each sync links the book to a different one. Some look
-  mis-tagged: "01 The Lies of Locke Lamora" and "02 Red Seas Under Red Skies" both carry the ASIN of
-  The Republic of Thieves; eight are plain and "(Dramatized)" folders tagged as the same edition. Fix
-  the ASINs in Audiobookshelf, and check which item "Delete from server" would delete for such a book.
-- **Elantris is listed twice** (laptop test, 2026-12-27): owned, and again as missing under its UK
-  listing (B008CQW70U). Two US editions share #1 in The Cosmere, and the UK listing is paired with
-  whichever Audible names first. `link_regional_titles` could prefer the owned one.
+- **Shadow Heart holds the wrong book** (2026-12-28). The Audiobookshelf folder "Morgan B Lee/Cursed
+  Legacies/02 Shadow Heart" is a second copy of Kiss the Stars, the last pair that shares an ASIN. Justin
+  decides whether to delete it. Do that in Audiobookshelf: it isn't checked which copy the tracker's
+  "Delete from server" would pick. Shadow Heart itself still has to be found. The other 13 shared ASINs were
+  fixed in Audiobookshelf that day (17 items had another book's details, plus Magician's End).
+- **Elantris is listed twice** (laptop test, 2026-12-27): owned, and again under another listing
+  (B008CQW70U). Two US editions share #1 in The Cosmere, and the UK listing is paired with whichever Audible
+  names first. The extra one was set to Ignored on 2026-12-28, so it no longer shows as missing.
+  `link_regional_titles` could prefer the owned one, which would settle other books like it.
 - **Watch Goodreads links.** Track a book by link reads Goodreads pages without an API
   (PR 15); Goodreads can start blocking it at any time. If links stop matching, the tracker
   falls back to the title in the link and asks to confirm. (2026-12-20)
@@ -173,7 +171,11 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 
 ### To do
 
-Nothing yet.
+- **Follow a book number corrected in Audiobookshelf.** When an item's title, ASIN and number are all
+  corrected there, the ABS sync updates the title but keeps the tracker's old number and ASIN
+  (`COALESCE(sequence, ?)` in `sync_abs.py`), so the book never joins its real listing. Seen 2026-12-28:
+  Silverthorn (Riftwar 3) is stored as #2 with Magician: Master's ASIN, and A Kingdom Besieged (Chaoswar 1)
+  as #2. Both are owned and also show as missing.
 
 ### Enhancements / ideas
 
