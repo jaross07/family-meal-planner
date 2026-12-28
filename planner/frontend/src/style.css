@@ -114,6 +114,26 @@ input, select, textarea {
   border-bottom: 1px solid color-mix(in srgb, var(--warning-text) 30%, transparent);
   text-align: center;
 }
+/* Above the dialogs, and in view wherever the page is scrolled to */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 70;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 32px));
+  background: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #93c5fd;
+  border-radius: 8px;
+  padding: 10px 16px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-align: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+.toast.error { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
 
 /* Login Card */
 .login-wrap {
@@ -335,6 +355,8 @@ button.active-dislike, .rate-btns button.active-dislike { background: #fee2e2; b
   background: #14532d;
   color: #86efac;
 }
+[data-theme="dark"] .toast { background: #1e3a5f; color: #93c5fd; border-color: #2563eb; }
+[data-theme="dark"] .toast.error { background: #450a0a; color: #fca5a5; border-color: #991b1b; }
 [data-theme="dark"] .banner-warn {
   border-color: #854d0e;
 }

@@ -29,33 +29,16 @@ Items dated 2026-12-27 come from the full code review of that day (main at 9a3f4
   instead of failing. Undo starts fresh: it can't revert attendance changes made before the deploy.
   If signing in every two days is a nuisance, set `TOKEN_TIME` (hours, default 48) on the Mealie
   service in docker-compose.yml; 336 matches the planner's own 14 days.
+- **Check the backlog fixes once they're live** (2026-12-28, `planner/tests/test_backlog_fixes.py`).
+  On a phone: swiping up and down on the calendar scrolls the page, a tap still selects a day, and a
+  sideways drag still selects several. After someone is removed from Mealie they should leave the
+  calendar within 15 minutes; this was only tested against a stand-in for Mealie.
 
 ### To do
 
-- **Keep a day's special marks.** Turning a meal on or off in the day dialog clears its "Eating
-  leftovers" and "Henley's choice" marks, because `handleModalToggleMealPlanned` in App.vue doesn't
-  send them. (2026-12-27)
-- **Warn before importing a meal twice.** Importing the same planned meal into the shopping list again
-  doubles its quantities. (2026-12-27)
-- **Make recipe import all or nothing.** If it fails partway, an empty recipe stays in Mealie; if only
-  the refresh afterwards fails, the page says the import failed and a retry makes a duplicate
-  (`ingest.py`, `ingest_recipe_commit`). (2026-12-27)
-- **Protect saved ratings on the Ratings page.** Scores can load as blank when meals arrive before
-  ratings, and saving then overwrites the real score and note. Rating a penciled-in meal fails.
-  (2026-12-27)
-- **Ignore late answers when switching days.** Clicking quickly between days can show one day's
-  recommendations under another (`loadDayDetails`). (2026-12-27)
-- **Ignore late answers when switching weeks.** The same in Plan Week: clicking quickly between weeks can
-  show one week's meals under another (`loadPreview` in WeekPlanModal.vue). (2026-12-27, second code
-  review)
-- **Show errors.** Most buttons do nothing visible when their request fails, and some validation errors
-  read "[object Object]". (2026-12-27)
-- **Small page fixes** (2026-12-27): the shopping badge stays at 0 until the list is opened
-  (`loadShoppingCount` is never called); the main calendar never shows the day-notes icon; new rules
-  default to tomorrow after 4 PM Pacific (5 PM in summer); swiping on the calendar doesn't scroll on
-  phones; the month arrows can skip a month from the 29th to the 31st.
-- **Sync leftovers.** Prep time changed in Mealie never carries over, and people removed from Mealie
-  stay active. (2026-12-27)
+- **Keep showing a day's meals after moving the calendar.** The day panel stays on the selected day when
+  the calendar moves to another month, but its planned meals and who's home go blank, because only the
+  shown weeks are loaded (`loadVisibleRangeData` in App.vue). (2026-12-28, third review of PR 51)
 
 ### Enhancements / ideas
 

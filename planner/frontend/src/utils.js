@@ -27,3 +27,19 @@ export function startOfWeek(d, startDay) {
   const diff = (dow - startDay + 7) % 7
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - diff)
 }
+
+/** Moves by whole months, staying in the target month when it is shorter (Jan 31 to Feb 28). */
+export function addMonths(d, delta) {
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + delta + 1, 0).getDate()
+  return new Date(d.getFullYear(), d.getMonth() + delta, Math.min(d.getDate(), lastDay))
+}
+
+/** For requests where only the latest answer counts. Call it before a request; the function it
+ * returns says whether a newer request has started since. */
+export function latestOnly() {
+  let current = 0
+  return () => {
+    const mine = ++current
+    return () => mine !== current
+  }
+}

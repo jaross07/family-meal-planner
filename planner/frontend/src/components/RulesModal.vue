@@ -1,5 +1,6 @@
 <script setup>
 import { reactive, ref } from 'vue'
+import { toIso } from '../utils'
 
 const props = defineProps({
   rules: Array,
@@ -30,7 +31,7 @@ const newRule = reactive({
   weekday: 2,
   meal_type: 'dinner',
   status: 'out',
-  start_date: new Date().toISOString().slice(0, 10),
+  start_date: toIso(new Date()),
   end_date: '',
   label: '',
 })
@@ -47,19 +48,22 @@ const newFamilyEvent = reactive({ month: 1, day: 1, label: '', emoji: '🎂' })
 const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 function submitFamilyEvent() {
-  if (!newFamilyEvent.label.trim()) return
+  const typed = newFamilyEvent.label
+  if (!typed.trim()) return
   emit('create-family-event', {
     month: Number(newFamilyEvent.month),
     day: Number(newFamilyEvent.day),
     label: newFamilyEvent.label.trim(),
     emoji: newFamilyEvent.emoji || '🎉',
+  }, (ok) => {
+    if (ok && newFamilyEvent.label === typed) newFamilyEvent.label = ''
   })
-  newFamilyEvent.label = ''
 }
 const savedMemberId = ref('')
 
 function submitRule() {
-  if (!newRule.label.trim()) return
+  const typed = newRule.label
+  if (!typed.trim()) return
   const targetIds =
     newRule.mealie_user_id === 'ALL'
       ? activeMembers().map((m) => m.mealie_user_id)
@@ -73,8 +77,9 @@ function submitRule() {
     start_date: newRule.start_date,
     end_date: newRule.end_date || null,
     label: newRule.label.trim(),
+  }, (ok) => {
+    if (ok && newRule.label === typed) newRule.label = ''
   })
-  newRule.label = ''
 }
 
 function savePreferences() {
@@ -82,27 +87,31 @@ function savePreferences() {
     week_start_day: Number(prefs.week_start_day),
     calendar_view: prefs.calendar_view,
     default_view: prefs.default_view,
+  }, (ok) => {
+    if (!ok) return
+    prefsSaved.value = true
+    setTimeout(() => (prefsSaved.value = false), 1800)
   })
-  prefsSaved.value = true
-  setTimeout(() => (prefsSaved.value = false), 1800)
 }
 
-function saveMember(member) {
+function saveMember(member, onFail) {
   emit('update-member', member.mealie_user_id, {
     display_name: member.display_name,
     initials: member.initials,
     color_code: member.color_code,
     active: member.active,
+  }, (ok) => {
+    if (!ok) return onFail?.()
+    savedMemberId.value = member.mealie_user_id
+    setTimeout(() => {
+      if (savedMemberId.value === member.mealie_user_id) savedMemberId.value = ''
+    }, 1800)
   })
-  savedMemberId.value = member.mealie_user_id
-  setTimeout(() => {
-    if (savedMemberId.value === member.mealie_user_id) savedMemberId.value = ''
-  }, 1800)
 }
 
 function toggleMemberActive(member, checked) {
   member.active = checked
-  saveMember(member)
+  saveMember(member, () => { member.active = !checked })
 }
 
 function userName(uid) {

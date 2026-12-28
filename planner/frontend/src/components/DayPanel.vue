@@ -13,6 +13,7 @@ const props = defineProps({
   dayNote: String,
   mealiePublicUrl: String,
   loading: Boolean,
+  loadError: String,
   planningRecipeId: String,
   searchQuery: { type: String, default: '' },
   categories: { type: Array, default: () => [] },
@@ -31,28 +32,39 @@ const emit = defineEmits([
   'replace-planned',
   'show-vetoed',
   'open-day-modal',
+  'retry',
   'toggle-recipe-leftover',
 ])
 
 const replacingEntry = ref(null)
 const noteDraft = ref(props.dayNote || '')
-const savingNote = ref(false)
+const noteSaved = ref(false)
 
 watch(
   () => [props.selectedDate, props.dayNote],
-  () => {
+  ([date], [oldDate, oldNote]) => {
+    // Clicking another day changes the date before the box loses focus, so save the old day's note here
+    if (date !== oldDate) saveNote(oldDate, oldNote)
+    // Same day: don't replace what is being typed
+    else if (noteDraft.value.trim() !== (oldNote || '').trim()) return
     noteDraft.value = props.dayNote || ''
   }
 )
 
 function commitNote() {
+  saveNote(props.selectedDate, props.dayNote)
+}
+
+function saveNote(date, savedNote) {
   const trimmed = noteDraft.value.trim()
-  if (trimmed === (props.dayNote || '').trim()) return
-  savingNote.value = true
-  emit('save-day-note', props.selectedDate, trimmed)
-  setTimeout(() => {
-    savingNote.value = false
-  }, 400)
+  if (trimmed === (savedNote || '').trim()) return
+  emit('save-day-note', date, trimmed, (ok) => {
+    if (!ok || date !== props.selectedDate) return
+    noteSaved.value = true
+    setTimeout(() => {
+      noteSaved.value = false
+    }, 1500)
+  })
 }
 const brokenImages = ref({})
 
@@ -70,53 +82,25 @@ const scheduleNotes = computed(() =>
   (props.dayAttendance || []).filter((entry) => entry.label || entry.status !== 'home')
 )
 
+/** Sends only the mark that changes; the server keeps the others. */
+function updateContext(change) {
+  emit('update-context', { date: props.selectedDate, meal_type: props.mealType, ...change })
+}
+
 function toggleFastEasy() {
-  const nextPrep = props.context?.max_prep_time ? null : 25
-  emit('update-context', {
-    date: props.selectedDate,
-    meal_type: props.mealType,
-    require_leftovers: Boolean(props.context?.require_leftovers),
-    max_prep_time: nextPrep,
-    is_planned: props.context?.is_planned ?? (props.mealType === 'dinner'),
-    eating_leftovers: Boolean(props.context?.eating_leftovers),
-    henleys_choice: Boolean(props.context?.henleys_choice),
-  })
+  updateContext({ max_prep_time: props.context?.max_prep_time ? null : 25 })
 }
 
 function toggleMakeExtra() {
-  emit('update-context', {
-    date: props.selectedDate,
-    meal_type: props.mealType,
-    require_leftovers: !props.context?.require_leftovers,
-    max_prep_time: props.context?.max_prep_time ?? null,
-    is_planned: props.context?.is_planned ?? (props.mealType === 'dinner'),
-    eating_leftovers: Boolean(props.context?.eating_leftovers),
-    henleys_choice: Boolean(props.context?.henleys_choice),
-  })
+  updateContext({ require_leftovers: !props.context?.require_leftovers })
 }
 
 function toggleEatingLeftovers() {
-  emit('update-context', {
-    date: props.selectedDate,
-    meal_type: props.mealType,
-    require_leftovers: Boolean(props.context?.require_leftovers),
-    max_prep_time: props.context?.max_prep_time ?? null,
-    is_planned: props.context?.is_planned ?? (props.mealType === 'dinner'),
-    eating_leftovers: !props.context?.eating_leftovers,
-    henleys_choice: Boolean(props.context?.henleys_choice),
-  })
+  updateContext({ eating_leftovers: !props.context?.eating_leftovers })
 }
 
 function toggleHenleysChoice() {
-  emit('update-context', {
-    date: props.selectedDate,
-    meal_type: props.mealType,
-    require_leftovers: Boolean(props.context?.require_leftovers),
-    max_prep_time: props.context?.max_prep_time ?? null,
-    is_planned: props.context?.is_planned ?? (props.mealType === 'dinner'),
-    eating_leftovers: Boolean(props.context?.eating_leftovers),
-    henleys_choice: !props.context?.henleys_choice,
-  })
+  updateContext({ henleys_choice: !props.context?.henleys_choice })
 }
 
 function mealieRecipeUrl(slug) {
@@ -177,6 +161,7 @@ watch(
   () => {
     showCustomInput.value = false
     customMealTitle.value = ''
+    replacingEntry.value = null // or it would add to this day and remove from the other
   }
 )
 
@@ -223,7 +208,7 @@ function chooseRecipe(item) {
         <span v-if="recommendations?.diners?.length">
           Diners: {{ recommendations.diners.map((d) => d.display_name).join(', ') }}
         </span>
-        <span v-else>No diners home</span>
+        <span v-else-if="recommendations">No diners home</span>
       </div>
 
       <div v-if="scheduleNotes.length" style="margin-top: 8px; display: flex; flex-direction: column; gap: 4px">
@@ -240,13 +225,14 @@ function chooseRecipe(item) {
       <div style="margin-top: 10px">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px">
           <label style="font-size: 0.78rem; font-weight: 600; color: var(--muted)">📝 Day Notes</label>
-          <span v-if="savingNote" style="font-size: 0.72rem; color: var(--success)">Saved</span>
+          <span v-if="noteSaved" style="font-size: 0.72rem; color: var(--success)">Saved</span>
         </div>
         <textarea
           v-model="noteDraft"
           rows="2"
           placeholder="Add notes for this day..."
           style="width: 100%; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 0.84rem; font-family: inherit; resize: vertical"
+          maxlength="2000"
           @blur="commitNote"
           @keydown.ctrl.enter="commitNote"
           @keydown.meta.enter="commitNote"
@@ -438,6 +424,11 @@ function chooseRecipe(item) {
     </div>
 
     <div v-if="loading" style="color: var(--muted); padding: 12px 0">Loading recommendations...</div>
+
+    <div v-else-if="loadError" style="padding: 12px 0">
+      <div class="error-msg" role="alert">Couldn't load this day: {{ loadError }}</div>
+      <button @click="emit('retry')">Try again</button>
+    </div>
 
     <div
       v-else-if="context?.eating_leftovers"

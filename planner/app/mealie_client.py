@@ -380,3 +380,20 @@ async def fetch_household_users() -> list[dict]:
             for u in users
             if u.get("id")
         ]
+
+
+async def fetch_group_user_ids() -> set[str]:
+    """The IDs of everyone with an account in the planner-bot's Mealie group, in any household."""
+    ids: set[str] = set()
+    page = 1
+    async with httpx.AsyncClient(base_url=mealie_client.base_url, timeout=mealie_client.timeout) as client:
+        while True:
+            resp = await client.get(
+                "/api/groups/members", params={"page": page, "perPage": 100}, headers=mealie_client._headers()
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            ids.update(str(u["id"]) for u in payload["items"])
+            if page >= payload["total_pages"]:
+                return ids
+            page += 1

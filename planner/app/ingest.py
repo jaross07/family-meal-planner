@@ -203,8 +203,55 @@ async def _ensure_mealie_entity(
                 cache_map[key] = items[0]
                 return items[0]
 
+    raise_for_user_token(resp, "add foods and units")
     resp.raise_for_status()
     return resp.json()
+
+
+async def _fill_in_recipe(
+    client: httpx.AsyncClient,
+    slug: str,
+    payload: ParsedRecipePayload,
+    source_url: str,
+    structured_ingredients: list[dict[str, Any]],
+    headers: dict[str, str],
+) -> dict[str, Any]:
+    """Fetch the blank recipe from Mealie and PUT it back with everything filled in."""
+    get_resp = await client.get(f"/api/recipes/{slug}", headers=headers)
+    raise_for_user_token(get_resp, "open recipes")
+    get_resp.raise_for_status()
+    recipe_doc = get_resp.json()
+
+    recipe_doc["name"] = recipe_doc.get("name") or payload.name.strip()
+    recipe_doc["description"] = payload.description or ""
+    recipe_doc["orgURL"] = source_url
+    recipe_doc["recipeYield"] = payload.recipe_yield or ""
+    if payload.prep_time_minutes is not None:
+        recipe_doc["prepTime"] = f"{payload.prep_time_minutes} Minutes"
+    if payload.cook_time_minutes is not None:
+        recipe_doc["cookTime"] = f"{payload.cook_time_minutes} Minutes"
+    if payload.total_time_minutes is not None:
+        recipe_doc["totalTime"] = f"{payload.total_time_minutes} Minutes"
+    recipe_doc["recipeIngredient"] = structured_ingredients
+    recipe_doc["recipeInstructions"] = [
+        {"title": "", "text": step.strip(), "ingredientReferences": []}
+        for step in payload.instructions
+        if step.strip()
+    ]
+
+    put_resp = await client.put(f"/api/recipes/{slug}", json=recipe_doc, headers=headers)
+    raise_for_user_token(put_resp, "edit recipes")
+    if put_resp.status_code >= 400:
+        raise RuntimeError(f"Mealie rejected recipe ({put_resp.status_code}): {put_resp.text[:300]}")
+    return put_resp.json()
+
+
+async def _delete_recipe(client: httpx.AsyncClient, slug: str, headers: dict[str, str]) -> bool:
+    try:
+        resp = await client.delete(f"/api/recipes/{slug}", headers=headers)
+    except httpx.HTTPError:
+        return False
+    return resp.is_success or resp.status_code == 404
 
 
 async def commit_recipe_to_mealie(
@@ -217,15 +264,7 @@ async def commit_recipe_to_mealie(
     headers = {"Authorization": f"Bearer {user_token}", "Accept": "application/json"}
 
     async with httpx.AsyncClient(base_url=mealie_client.base_url, timeout=25.0) as client:
-        # 1. Create blank recipe shell in Mealie to obtain its canonical slug & ID
-        create_resp = await client.post("/api/recipes", json={"name": payload.name.strip()}, headers=headers)
-        raise_for_user_token(create_resp, "create recipes")
-        if create_resp.status_code >= 500:
-            raise MealieUnavailableError(f"Mealie error {create_resp.status_code} creating recipe")
-        create_resp.raise_for_status()
-        slug = create_resp.json().strip('"')
-
-        # 2. Resolve canonical foods & units for each parsed ingredient
+        # 1. Resolve canonical foods & units first: if that fails, there is no recipe yet
         structured_ingredients = []
         for ing in payload.ingredients:
             food_obj = await _ensure_mealie_entity(client, "/api/foods", ing.food, foods_map, headers)
@@ -243,33 +282,30 @@ async def commit_recipe_to_mealie(
                 }
             )
 
-        # 3. Fetch full recipe template from Mealie and PUT updated fields
-        get_resp = await client.get(f"/api/recipes/{slug}", headers=headers)
-        get_resp.raise_for_status()
-        recipe_doc = get_resp.json()
+        # 2. Create blank recipe shell in Mealie to obtain its canonical slug & ID
+        try:
+            create_resp = await client.post("/api/recipes", json={"name": payload.name.strip()}, headers=headers)
+        except httpx.RequestError as exc:
+            raise RuntimeError(
+                f"Mealie stopped answering while creating \"{payload.name.strip()}\". "
+                "Look for an unfinished copy there before trying again."
+            ) from exc
+        raise_for_user_token(create_resp, "create recipes")
+        if create_resp.status_code >= 500:
+            raise MealieUnavailableError(f"Mealie error {create_resp.status_code} creating recipe")
+        create_resp.raise_for_status()
+        slug = create_resp.json().strip('"')
 
-        recipe_doc["name"] = recipe_doc.get("name") or payload.name.strip()
-        recipe_doc["description"] = payload.description or ""
-        recipe_doc["orgURL"] = source_url
-        recipe_doc["recipeYield"] = payload.recipe_yield or ""
-        if payload.prep_time_minutes is not None:
-            recipe_doc["prepTime"] = f"{payload.prep_time_minutes} Minutes"
-        if payload.cook_time_minutes is not None:
-            recipe_doc["cookTime"] = f"{payload.cook_time_minutes} Minutes"
-        if payload.total_time_minutes is not None:
-            recipe_doc["totalTime"] = f"{payload.total_time_minutes} Minutes"
-        recipe_doc["recipeIngredient"] = structured_ingredients
-        recipe_doc["recipeInstructions"] = [
-            {"title": "", "text": step.strip(), "ingredientReferences": []}
-            for step in payload.instructions
-            if step.strip()
-        ]
-
-        put_resp = await client.put(f"/api/recipes/{slug}", json=recipe_doc, headers=headers)
-        if put_resp.status_code >= 400:
-            await client.delete(f"/api/recipes/{slug}", headers=headers)
-            raise RuntimeError(f"Mealie rejected recipe ({put_resp.status_code}): {put_resp.text[:300]}")
-        updated_recipe = put_resp.json()
+        # 3. Fill it in, or take the shell away again
+        try:
+            updated_recipe = await _fill_in_recipe(client, slug, payload, source_url, structured_ingredients, headers)
+        except Exception as exc:
+            if not await _delete_recipe(client, slug, headers):
+                raise RuntimeError(
+                    f"The import failed and left an unfinished recipe \"{payload.name.strip()}\" in Mealie. "
+                    "Delete it there before trying again."
+                ) from exc
+            raise
 
         # 4. Download and attach hero image if available
         if payload.image_url:

@@ -49,6 +49,7 @@ from app.shopping import (
     DEFAULT_CATEGORY,
     DEFAULT_STORE,
     STORES,
+    AlreadyOnListError,
     get_planned_meals_for_import,
     import_recipes_to_shopping_list,
     normalize_item_name,
@@ -171,6 +172,7 @@ class RuleExceptionRequest(BaseModel):
 
 
 class ContextUpdateRequest(BaseModel):
+    """Only the marks that are sent change; the others keep their value."""
     date: date
     meal_type: str = Field(default="dinner", pattern=r"^(breakfast|lunch|dinner)$")
     require_leftovers: bool = False
@@ -813,22 +815,10 @@ def put_meal_context(
         .first()
     )
     if ctx is None:
-        ctx = MealContext(
-            date=payload.date,
-            meal_type=payload.meal_type,
-            require_leftovers=payload.require_leftovers,
-            max_prep_time=payload.max_prep_time,
-            is_planned=payload.is_planned,
-            eating_leftovers=payload.eating_leftovers,
-            henleys_choice=payload.henleys_choice,
-        )
+        ctx = MealContext(date=payload.date, meal_type=payload.meal_type, is_planned=payload.meal_type == "dinner")
         db.add(ctx)
-    else:
-        ctx.require_leftovers = payload.require_leftovers
-        ctx.max_prep_time = payload.max_prep_time
-        ctx.is_planned = payload.is_planned
-        ctx.eating_leftovers = payload.eating_leftovers
-        ctx.henleys_choice = payload.henleys_choice
+    for mark, value in payload.model_dump(exclude_unset=True, exclude={"date", "meal_type"}).items():
+        setattr(ctx, mark, value)
 
     db.commit()
     return {
@@ -1277,12 +1267,26 @@ async def ingest_recipe_commit(
             source_url=payload.source_url.strip(),
             user_token=session["mealie_token"],
         )
-        await sync_recipes_from_mealie(db)
-        return {"status": "imported", "recipe": created}
     except MealieUnavailableError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Mealie rejected recipe payload: {exc}") from exc
+        reason = str(exc) or "it stopped answering"
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Mealie didn't take the recipe: {reason}"
+        ) from exc
+
+    # The recipe is in Mealie now. A failed refresh must not look like a failed import, or a retry
+    # would add it twice; the background sync picks it up later.
+    refreshed = True
+    try:
+        await sync_recipes_from_mealie(db)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Imported %s, but the refresh afterwards failed: %s", created["slug"], exc)
+        refreshed = False
+    return {"status": "imported", "recipe": created, "refreshed": refreshed}
 
 
 class FamilyEventCreate(BaseModel):
@@ -1427,6 +1431,8 @@ class ShoppingImportSelection(BaseModel):
     recipe_id: str = ""
     slug: str = ""
     recipe_name: str = ""
+    # What the preview showed, so a meal that was added since then isn't doubled unnoticed.
+    already_on_list: bool = False
 
 
 class ShoppingImportRequest(BaseModel):
@@ -1595,6 +1601,8 @@ async def import_mealplan_to_shopping(
             db,
             [s.model_dump() for s in payload.selections],
         )
+    except AlreadyOnListError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except MealieUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"status": "imported", **result}

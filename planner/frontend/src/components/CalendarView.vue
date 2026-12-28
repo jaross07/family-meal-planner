@@ -175,7 +175,8 @@ function onCellPointerDown(iso, e) {
   if (e.button !== undefined && e.button !== 0) return
   if (e.target && e.target.closest('button, select, input, a')) return
   e.preventDefault()
-  emit('select-date', iso)
+  // A touch may turn out to be a scroll, so its day is selected when the finger lifts
+  if (e.pointerType !== 'touch') emit('select-date', iso)
 
   const isCtrl = e.ctrlKey || e.metaKey
   const isShift = e.shiftKey
@@ -210,6 +211,7 @@ function onCellPointerDown(iso, e) {
   isDragging.value = false
   window.addEventListener('pointermove', onWindowPointerMove)
   window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', endDrag)
 }
 
 function onCellPointerEnter(iso) {
@@ -276,10 +278,19 @@ function applyBulkSelection() {
   }
 }
 
-function onPointerUp() {
+/** Also runs when the browser takes over a touch to scroll the page: nothing gets selected then. */
+function endDrag() {
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onPointerUp)
+  window.removeEventListener('pointercancel', endDrag)
+  dragStart.value = null
+  dragEnd.value = null
+  isDragging.value = false
+}
+
+function onPointerUp(e) {
   if (dragStart.value && dragEnd.value) {
+    if (e.pointerType === 'touch') emit('select-date', dragStart.value)
     if (isDragging.value && dragStart.value !== dragEnd.value) {
       const next = new Set(expandIsoRange(dragStart.value, dragEnd.value))
       selectedBulkDates.value = next
@@ -291,15 +302,10 @@ function onPointerUp() {
       syncInputsFromSet(next)
     }
   }
-  dragStart.value = null
-  dragEnd.value = null
-  isDragging.value = false
+  endDrag()
 }
 
-onUnmounted(() => {
-  window.removeEventListener('pointermove', onWindowPointerMove)
-  window.removeEventListener('pointerup', onPointerUp)
-})
+onUnmounted(endDrag)
 
 function badgeStyle(entry) {
   if (entry.status === 'home') {
@@ -366,7 +372,7 @@ function badgeStyle(entry) {
       Tip: Drag across days, Shift+Click a range, or Ctrl/Cmd+Click multiple days, then click Apply; double-click a day to edit all meals.
     </div>
 
-    <div class="cal-grid" style="touch-action: none; user-select: none; -webkit-user-select: none">
+    <div class="cal-grid" style="touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none">
       <div v-for="dow in dowHeaders" :key="dow" class="cal-dow">
         {{ dow }}
       </div>

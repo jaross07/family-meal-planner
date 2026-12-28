@@ -21,6 +21,7 @@ const categories = ref([
 
 const items = ref([])
 const loading = ref(false)
+const loadError = ref('')
 const activeStoreFilter = ref('ALL')
 const activeCategoryFilter = ref('ALL')
 const groupMode = ref('category') // 'category' | 'store_category' | 'store'
@@ -43,6 +44,7 @@ const importTo = ref('')
 const previewMeals = ref([])
 const selectedMealKeys = ref(new Set())
 const loadingPreview = ref(false)
+const previewError = ref('')
 const importing = ref(false)
 
 function toIso(d) {
@@ -61,12 +63,15 @@ function initDefaultDates() {
 
 async function loadShoppingList() {
   loading.value = true
+  loadError.value = ''
   try {
     const res = await props.apiFetch('/api/shopping')
     if (res.stores?.length) stores.value = res.stores
     if (res.categories?.length) categories.value = res.categories
     items.value = res.items || []
     emitUncheckedCount()
+  } catch (err) {
+    loadError.value = err.message
   } finally {
     loading.value = false
   }
@@ -193,7 +198,12 @@ async function updateItemField(item, field, value) {
 async function deleteItem(item) {
   items.value = items.value.filter((i) => i.id !== item.id)
   emitUncheckedCount()
-  await props.apiFetch(`/api/shopping/items/${item.id}`, { method: 'DELETE' })
+  try {
+    await props.apiFetch(`/api/shopping/items/${item.id}`, { method: 'DELETE' })
+  } catch (err) {
+    await loadShoppingList() // it is still on the list
+    throw err
+  }
 }
 
 async function clearCheckedItems() {
@@ -204,9 +214,14 @@ async function clearCheckedItems() {
   if (groupMode.value === 'store' && activeCategoryFilter.value !== 'ALL') {
     const toDelete = checkedItems.value
     items.value = items.value.filter((i) => !(i.checked && i.category === activeCategoryFilter.value))
-    await Promise.all(
-      toDelete.map((i) => props.apiFetch(`/api/shopping/items/${i.id}`, { method: 'DELETE' }))
-    )
+    try {
+      await Promise.all(
+        toDelete.map((i) => props.apiFetch(`/api/shopping/items/${i.id}`, { method: 'DELETE' }))
+      )
+    } catch (err) {
+      await loadShoppingList()
+      throw err
+    }
     props.notify('Cleared checked items')
     return
   }
@@ -231,6 +246,7 @@ async function openImporter() {
 async function loadMealplanPreview() {
   if (!importFrom.value || !importTo.value) return
   loadingPreview.value = true
+  previewError.value = ''
   try {
     const res = await props.apiFetch(
       `/api/shopping/mealplan-preview?from=${importFrom.value}&to=${importTo.value}`
@@ -241,6 +257,10 @@ async function loadMealplanPreview() {
       if (m.default_selected) nextSelected.add(idx)
     })
     selectedMealKeys.value = nextSelected
+  } catch (err) {
+    previewMeals.value = []
+    selectedMealKeys.value = new Set()
+    previewError.value = err.message
   } finally {
     loadingPreview.value = false
   }
@@ -265,6 +285,9 @@ async function handleImportSelected() {
     props.notify(`Added ${res.added} new item(s) and merged ${res.merged} ingredient(s)`)
     showImporter.value = false
     await loadShoppingList()
+  } catch (err) {
+    await loadMealplanPreview() // shows what is on the list already, also when someone else added it
+    throw err
   } finally {
     importing.value = false
   }
@@ -451,6 +474,9 @@ onMounted(() => {
         <div v-if="loadingPreview" style="color: var(--muted); font-size: 0.88rem; padding: 8px 0">
           Checking planned meals in Mealie...
         </div>
+        <div v-else-if="previewError" class="error-msg" role="alert">
+          Couldn't load the planned meals: {{ previewError }}
+        </div>
         <div
           v-else-if="!previewMeals.length"
           style="color: var(--muted); font-size: 0.88rem; padding: 8px 0"
@@ -486,7 +512,13 @@ onMounted(() => {
               </span>
             </span>
             <span
-              v-if="m.skip_reason === 'eating_leftovers'"
+              v-if="m.already_on_list"
+              style="font-size: 0.75rem; color: #1e40af; background: #dbeafe; padding: 2px 7px; border-radius: 999px"
+            >
+              {{ selectedMealKeys.has(idx) ? '⚠️ Already on the list: this doubles its amounts' : '🛒 Already on the list' }}
+            </span>
+            <span
+              v-else-if="m.skip_reason === 'eating_leftovers'"
               style="font-size: 0.75rem; color: #166534; background: #dcfce7; padding: 2px 7px; border-radius: 999px"
             >
               ♻ Eating Leftovers (skipped)
@@ -511,7 +543,7 @@ onMounted(() => {
           <button
             type="button"
             class="primary"
-            :disabled="importing || selectedMealKeys.size === 0"
+            :disabled="importing || loadingPreview || selectedMealKeys.size === 0"
             @click="handleImportSelected"
           >
             {{
@@ -631,6 +663,11 @@ onMounted(() => {
 
     <div v-if="loading" class="card" style="text-align: center; color: var(--muted); padding: 24px">
       Loading shopping list...
+    </div>
+
+    <div v-else-if="loadError" class="card" style="text-align: center; padding: 24px">
+      <div class="error-msg" role="alert">Couldn't load the shopping list: {{ loadError }}</div>
+      <button type="button" @click="loadShoppingList">Try again</button>
     </div>
 
     <div
