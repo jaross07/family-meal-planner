@@ -178,15 +178,21 @@ async function loadVisibleRangeData() {
   const { start, end } = visibleRange(parseIso(anchorDate.value))
   const fromStr = toIso(start)
   const toStr = toIso(end)
+  const range = `from=${fromStr}&to=${toStr}`
+  // The selected day stays open next to the calendar when that moves on, so load that day as well
+  const day = selectedDate.value
+  const dayOutside = day < fromStr || day > toStr
+  const ranges = dayOutside ? [range, `from=${day}&to=${day}`] : [range]
+  const withSelectedDay = (path) => Promise.all(ranges.map((r) => apiFetch(`${path}?${r}`)))
 
   let answers
   try {
     answers = await Promise.all([
-      apiFetch(`/api/attendance?from=${fromStr}&to=${toStr}`),
-      apiFetch(`/api/contexts?from=${fromStr}&to=${toStr}`),
-      apiFetch(`/api/planned?from=${fromStr}&to=${toStr}`),
-      apiFetch(`/api/day-notes?from=${fromStr}&to=${toStr}`),
-      apiFetch(`/api/holidays?from=${fromStr}&to=${toStr}`),
+      withSelectedDay('/api/attendance'),
+      withSelectedDay('/api/planned'),
+      withSelectedDay('/api/day-notes'),
+      apiFetch(`/api/contexts?${range}`),
+      apiFetch(`/api/holidays?${range}`),
     ])
   } catch (err) {
     if (isStale()) return
@@ -194,15 +200,11 @@ async function loadVisibleRangeData() {
     throw new ApiError(err.status, `Couldn't refresh the calendar: ${err.message}`)
   }
   if (isStale()) return
-  const [attData, ctxList, planData, notesMap, holData] = answers
-  attendance.value = attData.items
-  plannedMeals.value = planData.items || []
-  // Notes outside these days stay: the day panel may still show one of those days, and a blank note
-  // there could be typed over the saved one
-  for (const k of Object.keys(dayNotes)) {
-    if (k >= fromStr && k <= toStr) delete dayNotes[k]
-  }
-  Object.assign(dayNotes, notesMap || {})
+  const [attParts, planParts, noteParts, ctxList, holData] = answers
+  attendance.value = attParts.flatMap((part) => part.items)
+  plannedMeals.value = planParts.flatMap((part) => part.items || [])
+  for (const k of Object.keys(dayNotes)) delete dayNotes[k]
+  Object.assign(dayNotes, ...noteParts)
   holidaysList.value = holData.items || []
   familyEvents.value = holData.family_events || []
   for (const c of ctxList) {
