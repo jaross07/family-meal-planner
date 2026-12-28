@@ -56,7 +56,8 @@ async function loadPreview() {
   } catch (err) {
     if (isStale()) return
     previewDays.value = []
-    errorMessage.value = err.message
+    // Keep what a failed send said about how far it got
+    errorMessage.value = [errorMessage.value, err.message].filter(Boolean).join(' ')
   } finally {
     if (!isStale()) loading.value = false
   }

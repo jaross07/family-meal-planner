@@ -392,10 +392,17 @@ async function reporting(onDone, action, refresh) {
 }
 
 async function saveDayNote(dateIso, noteText) {
-  const res = await apiFetch(`/api/day-notes/${dateIso}`, {
-    method: 'PUT',
-    body: JSON.stringify({ note: noteText }),
-  })
+  let res
+  try {
+    res = await apiFetch(`/api/day-notes/${dateIso}`, {
+      method: 'PUT',
+      body: JSON.stringify({ note: noteText }),
+    })
+  } catch (err) {
+    // Another day may be showing by now, so say which note it was
+    const day = parseIso(dateIso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+    throw new ApiError(err.status, `The note for ${day} wasn't saved: ${err.message}`)
+  }
   if (res.note) {
     dayNotes[dateIso] = res.note
   } else {
