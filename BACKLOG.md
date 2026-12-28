@@ -36,7 +36,9 @@ Items dated 2026-12-27 come from the full code review of that day (main at 9a3f4
 
 ### To do
 
-Nothing yet.
+- **Keep showing a day's meals after moving the calendar.** The day panel stays on the selected day when
+  the calendar moves to another month, but its planned meals and who's home go blank, because only the
+  shown weeks are loaded (`loadVisibleRangeData` in App.vue). (2026-12-28, third review of PR 51)
 
 ### Enhancements / ideas
 

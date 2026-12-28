@@ -197,7 +197,11 @@ async function loadVisibleRangeData() {
   const [attData, ctxList, planData, notesMap, holData] = answers
   attendance.value = attData.items
   plannedMeals.value = planData.items || []
-  for (const k of Object.keys(dayNotes)) delete dayNotes[k]
+  // Notes outside these days stay: the day panel may still show one of those days, and a blank note
+  // there could be typed over the saved one
+  for (const k of Object.keys(dayNotes)) {
+    if (k >= fromStr && k <= toStr) delete dayNotes[k]
+  }
   Object.assign(dayNotes, notesMap || {})
   holidaysList.value = holData.items || []
   familyEvents.value = holData.family_events || []

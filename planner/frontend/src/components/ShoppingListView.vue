@@ -543,7 +543,7 @@ onMounted(() => {
           <button
             type="button"
             class="primary"
-            :disabled="importing || selectedMealKeys.size === 0"
+            :disabled="importing || loadingPreview || selectedMealKeys.size === 0"
             @click="handleImportSelected"
           >
             {{
