@@ -306,7 +306,7 @@ export interface Stats {
   acquiring: number;
   notifications_failed: number;
   removals_open?: number;
-  last_runs: { job_type: string; status: string; started_at: string; finished_at: string | null }[];
+  last_runs: { job_type: string; status: string; started_at: string; finished_at: string | null; error?: string | null }[];
 }
 
 export interface SearchHit {

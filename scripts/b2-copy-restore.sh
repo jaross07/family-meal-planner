@@ -42,6 +42,7 @@ if snaps:
     out="$BACKUP_DIR/$date"
     [ ! -e "$out" ] || { echo "$out already exists; move it away first to replace it with the B2 copy."; exit 1; }
     mkdir -p "$BACKUP_DIR"
+    trap 'rm -rf "$out.b2-partial" || true' EXIT   # don't leave a failed download behind
     rm -rf "$out.b2-partial"
     restic restore "$id:$path" --target "$out.b2-partial"
     (cd "$out.b2-partial" && sha256sum --quiet -c SHA256SUMS)

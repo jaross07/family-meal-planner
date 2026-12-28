@@ -23,7 +23,9 @@ Retention: 14 days on the VM (`RETENTION_DAYS`), 30 days in R2
 (`OFFSITE_RETENTION_DAYS`). R2 is free up to 10 GB, so check
 `du -sh ~/backups/*` once and lower the R2 retention if 30 nights would pass
 that. R2 folders are pruned by the date in their
-name, and only after that night's copy has been verified.
+name, and only after that night's copy has been verified. A run that fails
+removes its unfinished `.partial` folder; one that was killed leaves it for the
+next night's run to clear.
 
 **Not backed up:** `.env` (DB passwords, Cloudflare tunnel token, API keys).
 Keep a copy in your password manager. A restore onto a new VM needs it.
@@ -164,7 +166,10 @@ rclone lsd r2:fmp-backups/family-meal-planner
 ## Restore
 
 Every restore first checks `SHA256SUMS`. If the day's folder is not in
-`~/backups`, it is downloaded from `OFFSITE_DEST` first.
+`~/backups`, it is downloaded from `OFFSITE_DEST` first, into a folder ending in
+`.partial` that gets the day's name only once its checksums match. If it says a
+folder already in `~/backups` is damaged or incomplete, move that folder away
+and run it again to download a fresh copy.
 
 **Test a backup without touching anything:**
 

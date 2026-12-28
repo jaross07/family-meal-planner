@@ -72,7 +72,15 @@ cd "$COMPOSE_DIR"
 
 OUT="$BACKUP_DIR/$STAMP"
 WORK="$OUT.partial"
-rm -rf "$WORK"
+# A failed run takes its unfinished folder with it. One that was killed outright
+# can't, so clear those here; the lock means no other backup is using them.
+trap 'rm -rf "$WORK" || true' EXIT
+find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??.partial' -exec rm -rf {} + \
+  || log "could not clear an old .partial folder"
+# The same for restore downloads, which don't take the lock: only day-old ones.
+find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??.*partial' -ctime +0 -exec rm -rf {} + \
+  || log "could not clear an old restore download"
+rm -rf "$WORK"   # must start empty, or its old files would join tonight's checksums
 mkdir -p "$WORK"
 
 is_running() {

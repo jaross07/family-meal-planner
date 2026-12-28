@@ -89,7 +89,7 @@ WANTED_COUNTS = """
 
 
 @router.get("/api/dashboard/stats")
-async def dashboard(conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
+async def dashboard(request: Request, conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str, Any]:
     buckets = {r["release_status"]: r["n"] for r in await fetch_all(
         conn, "SELECT release_status, count(*) AS n FROM v_missing_books GROUP BY 1")}
     counts = await fetch_one(
@@ -110,11 +110,15 @@ async def dashboard(conn: aiosqlite.Connection = Depends(get_conn)) -> dict[str,
     runs = await fetch_all(
         conn,
         """
-        SELECT job_type, status, started_at, finished_at, items_processed, new_missing_count, new_upcoming_count
+        SELECT job_type, status, started_at, finished_at, items_processed, new_missing_count, new_upcoming_count,
+               CASE WHEN status = 'failed' THEN error_summary END AS error
         FROM sync_runs r WHERE started_at = (SELECT max(started_at) FROM sync_runs r2 WHERE r2.job_type = r.job_type)
         ORDER BY job_type
         """,
     )
+    if not is_admin(request):  # shown in Settings, which is for admins
+        for run in runs:
+            run.pop("error")
     return {"missing": buckets.get("released", 0), "upcoming": buckets.get("upcoming", 0),
             "tba": buckets.get("tba", 0), **(counts or {}), "last_runs": runs}
 

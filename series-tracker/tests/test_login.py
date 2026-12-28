@@ -129,6 +129,26 @@ async def test_regular_users_share_the_list_but_not_settings_or_hygiene(tmp_path
             assert resp.status_code == 403, path
 
 
+async def test_only_admins_see_why_a_job_failed(tmp_path: Path) -> None:
+    cfg = make_settings(tmp_path, LOGIN_REQUIRED=True)
+    await seeded(cfg)
+    async with open_db(cfg.db_path) as conn:
+        await conn.executemany(
+            "INSERT INTO sync_runs (id, job_type, started_at, finished_at, status, error_summary) VALUES (?, ?, ?, ?, ?, ?)",
+            [("a", "catalog_sync", "2099-01-01 10:00:00", "2099-01-01 14:00:00", "failed", "Stopped"),
+             ("b", "abs_sync", "2099-01-01 10:00:00", "2099-01-01 10:01:00", "success", "one bad item")])
+        await conn.commit()
+    _, client = await make_client(cfg, ABSLogin())
+    async with client:
+        seen = {}
+        for name, password in (("kid", "pw-kid"), ("Justin", "pw-justin")):
+            assert (await sign_in(client, name, password)).status_code == 200
+            runs = (await client.get("/api/dashboard/stats")).json()["last_runs"]
+            seen[name] = {r["job_type"]: (r["status"], r.get("error", "hidden")) for r in runs}
+    assert seen["kid"]["catalog_sync"] == ("failed", "hidden")
+    assert seen["Justin"] == {**seen["Justin"], "catalog_sync": ("failed", "Stopped"), "abs_sync": ("success", None)}
+
+
 async def test_guests_and_unlisted_users_are_refused(tmp_path: Path) -> None:
     cfg = make_settings(tmp_path, LOGIN_REQUIRED=True, LOGIN_ALLOWED_USERS="justin")
     _, client = await make_client(cfg, ABSLogin())
