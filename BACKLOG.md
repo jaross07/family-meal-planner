@@ -29,10 +29,11 @@ Items dated 2026-12-27 come from the full code review of that day (main at 9a3f4
   instead of failing. Undo starts fresh: it can't revert attendance changes made before the deploy.
   If signing in every two days is a nuisance, set `TOKEN_TIME` (hours, default 48) on the Mealie
   service in docker-compose.yml; 336 matches the planner's own 14 days.
-- **Check the backlog fixes once they're live** (2026-12-28, `planner/tests/test_backlog_fixes.py`).
-  On a phone: swiping up and down on the calendar scrolls the page, a tap still selects a day, and a
-  sideways drag still selects several. After someone is removed from Mealie they should leave the
-  calendar within 15 minutes; this was only tested against a stand-in for Mealie.
+- **Check the backlog fixes once they're live** (2026-12-28, `planner/tests/test_backlog_fixes.py`). Checked
+  on a desktop browser 2026-12-28: the saved rating and day note load, and click, drag and Shift+Click
+  select the right days. Still to check. On a phone: swiping up and down on the calendar scrolls the page, a
+  tap still selects a day, and a sideways drag still selects several. After someone is removed from Mealie
+  they should leave the calendar within 15 minutes; this was only tested against a stand-in for Mealie.
 
 ### To do
 
@@ -123,45 +124,36 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 
 ### Monitor / follow up
 
-- **Confirm the first VM run filled in.** Fresh database on the VM (Justin's choice,
-  2026-12-20): the first ABS sync starts a minute after startup and the first catalog sync
-  after 30 minutes. Check the Missing and Series lists look like the laptop test (about 656
-  series) by the next day. (2026-12-20)
-- **Confirm auto-deploy works.** After the next merge to main, `cat ~/backups/status/deploy.json`
-  should show the new commit within about 15 minutes, and Settings → Jobs & backups in the
-  tracker should list "Auto-deploy from GitHub". (2026-12-20)
 - **Run the one-time tracker restore check** in docs/DEPLOY.md once the first nightly
   snapshot exists (after 03:00 Pacific). (2026-12-20)
 
 - **Check sign-in with a non-admin ABS account.** Justin confirmed the public sign-in works
   (2026-12-23). Still to check: a non-admin account sees no Hygiene tab or Settings button, and
   Up Next opens on that person's profile. (2026-12-20)
-- **Look at the seedbox backup status in the tracker page.** The data side is
-  confirmed (2026-12-23): the container reads the same `seedbox.json` and
-  `seedbox-drill.json` as the VM and rates both green. The signed-in page
-  itself has not been looked at yet (the API needs Justin's sign-in). (2026-12-20)
-- **Check followed authors on the VM.** Will Wight and Drew Hayes are followed in the laptop
-  test only; follow them on the VM (Authors tab) and check that Overworld (Mar 23, 2027) and
-  Unconventional Classes show under From Followed Authors and on Upcoming after the next
-  nightly catalog sync (PR 11). (2026-12-20)
+- **Follow Drew Hayes on the VM.** Will Wight is followed there, and Overworld (Mar 23, 2027) shows under
+  From Followed Authors and on Upcoming (checked 2026-12-28). Drew Hayes isn't followed yet: follow them on
+  the Authors tab, then check that Unconventional Classes shows after the next daily catalog sync. (2026-12-20)
 - **Check the removal list after it deploys** (2026-12-20, this branch). The first ABS sync
   after the deploy also fixes an old gap: books deleted from ABS before now were still counted as
   owned, and they go back to Missing (or to ignored if they are on the removal list). Expect a few
   books to move to Missing then. The sync leaves books alone if more than a quarter of the library
   vanishes at once. Delete from server needs the tracker's `ABS_API_TOKEN` to belong to an ABS
   admin with delete permission; listening activity needs the same token to read `/api/users`.
-- **Watch the first Usenet sweeps.** The sweep runs at 03:05 Pacific and searches up to 100
-  missing books a night (`USENET_SWEEP_PER_NIGHT`), never-checked first, so the ~1,375 released
-  missing books take about two weeks. Check Settings → Jobs for its result, and the indexers'
-  API usage in Prowlarr; lower the limit if an indexer runs out of daily calls (a book with no results costs a second search, by series name). Also check a few
-  "On Usenet" matches are the right book (the match needs every title word plus the author's
-  surname or the series name). Since 2026-12-27 a release far too small for the book's length is
-  marked "Looks incomplete" (lengths fill in from Audible at each series' next catalog sync), and
-  books checked "none" by older matching rules are searched again first (`RULES_VERSION`). (2026-12-21)
-- **Check the first Usenet send gets filed.** Usenet is set up on the VM and a real send worked
-  (2026-12-26: "Sean Oswald - Unique" downloaded in SABnzbd). Confirm the organizer files it and
-  the book leaves Acquiring for owned after the next ABS sync. Acquiring lasts 24 hours; if
-  downloads take longer, the book comes back to Missing. (2026-12-21)
+- **Watch the first Usenet sweeps.** The sweep runs at 03:05 Pacific and searches up to 100 missing books a
+  night (`USENET_SWEEP_PER_NIGHT`), never-checked first, so the ~1,375 released missing books take about two
+  weeks. Check Settings → Jobs for its result, and the indexers' API usage in Prowlarr; lower the limit if
+  an indexer runs out of daily calls (a book with no results costs a second search, by series name). Also
+  check a few "On Usenet" matches are the right book (the match needs every title word plus the author's
+  surname or the series name). Since 2026-12-27 a release far too small for the book's length is marked
+  "Looks incomplete" (lengths fill in from Audible at each series' next catalog sync), and books checked
+  "none" by older matching rules are searched again first (`RULES_VERSION`). On 2026-12-28, 723 of 1,173
+  were checked and 23 found. The old finds for Voyager (Outlander 3) and The Reckoning (Oakmount Elite 7)
+  still showed: PR 52, live that morning, should recheck them in the 2026-12-29 sweep. (2026-12-21)
+- **Check the first Usenet send gets filed.** Usenet is set up on the VM and a real send worked (2026-12-26:
+  "Sean Oswald - Unique" downloaded in SABnzbd; moved to the staging folder by hand, and the tracker shows
+  it owned as of 2026-12-28). With the next send, which needs no hand move, confirm the organizer files it
+  and the book leaves Acquiring for owned after the next ABS sync. Acquiring lasts 24 hours; if downloads
+  take longer, the book comes back to Missing. (2026-12-21)
 - **Library items that share an ASIN** (laptop test, 2026-12-27). 14 books have more than one
   Audiobookshelf item with the same ASIN, and each sync links the book to a different one. Some look
   mis-tagged: "01 The Lies of Locke Lamora" and "02 Red Seas Under Red Skies" both carry the ASIN of
@@ -174,13 +166,12 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   (PR 15); Goodreads can start blocking it at any time. If links stop matching, the tracker
   falls back to the title in the link and asks to confirm. (2026-12-20)
 
-- **Watch the MyAnonamouse search.** On since 2026-12-26 (`backend/mam.py`, docs/DEPLOY.md
-  "MyAnonamouse search"). "Check now" works. The first 06:25 look at new uploads failed on
-  2026-12-27 for an unknown reason, because the error wasn't kept. Check that the next mornings'
-  `mam_recent` in `/api/health` doesn't say `stopped_early`; if it does, the reason is in Settings →
-  Jobs & backups → MyAnonamouse errors. Too many errors turn the search off until an admin turns it
-  back on there. The slow search takes about four weeks to cover every
-  missing book. (2026-12-27)
+- **Watch the MyAnonamouse search.** On since 2026-12-26 (`backend/mam.py`, docs/DEPLOY.md "MyAnonamouse
+  search"). "Check now" works. The first 06:25 look at new uploads failed on 2026-12-27 for an unknown
+  reason, because the error wasn't kept. The 2026-12-28 one ran on time with no errors. Check that the next
+  mornings' `mam_recent` in `/api/health` doesn't say `stopped_early`; if it does, the reason is in Settings
+  → Jobs & backups → MyAnonamouse errors. Too many errors turn the search off until an admin turns it back
+  on there. The slow search takes about four weeks to cover every missing book. (2026-12-27)
 
 ### To do
 
@@ -222,9 +213,8 @@ Docs: [docs/BACKUP.md](docs/BACKUP.md); second copy in Backblaze B2:
 
 ### Monitor / follow up
 
-- **Check the second copy's first nights.** Set up on the VM 2026-12-26; the first
-  copy worked (1.2 GB, VM backup restored from B2 and matched). Look for a green "Second copy
-  of the small backups (B2)" in the tracker's Settings two mornings in a row, and try
+- **Try the second copy's restore once.** The nightly copy is green in the tracker (checked 2026-12-28: 1.4
+  GB, VM backup restored from B2 and matched); look for green once more on another morning. Still to do:
   `b2-copy-restore.sh vm` plus `restore.sh --drill` once from real B2. (2026-12-27)
 
 ### To do
