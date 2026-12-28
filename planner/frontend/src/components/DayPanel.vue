@@ -45,6 +45,8 @@ watch(
   ([date], [oldDate, oldNote]) => {
     // Clicking another day changes the date before the box loses focus, so save the old day's note here
     if (date !== oldDate) saveNote(oldDate, oldNote)
+    // Same day: don't replace what is being typed
+    else if (noteDraft.value.trim() !== (oldNote || '').trim()) return
     noteDraft.value = props.dayNote || ''
   }
 )
@@ -159,6 +161,7 @@ watch(
   () => {
     showCustomInput.value = false
     customMealTitle.value = ''
+    replacingEntry.value = null // or it would add to this day and remove from the other
   }
 )
 

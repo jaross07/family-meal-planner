@@ -143,6 +143,11 @@ def test_a_failed_import_that_cannot_be_cleaned_up_says_so(client):
     assert resp.status_code == 502 and 'unfinished recipe "Soup"' in resp.json()["detail"]
 
 
+def test_an_unanswered_create_says_to_look_in_mealie(client):
+    resp = _import(client, FakeMealie(**{"POST /api/recipes": httpx.ReadTimeout("")}))
+    assert resp.status_code == 502 and "Look for an unfinished copy" in resp.json()["detail"]
+
+
 def test_a_failed_refresh_does_not_look_like_a_failed_import(client):
     resp = _import(client, FakeMealie(), sync=AsyncMock(side_effect=MealieUnavailableError("busy")))
     assert resp.status_code == 201 and resp.json()["refreshed"] is False

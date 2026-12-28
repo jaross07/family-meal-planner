@@ -1,6 +1,6 @@
 <script setup>
 import { computed, getCurrentInstance, onMounted, reactive, ref, watch } from 'vue'
-import { apiFetch, SIGNED_OUT_EVENT } from './api'
+import { ApiError, apiFetch, SIGNED_OUT_EVENT } from './api'
 import { addMonths, latestOnly, parseIso, toIso, visibleRange } from './utils'
 import CalendarView from './components/CalendarView.vue'
 import DayMealsModal from './components/DayMealsModal.vue'
@@ -179,14 +179,22 @@ async function loadVisibleRangeData() {
   const fromStr = toIso(start)
   const toStr = toIso(end)
 
-  const [attData, ctxList, planData, notesMap, holData] = await Promise.all([
-    apiFetch(`/api/attendance?from=${fromStr}&to=${toStr}`),
-    apiFetch(`/api/contexts?from=${fromStr}&to=${toStr}`),
-    apiFetch(`/api/planned?from=${fromStr}&to=${toStr}`),
-    apiFetch(`/api/day-notes?from=${fromStr}&to=${toStr}`),
-    apiFetch(`/api/holidays?from=${fromStr}&to=${toStr}`),
-  ])
+  let answers
+  try {
+    answers = await Promise.all([
+      apiFetch(`/api/attendance?from=${fromStr}&to=${toStr}`),
+      apiFetch(`/api/contexts?from=${fromStr}&to=${toStr}`),
+      apiFetch(`/api/planned?from=${fromStr}&to=${toStr}`),
+      apiFetch(`/api/day-notes?from=${fromStr}&to=${toStr}`),
+      apiFetch(`/api/holidays?from=${fromStr}&to=${toStr}`),
+    ])
+  } catch (err) {
+    if (isStale()) return
+    // This often follows a change that did go through, so say that only the refresh failed
+    throw new ApiError(err.status, `Couldn't refresh the calendar: ${err.message}`)
+  }
   if (isStale()) return
+  const [attData, ctxList, planData, notesMap, holData] = answers
   attendance.value = attData.items
   plannedMeals.value = planData.items || []
   for (const k of Object.keys(dayNotes)) delete dayNotes[k]
@@ -350,13 +358,12 @@ async function handleRangeSet(payload) {
       ? `Updated ${payload.dates.length} selected days`
       : `Updated ${payload.start_date} to ${payload.end_date}`
     notify(label)
-    await loadVisibleRangeData()
-    await loadDayDetails()
   } catch (err) {
     notifyError(new Error(`Bulk update failed: ${err.message}`))
-    // Some of the days may have been changed before it failed
-    if (authenticated.value) await loadVisibleRangeData()
+    if (!authenticated.value) return
   }
+  // Also after a failure: some of the days may have been changed before it
+  await Promise.all([loadVisibleRangeData(), loadDayDetails()])
 }
 
 async function handleUndo() {
@@ -467,7 +474,6 @@ async function handleModalToggleUserAttending(mtype, userId, attending, onDone) 
     }
   })
 }
-
 
 async function handleToggleRecipeLeftover(item) {
   await apiFetch(`/api/recipes/${item.mealie_recipe_id}/meta`, {
@@ -742,7 +748,14 @@ onMounted(async () => {
     <div v-if="mealieUnavailable" class="banner-warn">
       Mealie is currently unreachable. Showing cached recipes; adding meals to Mealie is temporarily disabled.
     </div>
-    <div v-if="toastMessage" class="toast" :class="{ error: toastIsError }" :role="toastIsError ? 'alert' : 'status'">
+    <div
+      v-if="toastMessage"
+      class="toast"
+      :class="{ error: toastIsError }"
+      :role="toastIsError ? 'alert' : 'status'"
+      title="Click to dismiss"
+      @click="toastMessage = ''"
+    >
       {{ toastMessage }}
     </div>
 

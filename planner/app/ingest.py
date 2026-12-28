@@ -283,7 +283,13 @@ async def commit_recipe_to_mealie(
             )
 
         # 2. Create blank recipe shell in Mealie to obtain its canonical slug & ID
-        create_resp = await client.post("/api/recipes", json={"name": payload.name.strip()}, headers=headers)
+        try:
+            create_resp = await client.post("/api/recipes", json={"name": payload.name.strip()}, headers=headers)
+        except httpx.RequestError as exc:
+            raise RuntimeError(
+                f"Mealie stopped answering while creating \"{payload.name.strip()}\". "
+                "Look for an unfinished copy there before trying again."
+            ) from exc
         raise_for_user_token(create_resp, "create recipes")
         if create_resp.status_code >= 500:
             raise MealieUnavailableError(f"Mealie error {create_resp.status_code} creating recipe")

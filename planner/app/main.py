@@ -1272,7 +1272,10 @@ async def ingest_recipe_commit(
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Mealie didn't take the recipe: {str(exc) or 'it stopped answering'}") from exc
+        reason = str(exc) or "it stopped answering"
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Mealie didn't take the recipe: {reason}"
+        ) from exc
 
     # The recipe is in Mealie now. A failed refresh must not look like a failed import, or a retry
     # would add it twice; the background sync picks it up later.

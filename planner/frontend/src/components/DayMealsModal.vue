@@ -13,9 +13,10 @@ const emit = defineEmits(['close', 'toggle-meal-planned', 'toggle-user-attending
 
 const noteDraft = ref(props.dayNote || '')
 watch(
-  () => [props.date, props.dayNote],
-  () => {
-    noteDraft.value = props.dayNote || ''
+  () => props.dayNote,
+  (note, oldNote) => {
+    // Don't replace what is being typed
+    if (noteDraft.value.trim() === (oldNote || '').trim()) noteDraft.value = note || ''
   }
 )
 
