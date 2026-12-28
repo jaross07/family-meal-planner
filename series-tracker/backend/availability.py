@@ -581,12 +581,17 @@ async def sweep_candidates(conn: aiosqlite.Connection, source: str, recheck_days
 
     A check without a query is a match that came from elsewhere (MyAnonamouse's new uploads), so the
     book itself still counts as never searched. With ``rules_version``, a find made by older matching
-    rules, or a "none" from before WIDENED_RULES_VERSION, is due too, right after the failed ones (Usenet only: MyAnonamouse has a daily request cap)."""
+    rules, or a "none" from before WIDENED_RULES_VERSION, is due too: an old find before anything else, an old "none" right after the failed ones (Usenet only: MyAnonamouse has a daily request cap)."""
     # A "found" from older rules may be a wrong match (The Reckoning), so it is due too; a found with no
     # query came from MyAnonamouse's upload scan, not from a search, and is handled above.
     stale = ("((c.status = 'none' AND c.rules_version < ?) OR (c.status = 'found' AND c.query IS NOT NULL"
              " AND c.rules_version < ?))" if rules_version is not None else "0")
     stale_args = ((min(rules_version, WIDENED_RULES_VERSION), rules_version) if rules_version is not None else ())
+    # An old-rules find goes first of all, ahead of never-searched books: it may be a wrong match that
+    # someone could send, and there are only a few (15 on 2026-12-28, which had waited behind ~450 new).
+    stale_found = ("(c.status = 'found' AND c.query IS NOT NULL AND c.rules_version < ?)"
+                   if rules_version is not None else "0")
+    stale_found_args = (rules_version,) if rules_version is not None else ()
     cursor = await conn.execute(
         f"""SELECT m.id, m.title, m.author_name, m.series_title, m.edition_type, m.effective_sequence,
                    b.runtime_minutes
@@ -596,11 +601,11 @@ async def sweep_candidates(conn: aiosqlite.Connection, source: str, recheck_days
             WHERE m.release_status = 'released'
               AND (c.checked_at IS NULL OR (c.query IS NULL AND c.status = 'found') OR (c.status = 'error' AND c.checked_at <= datetime('now', ?))
                    OR {stale} OR c.checked_at < datetime('now', ?))
-            ORDER BY c.checked_at IS NOT NULL AND NOT (c.query IS NULL AND c.status = 'found'), c.status <> 'error',
+            ORDER BY NOT {stale_found}, c.checked_at IS NOT NULL AND NOT (c.query IS NULL AND c.status = 'found'), c.status <> 'error',
                      NOT {stale}, c.checked_at, m.release_date DESC
             LIMIT ?""",
         (source, f"-{int(failed_after_days)} days",
-         *stale_args, f"-{int(recheck_days)} days", *stale_args, limit))
+         *stale_args, f"-{int(recheck_days)} days", *stale_found_args, *stale_args, limit))
     rows = await cursor.fetchall()
     await cursor.close()
     return [BookRef(r["id"], r["title"], r["author_name"], r["series_title"], r["edition_type"],
