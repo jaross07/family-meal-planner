@@ -45,6 +45,9 @@ Items dated 2026-12-27 come from the full code review of that day (main at 9a3f4
   (2026-12-27)
 - **Ignore late answers when switching days.** Clicking quickly between days can show one day's
   recommendations under another (`loadDayDetails`). (2026-12-27)
+- **Ignore late answers when switching weeks.** The same in Plan Week: clicking quickly between weeks can
+  show one week's meals under another (`loadPreview` in WeekPlanModal.vue). (2026-12-27, second code
+  review)
 - **Show errors.** Most buttons do nothing visible when their request fails, and some validation errors
   read "[object Object]". (2026-12-27)
 - **Small page fixes** (2026-12-27): the shopping badge stays at 0 until the list is opened
@@ -210,6 +213,9 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   back from B2 for 30 days. (2026-12-27, code review)
 - **Reload an open series page after a Usenet check or send**, so its badge updates. (2026-12-27, code
   review)
+- **Refresh the lists after a change in a panel.** Missing, Upcoming, Authors and Narrators keep showing
+  the old state after something is changed in a series or author panel, until they are reloaded.
+  (2026-12-27, second code review)
 - **Pass `LOGIN_SESSION_DAYS` to the container.** It is documented but missing from docker-compose.yml,
   so setting it does nothing. (2026-12-27, code review)
 
@@ -231,14 +237,13 @@ Docs: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ### Monitor / follow up
 
-- **Install the new reboot time on the VM.** Automatic update reboots were set for 4 or 5 AM Pacific, in
-  the middle of the backups; the repo now says 1 AM (2 AM in summer), but auto-deploy doesn't copy that
-  file. On the VM: `sudo cp ~/family-meal-planner/infra/51auto-upgrades-local /etc/apt/apt.conf.d/`,
-  then check with `apt-config dump | grep Reboot-Time` (should say 09:00). (2026-12-27)
+Nothing yet.
 
 ### To do
 
-Nothing yet.
+- **Notice a catalog sync that hangs.** While it runs, auto-deploy waits, with only a line in the VM's
+  log; `--force` gets past it. Give the wait a limit or show it in the tracker (`backend/busy.py`,
+  the auto-deploy script). (2026-12-27, second code review)
 
 ### Enhancements / ideas
 

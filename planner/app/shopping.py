@@ -23,19 +23,19 @@ _CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
     (
         "Produce",
         (
-            "apple", "avocado", "banana", "basil", "bell pepper", "berries", "blueberry",
-            "broccoli", "cabbage", "carrot", "cauliflower", "celery", "cilantro", "cucumber",
-            "garlic", "ginger", "grape", "green bean", "green onion", "jalapeno", "kale",
-            "lemon", "lettuce", "lime", "mushroom", "onion", "orange", "parsley", "peach",
-            "pear", "pepper", "pineapple", "potato", "romaine", "scallion", "shallot",
+            "apple", "avocado", "banana", "basil", "bell pepper", "berry", "blackberry", "blueberry",
+            "broccoli", "cabbage", "carrot", "cauliflower", "celery", "cilantro", "cranberry",
+            "cucumber", "eggplant", "garlic", "ginger", "grape", "grapefruit", "green bean", "green onion", "jalapeno", "kale",
+            "lemon", "lemongrass", "lettuce", "lime", "mushroom", "onion", "orange", "parsley", "peach",
+            "pear", "pepper", "pineapple", "potato", "raspberry", "romaine", "scallion", "shallot",
             "spinach", "squash", "strawberry", "sweet potato", "tomato", "zucchini",
         ),
     ),
     (
         "Meat & Seafood",
         (
-            "bacon", "beef", "brisket", "chicken", "chorizo", "cod", "crab", "fish",
-            "ground beef", "ground pork", "ground turkey", "ham", "kielbasa", "lamb",
+            "bacon", "beef", "brisket", "burger", "catfish", "chicken", "chorizo", "cod", "crab", "fish",
+            "ground beef", "ground pork", "ground turkey", "ham", "hamburger", "kielbasa", "lamb",
             "meatball", "pork", "prosciutto", "roast", "salmon", "sausage", "shrimp",
             "steak", "tenderloin", "thigh", "tilapia", "tuna", "turkey",
         ),
@@ -51,7 +51,7 @@ _CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
     (
         "Bakery",
         (
-            "bagel", "baguette", "bread", "brioche", "bun", "ciabatta", "croissant",
+            "bagel", "baguette", "bread", "brioche", "bun", "ciabatta", "cornbread", "croissant",
             "english muffin", "flatbread", "focaccia", "naan", "pita", "roll", "sourdough",
             "tortilla",
         ),
@@ -60,6 +60,16 @@ _CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
         "Frozen",
         (
             "frozen", "ice cream", "tater tot", "edamame", "peas", "puff pastry", "waffle",
+        ),
+    ),
+    (
+        # Dry goods whose names start with something fresh ("garlic powder", "chicken broth").
+        "Pantry",
+        (
+            "almond butter", "black pepper", "bouillon", "broth", "cashew butter", "chip",
+            "chocolate", "coconut milk", "coffee", "condensed milk", "cracker", "evaporated milk",
+            "extract", "flake", "flour", "ground pepper", "noodle", "paste", "peanut butter",
+            "powder", "salt", "sauce", "seasoning", "soup", "stock", "vinegar", "white pepper",
         ),
     ),
     (
@@ -84,12 +94,38 @@ def normalize_item_name(raw: str) -> str:
     return cleaned
 
 
+def _words(text: str) -> list[str]:
+    """Lower-case words in the singular, so "strawberries" and "strawberry" are the same."""
+    out = []
+    for word in re.findall(r"[a-z]+", text.lower()):
+        if len(word) > 4 and word.endswith(("ies", "ie")):
+            word = re.sub(r"ies?$", "y", word)
+        elif len(word) > 4 and word.endswith(("oes", "ches", "shes")):
+            word = word[:-2]
+        elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        elif word.endswith(("che", "she")):  # "peaches" after normalize_item_name
+            word = word[:-1]
+        out.append(word)
+    return out
+
+
+_CATEGORY_WORDS = [(cat, _words(kw)) for cat, keywords in _CATEGORY_KEYWORDS for kw in keywords]
+
+
 def guess_category(normalized_name: str) -> str:
-    for cat, keywords in _CATEGORY_KEYWORDS:
-        for kw in keywords:
-            if kw in normalized_name:
-                return cat
-    return DEFAULT_CATEGORY
+    """The category of the last keyword in the name, which is usually what the thing is: "hamburger
+    buns" are buns. Of two that end on the same word, the longer one counts ("peanut butter"). Only
+    whole words match, so "eggplant" isn't egg. Anything called frozen is Frozen."""
+    words = _words(normalized_name)
+    if "frozen" in words:
+        return "Frozen"
+    best, category = (0, 0), DEFAULT_CATEGORY
+    for cat, kw in _CATEGORY_WORDS:
+        for end in range(len(kw), len(words) + 1):
+            if words[end - len(kw):end] == kw and (end, len(kw)) > best:
+                best, category = (end, len(kw)), cat
+    return category
 
 
 def resolve_store_and_category(

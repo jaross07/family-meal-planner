@@ -104,6 +104,16 @@ async def mealie_not_allowed(_: Request, exc: MealiePermissionError) -> JSONResp
     return JSONResponse({"detail": str(exc)}, status_code=status.HTTP_403_FORBIDDEN)
 
 
+@app.exception_handler(httpx.HTTPStatusError)
+async def mealie_refused(request: Request, exc: httpx.HTTPStatusError) -> JSONResponse:
+    """Any other refusal from Mealie, such as planning a recipe that was deleted there."""
+    logger.warning("%s %s: Mealie answered %s", request.method, request.url.path, exc.response.status_code)
+    detail = f"Mealie refused this (error {exc.response.status_code})."
+    if request.url.path == "/api/plan":
+        detail += " The recipe may have been deleted there."
+    return JSONResponse({"detail": detail}, status_code=status.HTTP_502_BAD_GATEWAY)
+
+
 # --- Pydantic Schemas ---
 
 class LoginRequest(BaseModel):

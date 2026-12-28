@@ -1326,13 +1326,14 @@ async def fold_regional_rows(conn: aiosqlite.Connection, book: ProviderBook) -> 
 async def fold_same_position(
     conn: aiosqlite.Connection, book_id: str, series_id: str | None, seq_num: float | None, norm_title: str
 ) -> set[str]:
-    """Fold the missing copy listed under this title at this position in the series into the owned
-    ``book_id``. Returns the ids of the rows that are gone."""
+    """Fold the copy listed as missing, Acquiring or ignored under this title at this position in the
+    series into the owned ``book_id``. Returns the ids of the rows that are gone."""
     twins = await _fetch_all(
         conn,
         """
         SELECT * FROM books WHERE series_id = ? AND round(COALESCE(manual_sequence, sequence_num, -1.0), 2) = ?
-          AND normalized_title = ? AND id <> ? AND ownership_status = 'missing' AND source_provider <> 'abs'
+          AND normalized_title = ? AND id <> ? AND source_provider <> 'abs'
+          AND ownership_status IN ('missing', 'pending_ingest', 'ignored')
         """,
         (series_id, _seq_key(seq_num), norm_title, book_id),
     )
