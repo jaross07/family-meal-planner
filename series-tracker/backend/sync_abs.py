@@ -7,6 +7,7 @@ import logging
 import sqlite3
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,7 +20,17 @@ from backend.config import Settings, get_settings
 from backend.crypto import SettingsCryptoError, decrypt_secret
 from backend.db import get_write_lock, init_db, open_db
 from backend.edition_coverage import refresh_edition_coverage
-from backend.matcher import apply_omnibus_ownership, fold_same_position, rebuild_search_index
+from backend.matcher import (
+    _alt_asins,
+    apply_omnibus_ownership,
+    fold_same_position,
+    forget_wrong_match,
+    position_holder,
+    rebuild_search_index,
+    replace_wrong_asin,
+    switch_edition_asin,
+    take_asin,
+)
 from backend.normalize import author_key, normalize_text, parse_sequence
 from backend.removals import apply_vanished_items, fetch_user_progress, store_user_progress
 
@@ -528,13 +539,14 @@ async def sync_abs_library(
                 # Steps 1 to 5 are one transaction: after a crash the next sync must still see what each
                 # item looked like before (step 1), or it would miss a correction made in ABS.
                 async with get_write_lock():
-                    # The author and main series each item had in ABS at the last sync, to tell a
+                    # The author, main series and ASIN each item had in ABS at the last sync, to tell a
                     # correction made in ABS from a placement the matcher made.
-                    cursor = await conn.execute("SELECT abs_item_id, author_name, series_name FROM owned_items")
+                    cursor = await conn.execute("SELECT abs_item_id, author_name, series_name, asin FROM owned_items")
                     prev_rows = await cursor.fetchall()
                     await cursor.close()
                     prev_author_by_item = {r["abs_item_id"]: r["author_name"] for r in prev_rows}
                     prev_series_by_item = {r["abs_item_id"]: r["series_name"] for r in prev_rows}
+                    prev_asin_by_item = {r["abs_item_id"]: r["asin"] for r in prev_rows}
 
                     # 1. Bulk upsert owned_items and remove items deleted from ABS.
                     await conn.executemany(
@@ -853,7 +865,7 @@ async def sync_abs_library(
                     cursor = await conn.execute(
                         """
                         SELECT id, series_id, author_id, title, normalized_title, sequence_num, manual_sequence,
-                               asin, isbn, abs_item_id, ownership_status, source_provider
+                               asin, alt_asins_json, isbn, abs_item_id, ownership_status, source_provider
                         FROM books
                         """
                     )
@@ -887,6 +899,8 @@ async def sync_abs_library(
                     # A book holding the ASIN of another library item (left over from a mix-up): the
                     # item that carries it in ABS is the right one.
                     item_by_asin = {it["asin"]: it["abs_item_id"] for it in extracted_items if it["asin"]}
+                    asins_seen = Counter(it["asin"] for it in extracted_items if it["asin"])
+                    shared_asins = {asin for asin, times in asins_seen.items() if times > 1}
                     for asin, row in list(book_by_asin.items()):
                         own = items_by_id.get(row["abs_item_id"])
                         if (own is not None and row["source_provider"] == "abs" and own["asin"] != asin
@@ -894,7 +908,7 @@ async def sync_abs_library(
                             await conn.execute("UPDATE books SET asin = NULL WHERE id = ?", (row["id"],))
                             del book_by_asin[asin]
 
-                    retitled = 0
+                    retitled = corrected = 0
                     returned_books: list[str] = []  # were ignored, are in the library again
                     # Items the tracker already knows go first: when one entry is split in two and
                     # relabelled, its book must have its new title before the new entry is matched.
@@ -949,6 +963,56 @@ async def sync_abs_library(
                             ):
                                 await conn.execute("UPDATE books SET author_id = ? WHERE id = ?", (author_id, row_id))
                                 moved_authors[matched_row["author_id"]] = author_id
+                            # Number corrected in ABS: the numbers ABS gives the book in its main series,
+                            # when none of them is the one stored (one set by hand stays). Compared with
+                            # the book, not with the last sync, so one missed earlier is put right too.
+                            # Two items with one ASIN take turns being this book, so their numbers say
+                            # nothing until the ASINs are sorted out.
+                            main_series = matched_row["series_id"]
+                            listed = [seq for member, seq in item_memberships.get(abs_item_id, [])
+                                      if member == main_series and parse_sequence(seq)[0] is not None]
+                            if not listed and main_series == series_id and seq_num is not None:
+                                listed = [seq_raw]
+                            stored = matched_row["sequence_num"]
+                            renumbered = bool(
+                                from_abs and main_series is not None and listed and stored is not None
+                                and matched_row["manual_sequence"] is None and it["asin"] not in shared_asins
+                                and all(round(parse_sequence(seq)[0], 2) != round(stored, 2) for seq in listed)
+                            )
+                            if renumbered:
+                                holder_id = await position_holder(
+                                    conn, row_id, main_series, parse_sequence(listed[0])[0], norm_title)
+                                if holder_id is not None:  # e.g. a second copy of the same book
+                                    logger.warning("book %s keeps its old number: book %s in the library holds #%s",
+                                                   row_id, holder_id, listed[0])
+                                    renumbered = False
+                            if renumbered:
+                                await forget_wrong_match(conn, row_id, it["asin"])
+                            # ASIN corrected in ABS: the book still has the one the item had before, or has
+                            # one unrelated to the item's next to a wrong number. Any other difference is the
+                            # matcher's (the US edition's ASIN on a UK copy) and stays.
+                            old_asin, new_asin = matched_row["asin"], it["asin"]
+                            if from_abs and old_asin != new_asin:
+                                known = new_asin in _alt_asins(matched_row)
+                                other_book = renumbered or matched_row["title"] != it["title"]
+                                followed = old_asin is not None and old_asin == prev_asin_by_item.get(abs_item_id)
+                                folded = None
+                                if old_asin is None:
+                                    if new_asin in book_by_asin:
+                                        folded = await take_asin(conn, row_id, new_asin)
+                                elif new_asin and followed and known and not other_book:
+                                    await switch_edition_asin(conn, row_id, new_asin)
+                                    folded = await take_asin(conn, row_id, new_asin)
+                                elif (followed and (new_asin or other_book)) or (renumbered and new_asin and not known):
+                                    folded = await replace_wrong_asin(conn, row_id, new_asin)
+                                if folded is not None:
+                                    corrected += 1
+                                    stale |= {row_id, *folded}
+                                    if old_asin and book_by_asin.get(old_asin) is matched_row:
+                                        del book_by_asin[old_asin]
+                                    holder = book_by_asin.get(new_asin) if new_asin else None
+                                    if new_asin and (holder is None or holder["id"] in folded):
+                                        book_by_asin[new_asin] = matched_row
                             # Title corrected in ABS: a book that came from ABS follows it. A missing
                             # copy already listed under the corrected title and position is the same
                             # book, so it is folded in first.
@@ -1014,6 +1078,33 @@ async def sync_abs_library(
                                 except sqlite3.IntegrityError:
                                     logger.warning("book %s not moved to series %s: that position is taken",
                                                    row_id, series_id)
+                            if renumbered:
+                                new_raw = listed[0]
+                                new_num, new_set, new_start, new_end = parse_sequence(new_raw)
+                                cursor = await conn.execute(
+                                    "SELECT normalized_title FROM books WHERE id = ?", (row_id,))
+                                title_now = (await cursor.fetchone())["normalized_title"]
+                                await cursor.close()
+                                folded = await fold_same_position(conn, row_id, old_series, new_num, title_now)
+                                stale |= {row_id, *folded}
+                                for asin, row in list(book_by_asin.items()):
+                                    if row["id"] in folded:
+                                        book_by_asin[asin] = matched_row
+                                try:
+                                    await conn.execute(
+                                        """
+                                        UPDATE books SET sequence = ?, sequence_num = ?,
+                                            is_omnibus = CASE WHEN omnibus_locked = 1 THEN is_omnibus ELSE ? END,
+                                            omnibus_start = CASE WHEN omnibus_locked = 1 THEN omnibus_start ELSE ? END,
+                                            omnibus_end = CASE WHEN omnibus_locked = 1 THEN omnibus_end ELSE ? END
+                                        WHERE id = ?
+                                        """,
+                                        (new_raw, new_num, 1 if new_set else 0, new_start, new_end, row_id),
+                                    )
+                                    corrected += 1
+                                except sqlite3.IntegrityError:
+                                    logger.warning("book %s keeps its old number: another book holds %s",
+                                                   row_id, new_raw)
                             if stale:
                                 # Found under its new title and series from here on, so that a second
                                 # copy joins this book instead of colliding with it.
@@ -1132,6 +1223,7 @@ async def sync_abs_library(
                                 "sequence_num": seq_num,
                                 "manual_sequence": None,
                                 "asin": book_asin,
+                                "alt_asins_json": None,
                                 "isbn": it["isbn"],
                                 "abs_item_id": abs_item_id,
                                 "ownership_status": "owned",
@@ -1196,7 +1288,7 @@ async def sync_abs_library(
                                 (new_author_id,),
                             )
                         await conn.execute("DELETE FROM authors WHERE id = ?", (old_author_id,))
-                    if moved_authors or retitled:
+                    if moved_authors or retitled or corrected:
                         await rebuild_search_index(conn)
 
                     # A box set that came back brings the volumes ignored with it.

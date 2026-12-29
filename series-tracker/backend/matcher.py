@@ -1323,17 +1323,32 @@ async def fold_regional_rows(conn: aiosqlite.Connection, book: ProviderBook) -> 
     return folded
 
 
+async def position_holder(
+    conn: aiosqlite.Connection, book_id: str, series_id: str | None, seq_num: float | None, norm_title: str
+) -> str | None:
+    """The library book, other than ``book_id``, that has this title at this position in the series."""
+    row = await _fetch_one(
+        conn,
+        """
+        SELECT id FROM books WHERE series_id = ? AND round(COALESCE(manual_sequence, sequence_num, -1.0), 2) = ?
+          AND normalized_title = ? AND id <> ? AND abs_item_id IS NOT NULL
+        """,
+        (series_id, _seq_key(seq_num), norm_title, book_id),
+    )
+    return row["id"] if row else None
+
+
 async def fold_same_position(
     conn: aiosqlite.Connection, book_id: str, series_id: str | None, seq_num: float | None, norm_title: str
 ) -> set[str]:
-    """Fold the copy listed as missing, Acquiring or ignored under this title at this position in the
-    series into the owned ``book_id``. Returns the ids of the rows that are gone."""
+    """Fold the copy listed under this title at this position in the series into the owned ``book_id``: one
+    that is no library item, whether missing, Acquiring, ignored, owned through a box set or marked owned
+    by hand. Returns the ids of the rows that are gone."""
     twins = await _fetch_all(
         conn,
         """
         SELECT * FROM books WHERE series_id = ? AND round(COALESCE(manual_sequence, sequence_num, -1.0), 2) = ?
-          AND normalized_title = ? AND id <> ? AND source_provider <> 'abs'
-          AND ownership_status IN ('missing', 'pending_ingest', 'ignored')
+          AND normalized_title = ? AND id <> ? AND abs_item_id IS NULL
         """,
         (series_id, _seq_key(seq_num), norm_title, book_id),
     )
@@ -1341,6 +1356,53 @@ async def fold_same_position(
         owned = await _fetch_one(conn, "SELECT * FROM books WHERE id = ?", (book_id,))
         await _fold_into(conn, twin, owned)
     return {t["id"] for t in twins}
+
+
+async def forget_wrong_match(conn: aiosqlite.Connection, book_id: str, item_asin: str | None) -> None:
+    """The number or ASIN of a library book was corrected in Audiobookshelf: drop what the catalog sync
+    joined to it under the old one (other listings' ASINs, ISBN, series links), so that those listings can be
+    books of their own again. The next catalog sync finds the right ones. ``item_asin``, the one the item
+    has in Audiobookshelf, is kept when the book knows it as another edition's."""
+    book = await _fetch_one(conn, "SELECT alt_asins_json FROM books WHERE id = ?", (book_id,))
+    kept = [a for a in _alt_asins(book) if a == item_asin] if book else []
+    await conn.execute("UPDATE books SET alt_asins_json = ?, isbn = NULL, hardcover_book_id = NULL WHERE id = ?",
+                       (json.dumps(kept) if kept else None, book_id))
+    await conn.execute(
+        "DELETE FROM book_series WHERE book_id = ? AND is_primary = 0 AND source = 'provider'", (book_id,))
+
+
+async def switch_edition_asin(conn: aiosqlite.Connection, book_id: str, asin: str) -> None:
+    """The library book now has the ASIN of another edition it already knew: the two change places."""
+    book = await _fetch_one(conn, "SELECT asin, alt_asins_json FROM books WHERE id = ?", (book_id,))
+    alts = [book["asin"], *(a for a in _alt_asins(book) if a != asin)]
+    await conn.execute("UPDATE books SET asin = NULL, alt_asins_json = ? WHERE id = ?", (json.dumps(alts), book_id))
+
+
+async def replace_wrong_asin(conn: aiosqlite.Connection, book_id: str, asin: str | None) -> set[str]:
+    """Give a library book the ASIN corrected in Audiobookshelf (None: taken off there), and drop the details that came with the
+    wrong one. Returns the ids of the rows that are gone (see :func:`take_asin`)."""
+    await forget_wrong_match(conn, book_id, None)
+    await conn.execute(
+        "UPDATE books SET asin = NULL, publisher = NULL, description = NULL, release_date = NULL, "
+        "runtime_minutes = NULL WHERE id = ?", (book_id,))
+    await conn.execute("DELETE FROM book_narrators WHERE book_id = ?", (book_id,))
+    return await take_asin(conn, book_id, asin) if asin else set()
+
+
+async def take_asin(conn: aiosqlite.Connection, book_id: str, asin: str) -> set[str]:
+    """Give a library book without an ASIN the one its item has. A copy listed under it that is no
+    library item is folded in; when a book in the library holds it, nothing changes. Returns the ids of the
+    rows that are gone."""
+    if await _fetch_one(conn, "SELECT id FROM books WHERE asin = ?", (asin,)) is None:
+        await conn.execute("UPDATE books SET asin = ? WHERE id = ?", (asin, book_id))
+        return set()
+    holder = await _fetch_one(conn, "SELECT * FROM books WHERE asin = ? AND id <> ? AND abs_item_id IS NULL",
+                              (asin, book_id))
+    if holder is None:
+        return set()
+    owned = await _fetch_one(conn, "SELECT * FROM books WHERE id = ?", (book_id,))
+    await _fold_into(conn, holder, owned)
+    return {holder["id"]}
 
 
 async def _fold_into(conn: aiosqlite.Connection, up: aiosqlite.Row, owned: aiosqlite.Row) -> None:
@@ -1358,6 +1420,8 @@ async def _fold_into(conn: aiosqlite.Connection, up: aiosqlite.Row, owned: aiosq
         "INSERT OR IGNORE INTO book_narrators (book_id, narrator_id) SELECT ?, narrator_id FROM book_narrators WHERE book_id = ?",
         (owned["id"], up["id"]),
     )
+    # "No longer wanted" requests and decisions; one open request per book, so a second one is dropped.
+    await conn.execute("UPDATE OR IGNORE removal_requests SET book_id = ? WHERE book_id = ?", (owned["id"], up["id"]))
     memberships = await _fetch_all(
         conn, "SELECT series_id, sequence FROM book_series WHERE book_id = ?", (up["id"],)
     )
