@@ -297,6 +297,17 @@ async def test_number_corrected_in_a_main_series_that_abs_lists_second(tmp_path:
     ("Saga #1-3, Other #0.5", "Saga", "1-3"),
     ("Saga #1-3, Other #0.5", "Other", "0.5"),
     ("", "Saga", None),
+    ("Star Wars, Legends #3, Legends #1", "Legends", None),
+    ("Star Wars, Legends #3, Legends #1", "Star Wars, Legends", "3"),
 ])
 def test_number_in_series(text: str, title: str, number: str | None) -> None:
     assert _number_in_series(text, title) == number
+
+
+async def test_an_item_with_another_books_asin_does_not_pass_on_its_numbers(tmp_path: Path) -> None:
+    cfg, fake = abs_settings(tmp_path), LiveABS()
+    fake.add("li1", "One", FEIST, [("ser_s", "Saga", "1")], asin="B000000001")
+    fake.add("li2", "Five", FEIST, [("ser_s", "Saga", "2"), ("ser_c", "Cycle", "5")], asin="B000000001")
+    for _ in range(2):
+        await sync(cfg, fake)
+        assert await memberships(cfg, "One") == [("Saga", 1.0, 1, "primary"), ("Cycle", None, 0, "abs")]

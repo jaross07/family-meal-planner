@@ -159,9 +159,10 @@ def _extract_item_fields(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _number_in_series(series_name: str, title: str) -> str | None:
-    """The number the series ``title`` has in ABS's "Series A #1, Series B #2" (a name can hold commas)."""
-    found = re.search(rf"(?:^|, ){re.escape(title)} #([^,]+)(?=, |$)", series_name)
-    return found.group(1).strip() or None if found else None
+    """The number the series ``title`` has in ABS's "Series A #1, Series B #2" (a name can hold commas).
+    None when the name fits in two places with different numbers ("Star Wars, Legends #3, Legends #1")."""
+    numbers = {n.strip() for n in re.findall(rf"(?:^|, ){re.escape(title)} #([^,]+)(?=, |$)", series_name)}
+    return numbers.pop() or None if len(numbers) == 1 else None
 
 
 def _parse_aliases(aliases_json: str | None) -> set[str]:
@@ -1264,7 +1265,11 @@ async def sync_abs_library(
                         book_row = book_by_abs.get(item_id)
                         if book_row is None:
                             continue
+                        # Two items with one ASIN are both this book: which one's numbers are right is unknown.
+                        numbers_known = items_by_id.get(item_id, {}).get("asin") not in shared_asins
                         for member_series_id, member_seq in memberships:
+                            if not numbers_known:
+                                member_seq = None
                             await conn.execute(
                                 """
                                 INSERT INTO book_series (book_id, series_id, sequence, sequence_num, is_primary, source)
