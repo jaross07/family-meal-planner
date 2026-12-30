@@ -8,7 +8,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -160,8 +160,8 @@ def _extract_item_fields(item: dict[str, Any]) -> dict[str, Any]:
 
 def _number_in_series(series_name: str, title: str) -> str | None:
     """The number the series ``title`` has in ABS's "Series A #1, Series B #2" (a name can hold commas).
-    None when the name fits in two places with different numbers ("Star Wars, Legends #3, Legends #1")."""
-    numbers = {n.strip() for n in re.findall(rf"(?:^|, ){re.escape(title)} #([^,]+)(?=, |$)", series_name)}
+    None when the name fits in two places that differ ("Star Wars, Legends #3, Legends #1")."""
+    numbers = {n.strip() for n in re.findall(rf"(?:^|, ){re.escape(title)}(?: #([^,]+))?(?=, |$)", series_name)}
     return numbers.pop() or None if len(numbers) == 1 else None
 
 
@@ -1261,14 +1261,20 @@ async def sync_abs_library(
                             f"DELETE FROM book_series WHERE source = 'abs' AND is_primary = 0 AND book_id IN ({marks})",
                             chunk,
                         )
+                    # Two items can be one book here (the same ASIN, or the same title and number). When they
+                    # give it different numbers in a series, which one is right is unknown.
+                    numbers_given: dict[tuple[str, str], set[float]] = defaultdict(set)
+                    for item_id, memberships in item_memberships.items():
+                        if item_id in book_by_abs:
+                            for member_series_id, member_seq in memberships:
+                                if (number := parse_sequence(member_seq)[0]) is not None:
+                                    numbers_given[(book_by_abs[item_id]["id"], member_series_id)].add(number)
                     for item_id, memberships in item_memberships.items():
                         book_row = book_by_abs.get(item_id)
                         if book_row is None:
                             continue
-                        # Two items with one ASIN are both this book: which one's numbers are right is unknown.
-                        numbers_known = items_by_id.get(item_id, {}).get("asin") not in shared_asins
                         for member_series_id, member_seq in memberships:
-                            if not numbers_known:
+                            if len(numbers_given[(book_row["id"], member_series_id)]) > 1:
                                 member_seq = None
                             await conn.execute(
                                 """

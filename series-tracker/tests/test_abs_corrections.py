@@ -297,6 +297,7 @@ async def test_number_corrected_in_a_main_series_that_abs_lists_second(tmp_path:
     ("Saga #1-3, Other #0.5", "Saga", "1-3"),
     ("Saga #1-3, Other #0.5", "Other", "0.5"),
     ("", "Saga", None),
+    ("Star Wars, Legends #3, Legends", "Legends", None),
     ("Star Wars, Legends #3, Legends #1", "Legends", None),
     ("Star Wars, Legends #3, Legends #1", "Star Wars, Legends", "3"),
 ])
@@ -304,10 +305,21 @@ def test_number_in_series(text: str, title: str, number: str | None) -> None:
     assert _number_in_series(text, title) == number
 
 
-async def test_an_item_with_another_books_asin_does_not_pass_on_its_numbers(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("asins", "second", "cycle"), [
+    (("B000000001", "B000000001"), ("Five", "2", "7"), None),  # another book with this one's ASIN by mistake
+    (("B000000001", None), ("One", "1", "7"), None),  # a copy with a wrong number and no ASIN
+    (("B000000001", "B000000001"), ("One", "1", "5"), 5.0),  # a plain second copy
+])
+async def test_two_items_on_one_book(
+    tmp_path: Path, asins: tuple[str | None, str | None], second: tuple[str, str, str], cycle: float | None
+) -> None:
+    """Numbers in another series count when the items agree on them."""
     cfg, fake = abs_settings(tmp_path), LiveABS()
-    fake.add("li1", "One", FEIST, [("ser_s", "Saga", "1")], asin="B000000001")
-    fake.add("li2", "Five", FEIST, [("ser_s", "Saga", "2"), ("ser_c", "Cycle", "5")], asin="B000000001")
-    for _ in range(2):
+    title, saga_number, cycle_number = second
+    fake.add("li1", "One", FEIST, [("ser_s", "Saga", "1"), ("ser_c", "Cycle", "5")], asin=asins[0])
+    fake.add("li2", title, FEIST, [("ser_s", "Saga", saga_number), ("ser_c", "Cycle", cycle_number)], asin=asins[1])
+    for _ in range(3):
         await sync(cfg, fake)
-        assert await memberships(cfg, "One") == [("Saga", 1.0, 1, "primary"), ("Cycle", None, 0, "abs")]
+        links = await rows(cfg.db_path, "SELECT s.title, bs.sequence_num FROM book_series bs "
+                                        "JOIN series s ON s.id = bs.series_id ORDER BY s.title")
+        assert [(link["title"], link["sequence_num"]) for link in links] == [("Cycle", cycle), ("Saga", 1.0)]
