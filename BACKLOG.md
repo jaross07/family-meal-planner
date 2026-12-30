@@ -149,11 +149,6 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   it owned as of 2026-12-28). With the next send, which needs no hand move, confirm the organizer files it
   and the book leaves Acquiring for owned after the next ABS sync. Acquiring lasts 24 hours; if downloads
   take longer, the book comes back to Missing. (2026-12-21)
-- **Check that corrected numbers are followed.** PR 55 (live 2026-12-29) fixed Silverthorn, but A Kingdom
-  Besieged still showed as missing too: Audiobookshelf's series list has no numbers of its own, so a
-  book's number in any series but its first wasn't read. After the first library sync with the follow-up
-  live it should be #28 in Riftwar Cycle [Publication Order], and after the next catalog sync listed once.
-  About 114 library books are in two series; look over the missing count (1,219 on 2026-12-30). (2026-12-28)
 - **Elantris is listed twice** (laptop test, 2026-12-27): owned, and again under another listing
   (B008CQW70U). Two US editions share #1 in The Cosmere, and the UK listing is paired with whichever Audible
   names first. The extra one was set to Ignored on 2026-12-28, so it no longer shows as missing.
