@@ -166,7 +166,14 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 
 ### To do
 
-Nothing yet.
+- **Match owned books that have no number.** A library book in the right series but without a number is never
+  compared with that series' numbered missing books, even when the titles are identical ("Pawn of Prophecy",
+  The Belgariad 1), so it shows as missing too. The gap is in `find_match` and `reconcile_owned_duplicates`
+  (`backend/matcher.py`). Ten books on 2026-12-30. (2026-12-30)
+- **Correct the library details found by the Missing list check.** Of 1,218 missing books, 24 are already owned
+  and 5 are listed only because another book is mislabelled; three more files hold a different book from their
+  label (Daggerspell, The Black Song, Never Again). List and corrections:
+  https://claude.ai/artifact/D6C1t7Eq2MdunmUGDoZeJH (2026-12-30)
 
 ### Enhancements / ideas
 
