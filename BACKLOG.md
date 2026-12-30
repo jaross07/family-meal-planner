@@ -149,16 +149,11 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   it owned as of 2026-12-28). With the next send, which needs no hand move, confirm the organizer files it
   and the book leaves Acquiring for owned after the next ABS sync. Acquiring lasts 24 hours; if downloads
   take longer, the book comes back to Missing. (2026-12-21)
-- **Shadow Heart holds the wrong book** (2026-12-28). The Audiobookshelf folder "Morgan B Lee/Cursed
-  Legacies/02 Shadow Heart" is a second copy of Kiss the Stars, the last pair that shares an ASIN. Justin
-  decides whether to delete it. Do that in Audiobookshelf: it isn't checked which copy the tracker's
-  "Delete from server" would pick. Shadow Heart itself still has to be found. The other 13 shared ASINs were
-  fixed in Audiobookshelf that day (17 items had another book's details, plus Magician's End).
-- **Check that corrected numbers are followed.** The library sync now takes over a number and ASIN corrected
-  in Audiobookshelf, also ones missed before. After the first library sync with this live, Silverthorn should
-  be Riftwar 3 and A Kingdom Besieged Chaoswar 1. After the next catalog sync neither should show as missing
-  too. Other books whose number differs from Audiobookshelf's change in that same first sync, so look over
-  the missing count (1,219 on 2026-12-28). (2026-12-28)
+- **Check that corrected numbers are followed.** PR 55 (live 2026-12-29) fixed Silverthorn, but A Kingdom
+  Besieged still showed as missing too: Audiobookshelf's series list has no numbers of its own, so a
+  book's number in any series but its first wasn't read. After the first library sync with the follow-up
+  live it should be #28 in Riftwar Cycle [Publication Order], and after the next catalog sync listed once.
+  About 114 library books are in two series; look over the missing count (1,219 on 2026-12-30). (2026-12-28)
 - **Elantris is listed twice** (laptop test, 2026-12-27): owned, and again under another listing
   (B008CQW70U). Two US editions share #1 in The Cosmere, and the UK listing is paired with whichever Audible
   names first. The extra one was set to Ignored on 2026-12-28, so it no longer shows as missing.

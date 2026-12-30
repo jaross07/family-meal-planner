@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import time
 import uuid
@@ -155,6 +156,12 @@ def _extract_item_fields(item: dict[str, Any]) -> dict[str, Any]:
         "size_bytes": size_bytes,
         "added_at": int(added_at) if added_at is not None else None,
     }
+
+
+def _number_in_series(series_name: str, title: str) -> str | None:
+    """The number the series ``title`` has in ABS's "Series A #1, Series B #2" (a name can hold commas)."""
+    found = re.search(rf"(?:^|, ){re.escape(title)} #([^,]+)(?=, |$)", series_name)
+    return found.group(1).strip() or None if found else None
 
 
 def _parse_aliases(aliases_json: str | None) -> set[str]:
@@ -858,6 +865,10 @@ async def sync_abs_library(
                                         seq = entry.get("sequence")
                                         break
                             seq_str = str(seq).strip() if seq is not None and str(seq).strip() else None
+                            if seq_str is None:
+                                # What ABS really answers here: no list of series, only their names and
+                                # numbers in one text (live, December 29, 2026).
+                                seq_str = _number_in_series(str(b_meta.get("seriesName") or ""), ser_title)
                             item_series_map.setdefault(b_id, (local_series_id, ser_author_id, seq_str))
                             item_memberships.setdefault(b_id, []).append((local_series_id, seq_str))
 
