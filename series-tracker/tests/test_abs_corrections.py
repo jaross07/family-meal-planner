@@ -13,6 +13,8 @@ import pytest
 
 from backend.config import Settings
 from backend.db import open_db
+from backend.matcher import SeriesInfo, reconcile_owned_duplicates
+from backend.sync_abs import _number_in_series
 from tests.test_phase1_5 import FakeABS, abs_settings, memberships, sync
 from tests.test_session3 import rows
 
@@ -165,14 +167,21 @@ async def test_number_only_correction_keeps_the_other_editions_asin(tmp_path: Pa
         3.0, SILVERTHORN_US, [SILVERTHORN_ASIN], 5)
 
 
-async def test_number_read_from_the_item_when_the_series_list_has_none(tmp_path: Path) -> None:
-    class NoNumbers(FakeABS):
-        def _meta(self, it: dict[str, Any]) -> dict[str, Any]:
-            meta = super()._meta(it)
-            meta["series"] = [{**entry, "sequence": None} for entry in meta["series"]]
-            return meta
+class LiveABS(FakeABS):
+    """Answers like the real server: the series list names a book's series and numbers only in one text."""
 
-    cfg, fake = abs_settings(tmp_path), NoNumbers()
+    def _meta(self, it: dict[str, Any]) -> dict[str, Any]:
+        class Meta(dict[str, Any]):
+            def pop(self, key: str, *default: Any) -> Any:  # FakeABS drops "series" from the item list itself
+                return super().pop(key, None)
+
+        meta = Meta(super()._meta(it))
+        del meta["series"]
+        return meta
+
+
+async def test_number_read_from_the_item_when_the_series_list_has_none(tmp_path: Path) -> None:
+    cfg, fake = abs_settings(tmp_path), LiveABS()
     fake.add("li1", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "2")])
     await sync(cfg, fake)
     fake.add("li1", "Silverthorn", FEIST, [("ser_r", "Riftwar Saga", "3")])
@@ -248,3 +257,69 @@ async def test_wrong_asin_taken_off_in_abs(tmp_path: Path) -> None:
     await sync(cfg, fake)
     book = await owned(cfg, "li1")
     assert (book["sequence_num"], book["asin"], book["alt_asins_json"]) == (3.0, SILVERTHORN_US, None)
+
+
+async def test_number_corrected_in_a_main_series_that_abs_lists_second(tmp_path: Path) -> None:
+    """A Kingdom Besieged as it was live after the first fix: Audiobookshelf lists Chaoswar Saga first, the
+    tracker has the other series as its main one, with the number of another book."""
+    cfg, fake = abs_settings(tmp_path), LiveABS()
+    fake.add("li1", "A Kingdom Besieged", FEIST, [("ser_p", "Riftwar, Publication Order", "2")], asin="B004Q7C308")
+    fake.add("li2", "A Crown Imperiled", FEIST, [("ser_k", "Chaoswar Saga", "2"),
+                                                 ("ser_p", "Riftwar, Publication Order", "29")])
+    await sync(cfg, fake)
+    await add_upstream(cfg, "up1", "A Kingdom Besieged", "1", "Chaoswar Saga", "B004V9FE2A")
+    await execute(cfg, "INSERT INTO book_series (book_id, series_id, sequence, sequence_num, is_primary, source) "
+                       "SELECT 'up1', id, '28', 28.0, 0, 'provider' FROM series WHERE title LIKE 'Riftwar%'")
+    fake.add("li1", "A Kingdom Besieged", FEIST, [("ser_k", "Chaoswar Saga", "1"),
+                                                  ("ser_p", "Riftwar, Publication Order", "28")], asin="B004Q7C308")
+    await sync(cfg, fake)
+    assert (await owned(cfg, "li1"))["sequence_num"] == 28.0
+    assert await memberships(cfg, "A Crown Imperiled") == [("Chaoswar Saga", 2.0, 1, "primary"),
+                                                           ("Riftwar, Publication Order", 29.0, 0, "abs")]
+
+    # The next catalog sync joins the copy listed as missing.
+    async with open_db(cfg.db_path) as conn:
+        cursor = await conn.execute("SELECT * FROM series WHERE title LIKE 'Riftwar%'")
+        row = await cursor.fetchone()
+        await reconcile_owned_duplicates(
+            conn, SeriesInfo(row["id"], row["title"], row["author_id"], "full_series", "standard", False), {})
+        await conn.commit()
+    assert await memberships(cfg, "A Kingdom Besieged") == [("Riftwar, Publication Order", 28.0, 1, "primary"),
+                                                            ("Chaoswar Saga", 1.0, 0, "abs")]
+    assert not await rows(cfg.db_path, "SELECT 1 FROM v_missing_books")
+
+
+@pytest.mark.parametrize(("text", "title", "number"), [
+    ("The Highlands #1, The Highlands Series #2", "The Highlands", "1"),
+    ("The Highlands #1, The Highlands Series #2", "The Highlands Series", "2"),
+    ("The Wild, Wicked Highlanders Series #1", "The Wild, Wicked Highlanders Series", "1"),
+    ("Star Wars: Legends, Thrawn - Legends #3", "Star Wars: Legends", None),
+    ("Saga #1-3, Other #0.5", "Saga", "1-3"),
+    ("Saga #1-3, Other #0.5", "Other", "0.5"),
+    ("", "Saga", None),
+    ("Star Wars, Legends #3, Legends", "Legends", None),
+    ("Star Wars, Legends #3, Legends #1", "Legends", None),
+    ("Star Wars, Legends #3, Legends #1", "Star Wars, Legends", "3"),
+])
+def test_number_in_series(text: str, title: str, number: str | None) -> None:
+    assert _number_in_series(text, title) == number
+
+
+@pytest.mark.parametrize(("asins", "second", "cycle"), [
+    (("B000000001", "B000000001"), ("Five", "2", "7"), None),  # another book with this one's ASIN by mistake
+    (("B000000001", None), ("One", "1", "7"), None),  # a copy with a wrong number and no ASIN
+    (("B000000001", "B000000001"), ("One", "1", "5"), 5.0),  # a plain second copy
+])
+async def test_two_items_on_one_book(
+    tmp_path: Path, asins: tuple[str | None, str | None], second: tuple[str, str, str], cycle: float | None
+) -> None:
+    """Numbers in another series count when the items agree on them."""
+    cfg, fake = abs_settings(tmp_path), LiveABS()
+    title, saga_number, cycle_number = second
+    fake.add("li1", "One", FEIST, [("ser_s", "Saga", "1"), ("ser_c", "Cycle", "5")], asin=asins[0])
+    fake.add("li2", title, FEIST, [("ser_s", "Saga", saga_number), ("ser_c", "Cycle", cycle_number)], asin=asins[1])
+    for _ in range(3):
+        await sync(cfg, fake)
+        links = await rows(cfg.db_path, "SELECT s.title, bs.sequence_num FROM book_series bs "
+                                        "JOIN series s ON s.id = bs.series_id ORDER BY s.title")
+        assert [(link["title"], link["sequence_num"]) for link in links] == [("Cycle", cycle), ("Saga", 1.0)]

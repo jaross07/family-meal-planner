@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import time
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -155,6 +156,13 @@ def _extract_item_fields(item: dict[str, Any]) -> dict[str, Any]:
         "size_bytes": size_bytes,
         "added_at": int(added_at) if added_at is not None else None,
     }
+
+
+def _number_in_series(series_name: str, title: str) -> str | None:
+    """The number the series ``title`` has in ABS's "Series A #1, Series B #2" (a name can hold commas).
+    None when the name fits in two places that differ ("Star Wars, Legends #3, Legends #1")."""
+    numbers = {n.strip() for n in re.findall(rf"(?:^|, ){re.escape(title)}(?: #([^,]+))?(?=, |$)", series_name)}
+    return numbers.pop() or None if len(numbers) == 1 else None
 
 
 def _parse_aliases(aliases_json: str | None) -> set[str]:
@@ -858,6 +866,10 @@ async def sync_abs_library(
                                         seq = entry.get("sequence")
                                         break
                             seq_str = str(seq).strip() if seq is not None and str(seq).strip() else None
+                            if seq_str is None:
+                                # What ABS really answers here: no list of series, only their names and
+                                # numbers in one text (live, December 29, 2026).
+                                seq_str = _number_in_series(str(b_meta.get("seriesName") or ""), ser_title)
                             item_series_map.setdefault(b_id, (local_series_id, ser_author_id, seq_str))
                             item_memberships.setdefault(b_id, []).append((local_series_id, seq_str))
 
@@ -1249,11 +1261,21 @@ async def sync_abs_library(
                             f"DELETE FROM book_series WHERE source = 'abs' AND is_primary = 0 AND book_id IN ({marks})",
                             chunk,
                         )
+                    # Two items can be one book here (the same ASIN, or the same title and number). When they
+                    # give it different numbers in a series, which one is right is unknown.
+                    numbers_given: dict[tuple[str, str], set[float]] = defaultdict(set)
+                    for item_id, memberships in item_memberships.items():
+                        if item_id in book_by_abs:
+                            for member_series_id, member_seq in memberships:
+                                if (number := parse_sequence(member_seq)[0]) is not None:
+                                    numbers_given[(book_by_abs[item_id]["id"], member_series_id)].add(number)
                     for item_id, memberships in item_memberships.items():
                         book_row = book_by_abs.get(item_id)
                         if book_row is None:
                             continue
                         for member_series_id, member_seq in memberships:
+                            if len(numbers_given[(book_row["id"], member_series_id)]) > 1:
+                                member_seq = None
                             await conn.execute(
                                 """
                                 INSERT INTO book_series (book_id, series_id, sequence, sequence_num, is_primary, source)
