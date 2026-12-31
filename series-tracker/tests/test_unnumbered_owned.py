@@ -11,6 +11,7 @@ from backend.db import init_db, open_db
 from backend.matcher import (
     MatchContext,
     SeriesInfo,
+    add_series_membership,
     names_unnumbered,
     reconcile_owned_duplicates,
     upsert_upstream_book,
@@ -33,6 +34,9 @@ PAIRS = [
     ("Black Rose Auction", "02 Stolen Vows", "Stolen Vows", 3, False),
     ("Dungeon Heart", "Dungeon Heart", "Dungeon Heart: Tremors", 2, False),
     ("Dungeon Heart", "Dungeon Heart", "Dungeon Heart: Dungeon Heart, Book 2", 2, False),
+    ("Dungeon Heart", "Dungeon Heart", "Dungeon Heart, Book 2", 2, False),
+    ("Dungeon Heart", "Dungeon Heart", "Dungeon Heart, Book 1", 1, True),
+    ("Saga", "Ascension, Book 2", "Ascension", 2, True),
     ("Riftwar", "Magician", "Magician: Apprentice", 1, False),
     ("Dune Chronicles", "Dune", "Dune: House Atreides", 3, False),
     ("Cruel Kings", "Fallen Angel", "Fallen Angels", 2, False),
@@ -110,3 +114,20 @@ async def test_library_syncs_before_and_after_keep_the_book_owned(tmp_path: Path
             assert len(await rows(cfg.db_path, "SELECT 1 FROM books")) == 1
             assert (await owned_row(cfg, "li1"))["ownership_status"] == "owned"
             assert not await rows(cfg.db_path, "SELECT 1 FROM v_missing_books")
+
+
+async def test_the_number_counts_only_in_the_series_that_lists_it(tmp_path: Path) -> None:
+    """In two series without a number: #5 of the umbrella series is not #5 of the main one."""
+    db = tmp_path / "t.db"
+    await init_db(db)
+    async with open_db(db) as conn:
+        _, info = await _load(conn, ("Umbrella", "Some Author", [], [], []))
+        await conn.execute("INSERT INTO series (id, title, normalized_title, author_id) VALUES ('p', 'Main', 'main', 'a')")
+        await conn.execute("INSERT INTO books (id, series_id, author_id, title, normalized_title, source_provider, "
+                           "ownership_status) VALUES ('b', 'p', 'a', 'Foo', 'foo', 'abs', 'owned')")
+        await add_series_membership(conn, "b", "s", None, "abs")
+        for _ in range(2):
+            await upsert_upstream_book(conn, info, ProviderBook(title="Foo", authors=["Some Author"], asin="X1",
+                                                                source_provider="audible"), "5", MatchContext(today=TODAY))
+        cur = await conn.execute("SELECT series_id, sequence_num FROM book_series ORDER BY series_id")
+        assert [tuple(r) for r in await cur.fetchall()] == [("p", None), ("s", 5.0)]

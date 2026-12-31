@@ -196,7 +196,8 @@ def names_unnumbered(owned_title: str, title: str, series_title: str, number: fl
     ("Pawn of Prophecy" with no number is The Belgariad #1; "03 Stolen Vows" is "Stolen Vows" #3.)
 
     Without a number to agree on, the titles must be the same, not just alike: a wrong match hides a
-    book that really is missing. Only the listing's own number may stand in one of them. A subtitle
+    book that really is missing. Only the listing's own number may stand in one of them, and a later
+    volume's number in the listing alone is not enough ("Dungeon Heart" is not "Dungeon Heart, Book 2"). A subtitle
     on one side is ignored only when it names the series ("To Summon the Familiar: Familiars of the
     Phoenix Empire, Book 1"): "Magician: Apprentice" is not the whole of "Magician". And a title that
     is just (part of) the series name says nothing about which volume it is."""
@@ -211,7 +212,7 @@ def names_unnumbered(owned_title: str, title: str, series_title: str, number: fl
         return bool(a) and a == b
 
     if same(True):
-        return True
+        return number <= 1 or not title_numbers(title) - title_numbers(owned_title)
     if _has_subtitle(owned_title) == _has_subtitle(title):
         return False
     subtitle = normalize_text((owned_title if _has_subtitle(owned_title) else title).split(":", 1)[1])
@@ -821,7 +822,10 @@ async def _merge_into(
         updates["series_id"] = series.id
     if row["sequence"] is None and row["manual_sequence"] is None and seq_raw:
         seq_num, is_omnibus, start, end = parse_sequence(seq_raw)
-        updates.update(sequence=seq_raw, sequence_num=seq_num)
+        # The number counts in this series: a book whose main series is another one gets it on its
+        # membership below, not as its number there.
+        if is_omnibus or row["series_id"] in (None, series.id):
+            updates.update(sequence=seq_raw, sequence_num=seq_num)
         if is_omnibus and not row["omnibus_locked"]:
             updates.update(is_omnibus=1, omnibus_start=start, omnibus_end=end)
     elif row["series_id"] == series.id and not row["omnibus_locked"] and not ctx.box_volumes:
