@@ -201,6 +201,8 @@ def names_unnumbered(owned_title: str, title: str, series_title: str, number: fl
     on one side is ignored only when it names the series ("To Summon the Familiar: Familiars of the
     Phoenix Empire, Book 1"): "Magician: Apprentice" is not the whole of "Magician". And a title that
     is just (part of) the series name says nothing about which volume it is."""
+    # A number only the listing carries is fine for book 1 ("Dungeon Heart, Book 1").
+    own_number_missing = number != 1 and bool(title_numbers(title) - title_numbers(owned_title))
     lead = _LEADING_NUMBER_RE.match(owned_title)
     if lead and float(lead.group(1)) == number and not _LEADING_NUMBER_RE.match(title):  # "3 Below" is a title
         owned_title = owned_title[lead.end():]
@@ -212,8 +214,10 @@ def names_unnumbered(owned_title: str, title: str, series_title: str, number: fl
         return bool(a) and a == b
 
     if same(True):
-        return number <= 1 or not title_numbers(title) - title_numbers(owned_title)
+        return not own_number_missing
     if _has_subtitle(owned_title) == _has_subtitle(title):
+        return False
+    if own_number_missing and _has_subtitle(owned_title):
         return False
     subtitle = normalize_text((owned_title if _has_subtitle(owned_title) else title).split(":", 1)[1])
     if normalize_text(series_title) not in subtitle:
@@ -822,12 +826,15 @@ async def _merge_into(
         updates["series_id"] = series.id
     if row["sequence"] is None and row["manual_sequence"] is None and seq_raw:
         seq_num, is_omnibus, start, end = parse_sequence(seq_raw)
-        # The number counts in this series: a book whose main series is another one gets it on its
-        # membership below, not as its number there.
-        if is_omnibus or row["series_id"] in (None, series.id):
+        # The number (or a box set's range) counts in this series: a book whose main series is
+        # another one gets it on its membership below, not as its number there.
+        placed_here = row["series_id"] in (None, series.id)
+        if placed_here:
             updates.update(sequence=seq_raw, sequence_num=seq_num)
         if is_omnibus and not row["omnibus_locked"]:
-            updates.update(is_omnibus=1, omnibus_start=start, omnibus_end=end)
+            updates["is_omnibus"] = 1
+            if placed_here:
+                updates.update(omnibus_start=start, omnibus_end=end)
     elif row["series_id"] == series.id and not row["omnibus_locked"] and not ctx.box_volumes:
         # Audible numbers "Dirty Broken Savages: Complete Series" 1-4 where the library has just 1:
         # the listing says what the set holds. A range set in Audiobookshelf wins.

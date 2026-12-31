@@ -12,6 +12,7 @@ from backend.matcher import (
     MatchContext,
     SeriesInfo,
     add_series_membership,
+    apply_omnibus_ownership,
     names_unnumbered,
     reconcile_owned_duplicates,
     upsert_upstream_book,
@@ -36,6 +37,9 @@ PAIRS = [
     ("Dungeon Heart", "Dungeon Heart", "Dungeon Heart: Dungeon Heart, Book 2", 2, False),
     ("Dungeon Heart", "Dungeon Heart", "Dungeon Heart, Book 2", 2, False),
     ("Dungeon Heart", "Dungeon Heart", "Dungeon Heart, Book 1", 1, True),
+    ("Dungeon Heart", "Dungeon Heart", "Dungeon Heart, Book 0", 0, False),
+    ("Black Rose Auction", "03 Stolen Vows", "Stolen Vows, Book 3", 3, True),
+    ("Saga", "Ascension: Saga", "Ascension, Book 2", 2, False),
     ("Saga", "Ascension, Book 2", "Ascension", 2, True),
     ("Riftwar", "Magician", "Magician: Apprentice", 1, False),
     ("Dune Chronicles", "Dune", "Dune: House Atreides", 3, False),
@@ -116,18 +120,29 @@ async def test_library_syncs_before_and_after_keep_the_book_owned(tmp_path: Path
             assert not await rows(cfg.db_path, "SELECT 1 FROM v_missing_books")
 
 
-async def test_the_number_counts_only_in_the_series_that_lists_it(tmp_path: Path) -> None:
-    """In two series without a number: #5 of the umbrella series is not #5 of the main one."""
+@pytest.mark.parametrize(("title", "seq", "box"), [("Foo", "5", 0), ("Foo Box Set", "4-6", 1)])
+async def test_the_number_counts_only_in_the_series_that_lists_it(tmp_path: Path, title, seq, box) -> None:
+    """In two series without a number: #5 of the umbrella series is not #5 of the main one, and a set
+    of the umbrella's 4 to 6 does not hold the main one's."""
     db = tmp_path / "t.db"
     await init_db(db)
     async with open_db(db) as conn:
-        _, info = await _load(conn, ("Umbrella", "Some Author", [], [], []))
+        ids, info = await _load(conn, ("Umbrella", "Some Author", [], [], [("Umbrella Five", "5")] if box else []))
         await conn.execute("INSERT INTO series (id, title, normalized_title, author_id) VALUES ('p', 'Main', 'main', 'a')")
-        await conn.execute("INSERT INTO books (id, series_id, author_id, title, normalized_title, source_provider, "
-                           "ownership_status) VALUES ('b', 'p', 'a', 'Foo', 'foo', 'abs', 'owned')")
+        await conn.execute(
+            "INSERT INTO books (id, series_id, author_id, title, normalized_title, source_provider, ownership_status, "
+            "is_omnibus) VALUES ('b', 'p', 'a', ?, lower(?), 'abs', 'owned', ?)", (title, title, box))
+        await conn.execute(
+            "INSERT INTO books (id, series_id, author_id, title, normalized_title, sequence, sequence_num, source_provider, "
+            "ownership_status) VALUES ('m5', 'p', 'a', 'Main Five', 'main five', '5', 5, 'audible', 'missing')")
         await add_series_membership(conn, "b", "s", None, "abs")
         for _ in range(2):
-            await upsert_upstream_book(conn, info, ProviderBook(title="Foo", authors=["Some Author"], asin="X1",
-                                                                source_provider="audible"), "5", MatchContext(today=TODAY))
-        cur = await conn.execute("SELECT series_id, sequence_num FROM book_series ORDER BY series_id")
-        assert [tuple(r) for r in await cur.fetchall()] == [("p", None), ("s", 5.0)]
+            await upsert_upstream_book(conn, info, ProviderBook(title=title, authors=["Some Author"], asin="X1",
+                                                                source_provider="audible"), seq, MatchContext(today=TODAY))
+            await apply_omnibus_ownership(conn, "p")
+            await apply_omnibus_ownership(conn, "s")
+        cur = await conn.execute("SELECT series_id, sequence FROM book_series WHERE book_id = 'b' ORDER BY series_id")
+        assert [tuple(r) for r in await cur.fetchall()] == [("p", None), ("s", seq)]
+        assert (await _get(conn, "m5"))["ownership_status"] == "missing"
+        if box:
+            assert (await _get(conn, ids["Umbrella Five"]))["ownership_status"] == "owned_via_omnibus"
