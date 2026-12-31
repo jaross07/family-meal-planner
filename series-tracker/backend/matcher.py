@@ -188,6 +188,45 @@ def strict_title_ratio(a: str | None, b: str | None) -> float:
     return score
 
 
+_LEADING_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)?)(?:\s*[-.:]\s*|\s+)(?=\S)")
+
+
+def names_unnumbered(owned_title: str, title: str, series_title: str, number: float) -> bool:
+    """Is a library book that sits in the series without a number the listing's book at ``number``?
+    ("Pawn of Prophecy" with no number is The Belgariad #1; "03 Stolen Vows" is "Stolen Vows" #3.)
+
+    Without a number to agree on, the titles must be the same, not just alike: a wrong match hides a
+    book that really is missing. Only the listing's own number may stand in one of them, and a later
+    volume's number in the listing alone is not enough ("Dungeon Heart" is not "Dungeon Heart, Book 2"). A subtitle
+    on one side is ignored only when it names the series ("To Summon the Familiar: Familiars of the
+    Phoenix Empire, Book 1"): "Magician: Apprentice" is not the whole of "Magician". And a title that
+    is just (part of) the series name says nothing about which volume it is."""
+    # A number only the listing carries is fine for book 1 ("Dungeon Heart, Book 1").
+    own_number_missing = number != 1 and bool(title_numbers(title) - title_numbers(owned_title))
+    lead = _LEADING_NUMBER_RE.match(owned_title)
+    if lead and float(lead.group(1)) == number and not _LEADING_NUMBER_RE.match(title):  # "3 Below" is a title
+        owned_title = owned_title[lead.end():]
+    if (title_numbers(owned_title) ^ title_numbers(title)) - {number}:
+        return False
+
+    def same(keep_subtitle: bool) -> bool:
+        a, b = (clean_title(t, keep_subtitle=keep_subtitle).replace(" ", "") for t in (owned_title, title))
+        return bool(a) and a == b
+
+    if same(True):
+        return not own_number_missing
+    if _has_subtitle(owned_title) == _has_subtitle(title):
+        return False
+    if own_number_missing and _has_subtitle(owned_title):
+        return False
+    subtitle = normalize_text((owned_title if _has_subtitle(owned_title) else title).split(":", 1)[1])
+    if normalize_text(series_title) not in subtitle:
+        return False
+    if set(clean_title(title).split()) <= set(clean_title(series_title, keep_subtitle=True).split()):
+        return False
+    return same(False)
+
+
 def _ordered_ratio(ca: str, cb: str) -> float:
     """Like :func:`_pair_ratio`, but word order counts. Without a series position to go by, the
     same words in another order are another book ("Of Sea and Shadow" is Elder Empire: Sea #1,
@@ -576,6 +615,7 @@ async def find_match(
         """,
         (series.id, key, book.edition_type, 1 if is_omnibus else 0),
     )
+    unnumbered: list[aiosqlite.Row] = []
     if seq_num is not None:
         # Owned items ABS holds without a sequence but with the number in the title
         # ("The Wandering Inn, Volume 2" for Audible's #2 "Fae and Fare").
@@ -599,6 +639,12 @@ async def find_match(
             best, best_score = cand, score
     if best is not None and best_score >= FUZZY_OWNED:
         return best, "fuzzy", best_score
+    if seq_num is not None:
+        # ... or with just the listing's title ("Pawn of Prophecy").
+        for cand in unnumbered:
+            if not _listed_elsewhere(cand, listing_asins, book.asin, seq_num) \
+                    and names_unnumbered(cand["title"], book.title, series.title, seq_num):
+                return cand, "unnumbered", 1.0
     if seq_num is not None and candidates:
         author = await _author_name(conn, series.author_id)
         for cand in sorted(candidates, key=lambda c: c["ownership_status"] not in ("owned", "owned_via_omnibus")):
@@ -780,9 +826,15 @@ async def _merge_into(
         updates["series_id"] = series.id
     if row["sequence"] is None and row["manual_sequence"] is None and seq_raw:
         seq_num, is_omnibus, start, end = parse_sequence(seq_raw)
-        updates.update(sequence=seq_raw, sequence_num=seq_num)
+        # The number (or a box set's range) counts in this series: a book whose main series is
+        # another one gets it on its membership below, not as its number there.
+        placed_here = row["series_id"] in (None, series.id)
+        if placed_here:
+            updates.update(sequence=seq_raw, sequence_num=seq_num)
         if is_omnibus and not row["omnibus_locked"]:
-            updates.update(is_omnibus=1, omnibus_start=start, omnibus_end=end)
+            updates["is_omnibus"] = 1
+            if placed_here:
+                updates.update(omnibus_start=start, omnibus_end=end)
     elif row["series_id"] == series.id and not row["omnibus_locked"] and not ctx.box_volumes:
         # Audible numbers "Dirty Broken Savages: Complete Series" 1-4 where the library has just 1:
         # the listing says what the set holds. A range set in Audiobookshelf wins.
@@ -1187,10 +1239,12 @@ async def reconcile_owned_duplicates(
         SELECT b.*, bs.sequence_num AS member_seq, bs.sequence AS member_sequence FROM books b
         JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
         WHERE b.ownership_status = 'missing' AND b.source_provider <> 'abs'
+        ORDER BY bs.sequence_num
         """,
         (series.id,),
     )
     merged = 0
+    numbered: set[str] = set()  # unnumbered books just joined to a number: not another number's book too
     for up in upstream:
         key = _seq_key(up["member_seq"])
         same_slot = await _fetch_all(
@@ -1204,7 +1258,26 @@ async def reconcile_owned_duplicates(
             (series.id, up["edition_type"], up["is_omnibus"], key),
         )
         best = max(same_slot, key=lambda r: loose_title_ratio(up["title"], r["title"]), default=None)
-        if best is None or loose_title_ratio(up["title"], best["title"]) < FUZZY_OWNED:
+        if best is not None and loose_title_ratio(up["title"], best["title"]) < FUZZY_OWNED:
+            best = None
+        if best is None and up["member_seq"] is not None:
+            # In this series in the library, but without a number.
+            unnumbered = await _fetch_all(
+                conn,
+                """
+                SELECT b.* FROM books b JOIN book_series bs ON bs.book_id = b.id AND bs.series_id = ?
+                WHERE b.source_provider = 'abs' AND b.ownership_status IN ('owned', 'pending_ingest')
+                  AND b.edition_type = ? AND b.is_omnibus = ? AND bs.sequence_num IS NULL
+                """,
+                (series.id, up["edition_type"], up["is_omnibus"]),
+            )
+            best = next((r for r in unnumbered
+                         if r["id"] not in numbered
+                         and not _listed_elsewhere(r, listing_asins, up["asin"], up["member_seq"])
+                         and names_unnumbered(r["title"], up["title"], series.title, up["member_seq"])), None)
+            if best is not None:
+                numbered.add(best["id"])
+        if best is None:
             elsewhere = await _fetch_all(
                 conn,
                 """
