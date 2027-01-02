@@ -122,10 +122,6 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 
 ### Monitor / follow up
 
-- **Owned books without a number.** Since PR 58 a library book in the right series but without a number is matched to
-  that series' numbered book when the titles are the same. 19 mislabelled or unnumbered books were also corrected in
-  Audiobookshelf. After the first catalog sync with both, check that the 32 wrong entries (except the four listings
-  below) left the Missing list, which held 1,218 on 2026-12-30. (2026-12-31)
 - **Run the one-time tracker restore check** in docs/DEPLOY.md once the first nightly
   snapshot exists (after 03:00 Pacific). (2026-12-20)
 
@@ -169,10 +165,6 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
   on there. The slow search takes about four weeks to cover every missing book. (2026-12-27)
 
 ### To do
-
-- **Settle four extra listings on the Missing list.** Prelude to Foundation (a UK copy of an owned book) and three
-  books that are listed twice; each needs the extra listing set to Ignored. List:
-  https://claude.ai/artifact/D6C1t7Eq2MdunmUGDoZeJH (2026-12-31)
 
 ### Enhancements / ideas
 
