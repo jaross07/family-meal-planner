@@ -166,6 +166,8 @@ Deploy: [docs/DEPLOY.md](docs/DEPLOY.md) (Session 6).
 
 ### To do
 
+Nothing yet.
+
 ### Enhancements / ideas
 
 - **Drop old alerts when a webhook is added.** Turning on webhook alerts would send everything queued
